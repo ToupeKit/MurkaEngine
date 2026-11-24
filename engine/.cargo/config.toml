@@ -1,0 +1,9 @@
+# Per-target build settings. Picked up when cargo runs inside engine/ (tools/check.sh does).
+#
+# Android linkers are not configured here: cargo-ndk sets them from the NDK, which keeps
+# machine-specific absolute paths out of the repository.
+
+# Android 15+ devices may use 16 KB memory pages; arm64 libraries must be linked with 16 KB
+# segment alignment to load there (NDK r27 still defaults to 4 KB).
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

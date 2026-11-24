@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/murka-lang",
+    "crates/murka-box2d-sys",
+    "crates/murka-physics",
+    "crates/murka-audio",
+    "crates/murka-core",
+    "crates/murka-render",
+    "crates/murka-runtime",
+    "crates/murka-android",
+    "crates/murka-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Edition 2024 needs at least Rust 1.85.
+rust-version = "1.85"
+license = "GPL-3.0-only"
+authors = ["The MurkaEngine Authors"]
+publish = false
+
+# Internal crates. The edges between them follow docs/ARCHITECTURE.md §4.2; any new
+# cross-crate edge needs an architect review.
+[workspace.dependencies]
+murka-lang = { path = "crates/murka-lang" }
+murka-box2d-sys = { path = "crates/murka-box2d-sys" }
+murka-physics = { path = "crates/murka-physics" }
+murka-audio = { path = "crates/murka-audio" }
+murka-core = { path = "crates/murka-core" }
+murka-render = { path = "crates/murka-render" }
+murka-runtime = { path = "crates/murka-runtime" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Every unsafe block must carry a `// SAFETY:` comment (FFI/JNI boundaries only).
+undocumented_unsafe_blocks = "warn"
+
+# Workspace crates at opt-level 1 and dependencies at 2, so debug builds of games run at
+# playable speed (ARCHITECTURE.md §15).
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# panic = "unwind" is required: JNI entry points use catch_unwind. Debug info is stripped by
+# the Android Gradle plugin, not here.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

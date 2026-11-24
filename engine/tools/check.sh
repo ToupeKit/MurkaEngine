@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Milestone gate (docs/ARCHITECTURE.md §15): formatting, lints, tests and cross builds for both
+# Android ABIs. Every milestone must pass it.
+#
+# Needs: rustup targets aarch64-linux-android and armv7-linux-androideabi, cargo-ndk, and an
+# NDK (ANDROID_NDK_HOME, defaulting to NDK 27.2 under ~/Android/Sdk).
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+: "${ANDROID_NDK_HOME:=$HOME/Android/Sdk/ndk/27.2.12479018}"
+export ANDROID_NDK_HOME
+# minSdk of the Android apps (AAudio needs API 26).
+ANDROID_API=26
+
+step() { printf '\n==> %s\n' "$*"; }
+
+if ! cargo ndk --version >/dev/null 2>&1; then
+    echo "error: cargo-ndk not found; install it with: cargo install cargo-ndk" >&2
+    exit 1
+fi
+if [ ! -d "$ANDROID_NDK_HOME" ]; then
+    echo "error: NDK not found at $ANDROID_NDK_HOME (set ANDROID_NDK_HOME)" >&2
+    exit 1
+fi
+
+step "cargo fmt --check"
+cargo fmt --all --check
+
+step "cargo clippy (desktop)"
+cargo clippy --workspace --all-targets -- -D warnings
+
+step "cargo test (desktop)"
+cargo test --workspace
+
+# murka-cli is the desktop runner (winit/glutin/cpal later); it is never built for Android.
+step "cargo build (arm64-v8a, armeabi-v7a)"
+cargo ndk --platform "$ANDROID_API" -t arm64-v8a -t armeabi-v7a \
+    build --workspace --exclude murka-cli
+
+step "all checks passed"

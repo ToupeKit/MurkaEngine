@@ -1,0 +1,16 @@
+[package]
+name = "murka-runtime"
+description = "Platform-agnostic MurkaEngine game player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+murka-core.workspace = true
+murka-render.workspace = true
+
+[lints]
+workspace = true

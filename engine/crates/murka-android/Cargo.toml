@@ -1,0 +1,22 @@
+[package]
+name = "murka-android"
+description = "Android cdylib (libmurka.so): JNI, AAudio, APK assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+# Loaded by the Android app as libmurka.so (System.loadLibrary("murka")).
+name = "murka"
+crate-type = ["cdylib"]
+
+[dependencies]
+murka-runtime.workspace = true
+murka-core.workspace = true
+murka-audio.workspace = true
+
+[lints]
+workspace = true
