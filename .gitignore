@@ -1,0 +1,30 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Android / Gradle
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+*.idsig
+captures/
+.externalNativeBuild/
+.cxx/
+**/jniLibs/
+
+# Signing keys and secrets — never commit
+*.jks
+*.keystore
+keystore.properties
+.env
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json
