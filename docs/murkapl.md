@@ -1,0 +1,1081 @@
+# MurkaPL Language Specification — Draft v0.1
+
+Status: **draft**, owned by the architect. Part I is the language and Part II is the bytecode VM.
+Code lives in `engine/crates/murka-lang` (see `docs/ARCHITECTURE.md`).
+
+> **Engine API is not designed yet.** The user will provide their own examples of how game code
+> should look (moving objects, input, spawning, physics calls, ...). Until then, every concrete
+> engine name in this document (`self.x`, `input.touching()`, `load(...)`, node property names, and
+> so on) is **illustrative, pending user examples**. Only the *mechanism* for exposing engine
+> functions and objects to the VM (section 24) is a design decision. The core language (Part I,
+> sections 1–16) is meant to be stable. The engine API must be built on that mechanism, so no part
+> of the language or VM depends on specific API names.
+
+User decisions reflected in this spec (see `docs/ARCHITECTURE.md` §20.2): 0-based indexing,
+`import` binds a module object (plus `from ... import`), objects are created with `Player()`,
+Lua-style truthiness, `#` comments, required `then`/`do`, ASCII-only identifiers in v0.1 (Unicode
+planned), uncaught errors stop editor runs but are logged and skipped in exported games, script
+timeout 5 s in editor runs and off in exported games, script source shipped in v1 exports.
+
+Design goals, in priority order:
+
+1. Easy for beginners writing games on a phone: few concepts, readable keywords, clear errors with
+   `file:line`.
+2. Predictable semantics. No implicit conversions except int-to-float widening. No surprising
+   scoping.
+3. Simple to implement and test. The VM does not depend on the text syntax: visual scripts will
+   compile to the same AST and bytecode.
+4. Fast enough for 2D games on 32-bit ARM phones.
+
+---
+
+# Part I — Language
+
+## 1. Source files
+
+- Extensions: **`.murka`** and **`.mpl`**. They are fully equivalent and can be mixed in one
+  project. The "new project" setting only chooses the extension for newly created files.
+- Encoding: UTF-8. A leading BOM is ignored. Line endings: LF or CRLF.
+- Each file is a **module** (section 13).
+
+## 2. Lexical structure
+
+### 2.1 Comments
+
+```
+# line comment, runs to end of line
+x = 1  # trailing comment
+```
+
+There are no block comments in v0.1. `##` is reserved for doc comments (the tooling may show them
+later; the compiler treats them as normal comments).
+
+### 2.2 Identifiers
+
+`[A-Za-z_][A-Za-z0-9_]*`. Case-sensitive. **ASCII only in v0.1** (decided). Unicode is allowed in
+strings and comments. Names starting with `_` are private to their module or class by convention
+(section 13.3).
+
+Unicode identifiers (for example Cyrillic: `var скорость = 5`) are **planned**. To keep that a small,
+non-breaking change, the lexer is built like this from the start:
+
+- It decodes the source as UTF-8 and works on `char`s, never on raw bytes; columns in diagnostics
+  count characters.
+- All identifier decisions go through two functions, `is_ident_start(char)` and
+  `is_ident_continue(char)`. Enabling Unicode later means switching them to the Unicode
+  `XID_Start`/`XID_Continue` properties (for example with the `unicode-ident` crate,
+  `(MIT OR Apache-2.0) AND Unicode-3.0`) and NFC-normalizing identifiers.
+- Symbols (interned names) are UTF-8 strings everywhere (VM, class registry, `.mscn` property and
+  field names, JSON to the editor), so nothing downstream assumes ASCII.
+- In v0.1 a non-ASCII letter where an identifier is expected gives a specific error:
+  `non-ASCII identifiers are not supported yet`, not a generic "unexpected character".
+
+### 2.3 Keywords
+
+```
+and       as        break     catch     class     const     continue  do
+elif      else      end       extends   false     finally   for       from
+func      if        import    in        is        nil       not       or
+return    self      super     then      throw     true      try       var
+while
+```
+
+Reserved for future use (they are errors as identifiers now): `await`, `enum`, `export`,
+`global`, `match`, `signal`, `static`, `yield`.
+
+### 2.4 Literals
+
+| Kind | Examples | Notes |
+|------|----------|-------|
+| nil | `nil` | |
+| bool | `true`, `false` | |
+| int | `42`, `1_000_000`, `0xFF`, `0b1010` | 64-bit signed. Out-of-range literal is a compile error. `_` separators allowed between digits. |
+| float | `3.14`, `0.5`, `1e-3`, `2.0e10`, `1_000.5` | 64-bit IEEE. Needs a digit before `.` (`.5` is invalid). |
+| string | `"hi"`, `'hi'`, `"""multi-line"""` | See section 11. |
+| f-string | `f"hp = {self.hp}"` | Interpolation, section 11.3. |
+| list | `[1, 2, 3]`, `[]` | Trailing comma allowed. |
+| map | `{name: "cat", "two words": 2, [k]: v}`, `{}` | Section 10.2. |
+
+### 2.5 Operators and punctuation
+
+```
++  -  *  /  //  %  **  &  |  ^  ~  <<  >>
+== !=  <  <=  >  >=
+=  +=  -=  *=  /=  //=  %=  **=
+(  )  [  ]  {  }  ,  .  :  ->
+```
+
+`->` is reserved for return type annotations (not used in v0.1).
+
+### 2.6 Newlines and statement termination
+
+- A newline ends a statement. `;` may also separate statements on one line.
+- A newline is **ignored** inside `( )`, `[ ]` and `{ }`, and after a token that cannot end an
+  expression (a binary operator, `,`, `=`, a compound assignment operator, `.`). This allows
+  natural line breaks:
+
+  ```
+  total = price * count +
+          shipping
+  enemies = [
+      spawn(1),
+      spawn(2),
+  ]
+  ```
+- Indentation is not significant. Blocks are closed with `end`. The formatter uses 4 spaces.
+- `then` (after `if`/`elif` conditions) and `do` (after `while`/`for` headers) are required. They
+  allow one-line forms: `if dead then return end`.
+
+## 3. Values and types
+
+| Type name | Values | Notes |
+|-----------|--------|-------|
+| `nil` | `nil` | Absence of a value. |
+| `bool` | `true`, `false` | |
+| `int` | 64-bit signed integers | Overflow is a **runtime error** (no silent wrap). |
+| `float` | 64-bit IEEE floats | |
+| `string` | Immutable UTF-8 text | |
+| `list` | Ordered, growable sequence | Reference type. |
+| `map` | Key/value table, **insertion-ordered** | Reference type. |
+| `range` | Result of `range(...)` | Immutable, iterable. |
+| `func` | Functions, closures, bound methods, native functions | |
+| *class name* | Instances of a user class or an engine class | Reference type. |
+| `module` | Imported module object | |
+
+`type(v)` returns the type name as a string (for instances: the class name).
+
+### 3.1 Truthiness
+
+Only `nil` and `false` are false. Everything else is true, **including `0`, `""` and `[]`**
+(as in Lua). This avoids a whole class of bugs where a valid value of `0` is treated as "missing".
+
+### 3.2 Equality
+
+- `==` / `!=` compare `nil`, `bool`, numbers and strings **by value**. `1 == 1.0` is `true`.
+- Lists, maps, instances, functions and engine objects compare **by identity**. (`[1] == [1]` is
+  `false`.) The same engine object (for example the same node) is always the same VM object, so
+  identity comparison works for nodes.
+- Comparing values of different types with `==` is `false`, never an error.
+- `<`, `<=`, `>`, `>=` work on two numbers or two strings (lexicographic by code point). Anything
+  else is a runtime error.
+- Comparisons do not chain: `a < b < c` is a compile error.
+
+### 3.3 Numbers
+
+- `int op int` gives an `int`, except `/` which always gives a `float`.
+- If either operand is a `float`, the result is a `float` (int is converted).
+- `//` is floor division and `%` is floored modulo (sign of the divisor, like Python): useful for
+  wrapping angles and grid indices.
+- Integer division or modulo by zero is a runtime error. Float division by zero follows IEEE
+  (`inf`, `nan`).
+- `**` with two ints and a non-negative exponent gives an int (overflow is an error). Otherwise it
+  gives a float.
+- Conversions: `int(x)` (truncates floats toward zero, parses strings), `float(x)`, `str(x)`.
+  There are no implicit conversions other than int to float in arithmetic and in typed stores
+  (section 5).
+- `str(1.0)` is `"1.0"`. Floats always print with a decimal point or exponent, using the shortest
+  representation that round-trips.
+
+## 4. Variables and scope
+
+MurkaPL variables are **local by default**. There are three levels of scope: function (including
+nested blocks), module, and the built-in prelude. Globals shared between modules are not part of
+v0.1 (section 16).
+
+### 4.1 Declaration by assignment
+
+A plain assignment `name = value` resolves `name` in this order:
+
+1. A local or parameter of the current function that is already declared (textually earlier).
+2. A local of an enclosing function (a closure variable / upvalue).
+3. A module-level variable of the current module (declared anywhere at the top level of the file).
+4. Otherwise it **declares a new local** of the current function.
+
+```
+score = 0                 # module-level variable
+
+func add_points(n)
+    score += n            # rule 3: updates the module variable
+    bonus = n * 2         # rule 4: new local of add_points
+end
+
+func make_counter()
+    count = 0             # new local of make_counter
+    return func()
+        count += 1        # rule 2: updates the captured variable
+        return count
+    end
+end
+```
+
+Locals declared by assignment have **function scope**: they are visible from the point of
+declaration to the end of the function, also after the block they were declared in:
+
+```
+func pick(flag)
+    if flag then
+        result = "yes"
+    else
+        result = "no"
+    end
+    return result         # fine: result is a function-scope local
+end
+```
+
+All locals start as `nil` when the function is entered, so reading a local whose assignment was
+skipped at runtime gives `nil`, not an error.
+
+Exceptions with **block scope**: `for` loop variables (fresh for every iteration, visible only in
+the loop body) and the `catch` variable (visible only in the catch block).
+
+### 4.2 Explicit declaration with `var`
+
+`var name = value` always declares a **new** variable in the current scope (function scope inside
+functions, module scope at the top level), even if an outer variable with the same name exists. Use
+it to make sure that a helper variable does not update a module variable by accident.
+
+```
+i = 10                    # module variable
+func f()
+    var i = 0             # new local; the module's i is not changed
+end
+```
+
+Declaring the same name twice with `var` in one function (or twice at the top level of one module)
+is a compile error. Reading a name that is not declared anywhere is a compile error
+("undefined name 'x'"), with a "did you mean" hint.
+
+### 4.3 Constants
+
+`const NAME = value` declares a binding that cannot be reassigned (compile error). The value itself
+is not frozen: a `const` list can still be modified. Top-level `func`, `class` and `import` bindings
+are also constant.
+
+### 4.4 Module level
+
+Top-level statements run once, when the module is first imported. Module-level declarations are
+collected **before** compiling function bodies, so a function may use a module-level function,
+class or variable that is declared further down in the file.
+
+## 5. Type-locked declarations
+
+```
+var speed: float = 200
+var name: string = "Murka"
+var target: Enemy = nil
+var hp: int               # default value: 0
+```
+
+`var name: type = value` declares a variable whose type is **locked**. Storing a value of another
+type in it is an error. This works for locals, module variables, class fields and function
+parameters (`func hit(amount: int)`).
+
+### 5.1 Lockable types
+
+| Type | Accepts | Default if no initializer |
+|------|---------|---------------------------|
+| `int` | int | `0` |
+| `float` | float, and int (**converted to float** on store) | `0.0` |
+| `bool` | bool | `false` |
+| `string` | string | `""` |
+| `list` | list or `nil` | `nil` |
+| `map` | map or `nil` | `nil` |
+| `func` | any callable or `nil` | `nil` |
+| `any` | anything (documents intent; useful for parameters) | `nil` |
+| *ClassName* | instance of that class or a subclass, or `nil` | `nil` |
+
+Primitive types (`int`, `float`, `bool`, `string`) never accept `nil`. Reference types accept
+`nil`. Class names may be qualified: `var e: enemy.Enemy`. Engine classes (for example node types)
+can be used as lock types the same way as user classes.
+
+Typed lists and maps (`list[int]`) and return type annotations (`-> int`) are reserved for later.
+
+### 5.2 When the check happens
+
+- **Compile time**, where it is obvious from the source: storing a literal of the wrong type, or a
+  value whose type the compiler knows (another locked variable, a literal-only expression). This is
+  a compile error.
+- **Runtime**, on every store into a locked variable, field or parameter whose value type is not
+  known at compile time. A failed check is a runtime error naming the variable, the expected type
+  and the actual type: `cannot assign string to 'speed' (locked to float)`.
+
+The compiler never rejects a program just because it cannot prove a type: dynamic code always works,
+and the check moves to runtime.
+
+### 5.3 Why locked types matter to the engine
+
+Locked class fields have a known type, so the editor shows them in the inspector and `.mscn` files
+can store their values (see `docs/mscn.md`). Visual scripting will use the same type information
+for typed pins.
+
+## 6. Expressions
+
+### 6.1 Operator precedence
+
+From lowest to highest. All binary operators are left-associative except `**`.
+
+| Level | Operators | Notes |
+|-------|-----------|-------|
+| 1 | `or` | Short-circuit; returns the deciding operand (`a or b`). |
+| 2 | `and` | Short-circuit; returns the deciding operand. |
+| 3 | `not` | Unary, returns bool. |
+| 4 | `==` `!=` `<` `<=` `>` `>=` `is` `is not` `in` `not in` | Non-chaining. |
+| 5 | `\|` | Bitwise or (ints). |
+| 6 | `^` | Bitwise xor. |
+| 7 | `&` | Bitwise and. |
+| 8 | `<<` `>>` | Shifts (arithmetic right shift). |
+| 9 | `+` `-` | `+` also concatenates two strings or two lists. |
+| 10 | `*` `/` `//` `%` | `string * int` repeats the string. |
+| 11 | unary `-` `~` | |
+| 12 | `**` | Right-associative; `-2 ** 2 == -4`. |
+| 13 | call `f(x)`, index `a[i]`, field `a.b` | Postfix. |
+
+- `x is T` checks the type: `T` is a class (user or engine) or a built-in type name
+  (`x is int`, `x is list`). It is true for subclasses.
+- `x in c` checks membership: an element of a list, a key of a map, a substring of a string, a value
+  in a range.
+- There is no implicit string conversion: `"hp: " + 5` is an error. Use `str(5)` or an f-string.
+- There is no conditional (ternary) expression in v0.1. `cond and a or b` works when `a` is truthy.
+
+### 6.2 Calls
+
+`f(a, b)`. Arguments are positional. Missing trailing arguments take their default value (if the
+parameter has one) or are an error. Extra arguments are an error. Named arguments are reserved for
+later.
+
+## 7. Statements
+
+### 7.1 Assignment
+
+```
+x = 1
+self.hp -= 10
+items[0] = "sword"
+a, b = b, a              # parallel assignment: all right-hand values are evaluated first
+```
+
+Assignment targets: a name, a field (`obj.name`), an index (`obj[key]`). Compound operators
+`+= -= *= /= //= %= **=` evaluate the target once. Assignment is a statement, not an expression.
+
+### 7.2 if / elif / else
+
+```
+if hp <= 0 then
+    die()
+elif hp < 20 then
+    warn()
+else
+    heal()
+end
+```
+
+### 7.3 while
+
+```
+while lives > 0 do
+    play_round()
+end
+```
+
+### 7.4 for ... in
+
+```
+for item in inventory do ... end          # list: values
+for i, item in inventory do ... end       # list: index, value
+for key in scores do ... end              # map: keys (insertion order)
+for key, value in scores do ... end       # map: key, value
+for i in range(10) do ... end             # 0..9
+for i in range(2, 10, 2) do ... end       # 2, 4, 6, 8
+for ch in "кот" do ... end                # string: characters
+```
+
+`range(stop)`, `range(start, stop)`, `range(start, stop, step)`: the end is exclusive. Iterating a
+map while adding or removing keys is a runtime error. Iterating a list while changing its length is
+allowed: the loop reads the current length on every step.
+
+User classes can be iterable later through an iterator protocol (reserved, not in v0.1).
+
+### 7.5 break, continue, return
+
+`break` and `continue` apply to the innermost loop. `return` with no value returns `nil`. The return
+value must start on the same line as `return`.
+
+### 7.6 Empty blocks
+
+A block may be empty: `func ready() end` is valid. There is no `pass`.
+
+## 8. Functions
+
+```
+func add(a, b = 1)
+    return a + b
+end
+
+double = func(x) return x * 2 end        # anonymous function (expression)
+
+func apply(f, v)
+    return f(v)
+end
+```
+
+- Functions are first-class values.
+- Parameters may have defaults (evaluated on each call, when the argument is missing) and lock
+  types (`func move(dx: float, dy: float)`).
+- Nested functions are closures: they capture variables of enclosing functions **by reference**
+  (section 4.1, rule 2). Because locals have function scope, closures created in a loop share
+  variables declared by assignment in that loop's function. `for` loop variables are fresh per
+  iteration, so this works as expected:
+
+  ```
+  callbacks = []
+  for i in range(3) do
+      callbacks.push(func() return i end)   # returns 0, 1, 2
+  end
+  ```
+- Recursion works. The call depth limit (default 1000) gives a catchable "stack overflow" error.
+- Variadic parameters and named arguments are reserved for later.
+
+## 9. Classes
+
+```
+import "enemy"
+
+class Player extends Sprite            # Sprite: an engine class (illustrative)
+    var speed: float = 200             # locked field
+    hp = 100                           # dynamic field with a default
+    name_tag = ""                      # every field must be declared in the class body
+    const MAX_HP = 100                 # class constant
+
+    func init(name)                    # constructor, optional
+        self.name_tag = name
+    end
+
+    func hit(amount: int)
+        self.hp -= amount
+    end
+end
+
+class Boss extends enemy.Enemy
+    func hit(amount)
+        super.hit(amount // 2)
+    end
+end
+
+p = Player("hero")                     # calling a class creates an instance
+```
+
+### 9.1 Members
+
+- **Fields** are declared in the class body: `name = default` (dynamic) or
+  `var name: type = default` (locked). Defaults are evaluated **per instance**, so `items = []`
+  gives each instance its own list.
+- **Constants**: `const NAME = value`, read as `Player.MAX_HP` or `self.MAX_HP`.
+- **Methods**: `func name(...) ... end`. Inside, `self` is the instance. Methods are called with
+  `obj.method(args)`; `obj.method` without a call gives a bound method (a callable value).
+- Assigning to a field that is not declared in the class (or its parents) is a runtime error
+  (`Player has no field 'helth'`). The compiler warns when it can see the mistake. Use a map for
+  free-form data. This catches typos and gives instances a fixed, fast layout.
+
+### 9.2 Construction
+
+`ClassName(args...)`:
+
+1. Allocates the instance (for classes that extend an engine class, the engine first creates the
+   native object, for example a new node that is not yet in the scene tree).
+2. Initializes fields with their defaults, base class first.
+3. Calls `init(args...)` if the class (or a parent) defines it. A child `init` does **not** call the
+   parent `init` automatically; call `super.init(...)` explicitly when needed.
+
+### 9.3 Inheritance and `super`
+
+- Single inheritance: `class B extends A`. `A` is a user class (possibly from another module:
+  `extends enemy.Enemy`) or an engine class.
+- Methods override by name. `super.method(args)` calls the parent class's version.
+- Declaring a field with the same name as a parent's field, or as a property of the engine base
+  class, is a compile error (when the engine class is known at compile time) or a load-time error.
+- `x is Player` is true for `Player` and all subclasses.
+- `str(obj)` calls `obj.to_string()` if defined, otherwise gives `<Player>`.
+
+Operator overloading for user classes is reserved for later. Engine-provided value types may define
+operators natively (section 24.4).
+
+## 10. Lists and maps
+
+### 10.1 Lists
+
+```
+xs = [10, 20, 30]
+xs[0]          # 10 (indices start at 0)
+xs[-1]         # 30 (negative indices count from the end)
+xs.push(40)
+len(xs)        # 4
+```
+
+Out-of-range index is a runtime error. Core list methods (part of the language library, not the
+engine API): `push(v)`, `pop()`, `insert(i, v)`, `remove_at(i)`, `remove(v)`, `clear()`,
+`contains(v)`, `index_of(v)`, `slice(a, b)`, `sort()`, `sort(key_func)`, `reverse()`, `copy()`,
+`join(sep)`. Exact names are finalized together with the standard library.
+
+### 10.2 Maps
+
+```
+m = {name: "Murka", lives: 9}          # bare identifier key = string key
+m = {"two words": 1, [10]: "ten"}      # string literal key; [expr] computed key
+m["name"]                              # "Murka"
+m.get("age", 0)                        # default if missing
+```
+
+- Keys: `nil` is not allowed; `nan` is not allowed. Strings, ints, floats, bools, and reference
+  values (by identity) are allowed. A float key with an integral value is the same key as the int
+  (`m[1]` and `m[1.0]` are one entry).
+- `m[key]` for a missing key is a runtime error; use `m.get(key, default)` or `key in m`.
+- Iteration order is **insertion order** (deterministic, which matters for saves and replays).
+- Maps have no field syntax: `m.name` is an error ("map has no field 'name'; use m["name"]").
+  This keeps field access (instances, engine objects) separate from data access.
+- Core methods: `get`, `set`, `remove`, `contains`, `keys`, `values`, `clear`, `copy`.
+
+## 11. Strings
+
+### 11.1 Literals
+
+`"..."` and `'...'` are the same. `"""..."""` spans lines (a newline right after the opening quotes
+is dropped). Escapes: `\n \t \r \\ \" \' \0 \xHH \u{HHHHHH}`. An unknown escape is a compile error.
+
+### 11.2 Semantics
+
+- Strings are **immutable**.
+- `len(s)` counts **characters** (Unicode code points), not bytes: `len("кот") == 3`. Indexing
+  `s[i]` and `s.sub(a, b)` use character positions. (The VM caches an "ASCII only" flag so that
+  common ASCII strings index in O(1).)
+- `+` concatenates, `*` repeats, `in` finds substrings, `<` compares by code point.
+- Core methods: `sub`, `find`, `split`, `replace`, `trim`, `upper`, `lower`, `starts_with`,
+  `ends_with`, `format`-like helpers. Finalized with the standard library.
+
+### 11.3 f-strings
+
+```
+label = f"HP: {self.hp}/{Player.MAX_HP}"
+literal_braces = f"{{not interpolated}}"
+```
+
+Each `{expr}` is evaluated and converted with `str()`. Format specifiers (`{x:.2}`) are reserved.
+
+## 12. Errors
+
+### 12.1 Raising and catching
+
+```
+try
+    data = load_level(name)
+catch err
+    print(f"could not load {name}: {err.message}")
+    data = default_level()
+finally
+    loading = false
+end
+
+throw Error("level file is broken")
+throw "short message"          # any value can be thrown
+```
+
+- `throw value` raises an error. If `value` is not an `Error` instance, it is wrapped:
+  `Error(message = str(value), value = value)`. So `catch` always receives an `Error`.
+- `Error` is a built-in class with fields `message`, `value`, `trace` (a list of strings like
+  `"scripts/player.murka:12 in Player.update"`). User classes may extend `Error`; use
+  `if err is MyError then ... else throw err end` to filter.
+- `catch` without a name is allowed. `catch` may be omitted when `finally` is present.
+- `finally` runs when the `try` block finishes normally, by an error, or by `return`, `break` or
+  `continue`.
+- Runtime errors raised by the VM or by engine functions (type errors, out-of-range index,
+  undefined field, locked-type violation, stack overflow) are catchable `Error` values in the same
+  way. The one exception is **script timeout**, which cannot be caught (section 21.6).
+
+### 12.2 Uncaught errors
+
+An error that escapes an engine callback (`update`, `ready`, ...) is reported with its message and
+trace (`file:line` for every frame). Then (decided):
+
+- **editor runs** (and desktop `murka run`): the game stops and shows an error screen with the
+  message and trace, with a way back to the editor;
+- **exported games**: the error is logged and the game continues (the failing callback is skipped
+  for that frame).
+
+Details in `docs/ARCHITECTURE.md` §6.4.
+
+## 13. Modules
+
+### 13.1 Import forms
+
+```
+import "enemy"                     # binds module object `enemy`; use enemy.Enemy
+import "ai/pathfinding" as path    # binds `path`
+from "enemy" import Enemy, spawn   # binds selected names directly
+from "utils/math" import clamp as clampf
+```
+
+`import` statements are allowed only at the top level of a module.
+
+Decided: `import "enemy"` binds the **module object** (names are used as `enemy.Enemy`);
+`from "enemy" import Enemy` binds chosen names directly. A bare `import` never puts a module's names
+into scope implicitly, so files cannot collide by accident.
+
+### 13.2 Resolution
+
+- The path is a string with `/` separators, **without** an extension in the normal case.
+- It is resolved **relative to the importing file's directory** first (`"enemy"`, `"./enemy"`,
+  `"../lib/util"`), then relative to the **project root**.
+- Without an extension, the loader looks for `<path>.murka` and `<path>.mpl`. If **both** exist,
+  that is an error (ambiguous import). With an explicit extension, only that file is used.
+- The binding name for `import "a/b/enemy"` is the last path segment (`enemy`). If that is not a
+  valid identifier, `as` is required.
+- A module's identity is its canonical project-relative path. Each module runs **once**; later
+  imports get the cached module object.
+
+### 13.3 What a module exports
+
+All top-level names whose name does not start with `_`. Module objects are read-only from outside
+(`enemy.count = 5` is an error; modules change their own state through functions).
+
+### 13.4 Import cycles
+
+Cycles are allowed (games often have `Player` and `Enemy` that refer to each other). The module
+object is registered **before** its top-level code runs, so a cyclic `import "x"` gets the
+partially initialized module. Accessing a name that is not defined yet is a runtime error that
+names the cycle. `from "x" import Name` inside a cycle fails at import time if `Name` is not defined
+yet. Using names inside functions (which run later) always works.
+
+### 13.5 Scripts attached to nodes
+
+A script file attached to a node (in a `.mscn` file) is a module. The class used for the node is:
+the class named in the scene file (`class = "Player"`), or, if not named, the **only** top-level
+class in the file that extends an engine node class. Zero or several candidates is a load error.
+
+## 14. Built-in prelude (language core)
+
+Always available, can be shadowed by module or local names:
+
+`print(...)`, `len(x)`, `str(x)`, `int(x)`, `float(x)`, `type(x)`, `range(...)`,
+`assert(cond, msg)`, `Error`, and the core library modules `math` (with `pi`, `sqrt`, `sin`,
+`floor`, `clamp`, `lerp`, ...), `string` helpers, and `random` (seedable).
+
+Engine modules and engine classes are added to the prelude by the engine (section 24). Their names
+are not part of the language spec.
+
+## 15. Grammar (EBNF sketch)
+
+```
+module       = { statement } ;
+statement    = var_decl | const_decl | func_decl | class_decl | import_stmt
+             | if_stmt | while_stmt | for_stmt | try_stmt
+             | "return" [ expr ] | "break" | "continue" | "throw" expr
+             | assignment | expr ;                       (* expr: calls only, checked later *)
+block        = { statement } ;
+var_decl     = "var" NAME [ ":" type ] [ "=" expr ] ;
+const_decl   = "const" NAME [ ":" type ] "=" expr ;
+func_decl    = "func" NAME "(" [ params ] ")" block "end" ;
+params       = param { "," param } [ "," ] ;
+param        = NAME [ ":" type ] [ "=" expr ] ;
+class_decl   = "class" NAME [ "extends" qualname ] { member } "end" ;   (* top level only *)
+member       = var_decl | const_decl | func_decl | NAME "=" expr ;
+import_stmt  = "import" STRING [ "as" NAME ]
+             | "from" STRING "import" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } ;
+if_stmt      = "if" expr "then" block { "elif" expr "then" block } [ "else" block ] "end" ;
+while_stmt   = "while" expr "do" block "end" ;
+for_stmt     = "for" NAME [ "," NAME ] "in" expr "do" block "end" ;
+try_stmt     = "try" block [ "catch" [ NAME ] block ] [ "finally" block ] "end" ;
+assignment   = target { "," target } ( "=" | augop ) expr { "," expr } ;
+target       = NAME | postfix "." NAME | postfix "[" expr "]" ;
+type         = qualname ;
+qualname     = NAME { "." NAME } ;
+expr         = (* precedence climbing, table in 6.1 *) ;
+postfix      = primary { "(" [ args ] ")" | "[" expr "]" | "." NAME } ;
+primary      = literal | NAME | "self" | "super" "." NAME | "(" expr ")"
+             | list_lit | map_lit | fstring | "func" "(" [ params ] ")" block "end" ;
+map_lit      = "{" [ map_entry { "," map_entry } [ "," ] ] "}" ;
+map_entry    = ( NAME | STRING | INT | FLOAT | "true" | "false" | "[" expr "]" ) ":" expr ;
+```
+
+Rules not captured by the grammar: augmented assignment allows one target; parallel assignment
+needs equal counts; an expression statement must be a call.
+
+## 16. Not in v0.1 (reserved or later)
+
+Globals shared across modules (`global` reserved), coroutines/`await`/`yield` (the VM design keeps
+this possible, section 21.4), `match`, `enum`, signals/events in the language, static methods,
+operator overloading for user classes, typed containers, return types, named and variadic
+arguments, iterator protocol for user classes, Unicode identifiers, format specifiers.
+
+---
+
+# Part II — Compiler and VM
+
+## 17. Pipeline and crate API
+
+```
+source text ─► Lexer ─► Parser ─► AST ─► Resolver ─► Compiler ─► FunctionProto ─► VM
+                                   ▲        (scopes, locals,     (bytecode, constants,
+     visual scripts (future) ──────┘         upvalues, types)      line table)
+```
+
+- **The AST is the contract between front-ends and the compiler.** Visual scripts will build the
+  same AST (with source locations that point at graph blocks instead of text lines), so they get the
+  same resolver, type checks, compiler and VM. Nothing after the parser looks at tokens or text.
+- `murka-lang` has **no dependency** on any engine crate. It exposes roughly:
+
+```rust
+// Interface sketch only; names may change during implementation.
+pub struct SourceId(u32);
+pub struct SourceLoc { pub source: SourceId, pub line: u32, pub col: u32 }
+
+pub fn parse(source: SourceId, text: &str) -> Result<ast::Module, Vec<Diagnostic>>;
+pub fn compile(module: &ast::Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Diagnostic>>;
+
+pub struct Vm<H> { /* heap, fibers, modules, prelude, natives for host type H */ }
+impl<H> Vm<H> {
+    pub fn new(config: VmConfig) -> Self;
+    pub fn register_native_module(&mut self, name: &str, module: NativeModule<H>);
+    pub fn register_native_class(&mut self, desc: NativeClassDesc<H>) -> NativeClassId;
+    pub fn load_module(&mut self, host: &mut H, path: &str) -> Result<GcRef, ScriptError>;
+    pub fn call(&mut self, host: &mut H, f: Value, args: &[Value]) -> Result<Value, ScriptError>;
+    pub fn call_method(&mut self, host: &mut H, obj: Value, name: Symbol, args: &[Value])
+        -> Result<Value, ScriptError>;
+    pub fn root(&mut self, v: Value) -> RootHandle;          // keep alive from host
+    pub fn collect_garbage_if_needed(&mut self);
+}
+```
+
+The VM is generic over the host type `H` (the engine context). Native functions receive
+`&mut H`, so engine code is type-safe without downcasting, and language tests use a tiny test host.
+Module source loading goes through a host-provided `SourceLoader` trait (the engine plugs in its
+virtual file system; tests use an in-memory map).
+
+## 18. Value representation
+
+```rust
+#[derive(Clone, Copy)]
+pub enum Value {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Obj(GcRef),        // GcRef = u32 index into the heap (see 19)
+}
+```
+
+- A plain Rust enum: 16 bytes on both 64-bit and 32-bit targets (i64/f64 are 8-byte aligned on
+  armv7 too). It is `Copy`, safe, and easy to debug.
+- **Rejected: NaN-boxing.** It would make values 8 bytes, but it cannot hold a full `i64`, it needs
+  `unsafe` pointer tricks that behave differently on 32-bit and 64-bit targets, and it makes the
+  code harder for the team to maintain. The gain does not justify the risk at this stage.
+- Room for later: small immutable engine value types (for example a 2D vector of two `f32`) can be
+  added as extra unboxed variants without growing the enum past 16 bytes. Whether to do that depends
+  on the engine API (pending user examples).
+
+## 19. Heap and garbage collection
+
+- **Heap**: an arena `Vec<Slot>` with a free list. `GcRef(u32)` is an index. Debug builds also keep a
+  generation counter per slot and check it, so a stale reference panics immediately instead of
+  reading the wrong object.
+- **Objects** (`enum Object`): `String`, `List`, `Map`, `Closure`, `Upvalue`, `Class`, `Instance`,
+  `BoundMethod`, `Module`, `NativeFunction`, `NativeObject`, `Range`, `Iterator`, `Fiber`.
+  Function prototypes are immutable compiler output kept in `Rc<FunctionProto>` outside the GC heap;
+  their string constants are interned into the heap when a module is loaded.
+- **Collector**: precise, non-moving, stop-the-world **mark and sweep**.
+  - Roots: every fiber's value stack and call frames, open upvalues, loaded modules, the prelude,
+    the string intern table, and **host roots** (`RootHandle`s: the engine roots every script
+    instance attached to a node in the scene tree, pending callbacks, timers, ...).
+  - Trigger: allocation debt. When bytes allocated since the last collection exceed
+    `max(min_heap, live_bytes_after_last_gc × growth_factor)`, a flag is set.
+  - **Safe points only**: collection runs at instruction boundaries inside the VM (calls, backward
+    jumps, returns) when the flag is set, or when the engine calls `collect_garbage_if_needed()` at
+    the end of a frame. It **never runs inside a native function**, so native code can allocate
+    temporaries without rooting them.
+- Strings: immutable, store UTF-8 bytes, a cached hash, a cached character count and an "ASCII only"
+  flag. Identifiers, field names and string constants are interned (`Symbol` = interned string),
+  so field and method lookup compares integers. Strings made at runtime are interned only when used
+  as map keys or field names.
+- Expected heap sizes for 2D games are a few MB, so full mark-and-sweep pauses should stay well
+  under a millisecond on phones. If profiling shows long pauses, the next step is incremental
+  marking with a write barrier; the arena design allows it without changing the `Value` type.
+- **Rejected**: `Rc<RefCell<...>>` (leaks reference cycles, which games create constantly:
+  parent ↔ child, enemy ↔ target), the `gc-arena` crate (correct but its branded-lifetime API is
+  hard to work with and would leak into the engine), raw-pointer GC (fast but `unsafe`-heavy).
+
+## 20. Bytecode
+
+### 20.1 Stack VM (decision)
+
+MurkaPL uses a **stack-based** VM.
+
+Reasons:
+
+- The compiler is much simpler (no register allocation), which matters for correctness and for the
+  team's velocity; the visual-scripting front-end reuses it unchanged.
+- Well-known reference design (clox from *Crafting Interpreters*, CPython, early Lua): easy to test,
+  debug and disassemble.
+- The real cost of a 2D game script is mostly engine calls (property access on nodes, physics,
+  drawing), not arithmetic dispatch. A register VM would typically run 20–30% fewer instructions,
+  which is not the bottleneck here.
+- Bytecode is an **internal, versioned** format and v1 ships source files (section 27), so switching
+  to a register VM later would not break any user project.
+
+Rejected: register VM (Lua 5 style): faster dispatch but a harder compiler; tree-walking
+interpreter: too slow on 32-bit phones and harder to make suspendable for future coroutines.
+
+### 20.2 Instruction format
+
+In memory, code is `Vec<Instr>`, where `Instr` is a `Copy` Rust enum of at most 8 bytes
+(checked by a `const` size assertion). Operands are inline (`u8`/`u16`/`u32`/`i32`). The `match` in
+the dispatch loop compiles to a jump table; no manual byte decoding is needed. A separate,
+explicit binary encoding is used only for the `.mbc` file (section 27).
+
+Instruction groups (sketch, not final):
+
+| Group | Instructions |
+|-------|-------------|
+| Constants | `Nil`, `True`, `False`, `SmallInt(i32)`, `Const(u32)` |
+| Stack | `Pop`, `Dup`, `Swap` |
+| Variables | `GetLocal(u16)`, `SetLocal(u16)`, `GetUpvalue(u16)`, `SetUpvalue(u16)`, `GetModule(u32)`, `SetModule(u32)`, `GetPrelude(u32)`, `CloseUpvalues(u16)` |
+| Type locks | `CheckType(u32)` (type id from the proto's type table; converts int to float for `float`) |
+| Fields/index | `GetField(Symbol)`, `SetField(Symbol)`, `GetIndex`, `SetIndex`, `GetSuper(Symbol)` |
+| Arithmetic | `Add`, `Sub`, `Mul`, `Div`, `IDiv`, `Mod`, `Pow`, `Neg`, `BitAnd`, `BitOr`, `BitXor`, `BitNot`, `Shl`, `Shr` |
+| Compare | `Eq`, `Ne`, `Lt`, `Le`, `Gt`, `Ge`, `Is`, `In`, `Not` |
+| Control | `Jump(i32)`, `JumpIfFalse(i32)`, `JumpIfTrue(i32)`, `JumpIfFalseKeep(i32)` / `JumpIfTrueKeep(i32)` for `and`/`or` |
+| Calls | `Call(u8)`, `Invoke(Symbol, u8)` (method call without creating a bound method), `SuperInvoke(Symbol, u8)`, `Return`, `ReturnNil`, `DefaultArg(u16, i32)` |
+| Closures | `Closure(u32)` (proto index; upvalue capture list is in the proto) |
+| Containers | `NewList(u32)`, `NewMap(u32)`, `BuildString(u32)` (f-strings) |
+| Iteration | `IterInit`, `IterNext(u8 vars, i32 exit)` (fast paths for list, map, range, string) |
+| Classes | `MakeClass(u32)` (class proto: name, field list with lock types and default thunks, methods, constants; superclass value on the stack) |
+| Errors | `TryBegin(i32 handler)`, `TryEnd`, `Throw` |
+| Modules | `Import(u32)`, `ImportName(Symbol)` |
+
+`finally` blocks are compiled by duplicating the finally code at each exit path (normal end,
+`return`, `break`, `continue`) plus once in the error handler. Simple and fast; code size is not a
+concern.
+
+### 20.3 Function prototypes
+
+`FunctionProto { name, source: SourceId, arity, param_locks, default_count, local_count,
+upvalues: Vec<UpvalueDesc>, constants: Vec<Constant>, code: Vec<Instr>, lines: LineTable,
+local_names (debug), max_stack }`. The line table is run-length encoded
+`(first_instr, line, col)` entries.
+
+`ModuleProto` holds the top-level proto, nested protos, class protos and the module's symbol list.
+
+## 21. Execution
+
+### 21.1 Fibers and call frames
+
+```rust
+struct Fiber {
+    stack: Vec<Value>,          // growable value stack
+    frames: Vec<CallFrame>,
+    open_upvalues: Vec<GcRef>,  // sorted by stack slot
+    handlers: Vec<TryHandler>,  // active try blocks: frame depth, stack height, handler ip
+}
+struct CallFrame { closure: GcRef, ip: u32, base: u32 }
+```
+
+- Frames refer to stack slots by **index**, never by pointer, so the stack can grow safely.
+- Call depth limit (default 1000, configurable) raises a catchable "stack overflow" error before the
+  Rust stack is at risk. Native → script → native re-entry uses a nested dispatch loop and counts
+  toward the limit.
+- v0.1 has one fiber per VM. The `Fiber` struct exists from the start so coroutines can be added
+  later (section 21.4).
+
+### 21.2 Closures and upvalues
+
+Lua-style: an upvalue is "open" (points at a stack slot) while the enclosing function runs and is
+"closed" (moved into the upvalue object) when that function returns or a `for` iteration ends
+(`CloseUpvalues`). This gives capture by reference with per-iteration `for` variables.
+
+### 21.3 Classes, instances and lookup
+
+- `Class { name, super: Option<GcRef>, native_base: Option<NativeClassId>, fields: Vec<FieldDesc>,
+  field_index: Map<Symbol, u16>, methods: Map<Symbol, Value>, constants: Map<Symbol, Value>,
+  callback_mask: u32 }`. Field slots are laid out base class first; a subclass appends its fields.
+- `Instance { class: GcRef, fields: Vec<Value>, native: Option<NativeHandle> }`.
+- `obj.name` lookup order: (1) instance field slot, (2) method (gives a bound method),
+  (3) class constant, (4) if the class has a native base: the native class's properties and
+  methods, (5) error "X has no field or method 'name'". Name clashes between levels are rejected
+  when the class is created (section 9.3), so the order never hides anything.
+- `callback_mask` records at class creation which engine callbacks the class defines (for example
+  `update`), so the engine never calls into the VM for nodes whose script has no such method.
+- Inline caches for `GetField`/`Invoke` are a later optimization; the symbol-keyed maps are
+  correct first.
+
+### 21.4 Future: coroutines
+
+Coroutines (for `wait(1.0)`-style game logic) would be one `Fiber` per coroutine, resumed by the
+engine each frame. As in Lua, a fiber cannot yield across a native call frame; the design keeps
+native re-entry explicit so this rule can be enforced.
+
+### 21.5 Type locks at runtime
+
+The compiler emits `CheckType(type_id)` before every store into a locked local, module variable or
+parameter (parameters are checked in the function prologue), unless it proved the type statically.
+Locked fields are checked by `SetField` itself (the field descriptor carries the lock), because the
+compiler usually cannot know which class `obj` is. The check for `float` also performs int-to-float
+conversion.
+
+### 21.6 Script timeout
+
+To protect the editor from `while true do end`, the VM counts instructions on backward jumps and
+calls. Every N (for example 65 536) it checks a deadline set by the host for the current top-level
+call. Exceeding it raises a "script timeout" error.
+
+Decided values: **5 s** per top-level call (one engine callback, or one module's top-level code) in
+**editor runs** and desktop `murka run`; **disabled in exported games**. The check is cheap (one
+counter decrement per backward jump or call) and costs nothing when disabled (the host sets no
+deadline).
+
+The timeout error is **not catchable** by `try`/`catch` (otherwise `while true do try ... catch
+end end` would defeat it): it unwinds the whole top-level call, skipping `catch` and `finally`
+blocks, and is reported as an uncaught error (section 12.2).
+
+## 22. Diagnostics
+
+All compile errors and runtime errors use one structured type:
+
+```rust
+pub struct Diagnostic { severity: Severity, loc: SourceLoc, len: u32, message: String,
+                        notes: Vec<(SourceLoc, String)> }
+pub struct ScriptError { error_value: Value, message: String, trace: Vec<TraceEntry> }
+pub struct TraceEntry { function: String, loc: SourceLoc }
+```
+
+Text rendering (desktop CLI and logs):
+
+```
+scripts/player.murka:12:20: error: undefined name 'spead' (did you mean 'speed'?)
+   12 |         self.x += spead * dt
+      |                   ^^^^^
+```
+
+```
+runtime error: cannot add int and string
+  at scripts/player.murka:14 in Player.update
+  at scripts/main.murka:3 in <module>
+```
+
+The editor receives the structured form (as JSON over JNI) and jumps to the line. `SourceId` maps to
+a project-relative path; for future visual scripts it maps to a graph file, and `line`/`col` to a
+block id.
+
+The compiler reports as many errors as it can per file (it recovers at statement boundaries), up to
+a limit.
+
+## 23. Standard library placement
+
+Core library (`print`, `len`, `str`, `math`, `random`, string/list/map methods, `Error`) lives in
+`murka-lang` and has no engine dependencies. `print` writes to a host-provided output sink (the
+engine routes it to the log console; tests capture it).
+
+## 24. Exposing the engine to the VM (mechanism)
+
+This section defines **how** engine functions and objects are exposed. It deliberately does not
+define **which** functions exist or what they are called (pending user examples).
+
+### 24.1 Native functions
+
+```rust
+pub type NativeFn<H> = fn(vm: &mut Vm<H>, host: &mut H, args: &[Value]) -> Result<Value, RuntimeError>;
+```
+
+- Grouped into **native modules** (`NativeModule<H> { name, functions, constants }`) registered by
+  the engine at startup. Whether engine modules are always in scope (prelude) or need an `import`
+  is an API decision for later; the mechanism supports both.
+- Argument checking helpers (`args.int(0)?`, `args.float_or(1, 0.0)?`) produce uniform error
+  messages with the native function's name.
+- A native may call back into the VM (`vm.call(host, f, args)`) for callbacks such as sort
+  comparators.
+
+### 24.2 Native classes and engine objects
+
+```rust
+pub struct NativeClassDesc<H> {
+    name: &'static str,
+    parent: Option<NativeClassId>,
+    properties: Vec<PropertyDesc<H>>,   // name, lock type, getter, optional setter
+    methods: Vec<MethodDesc<H>>,        // name, NativeFn
+    constructible: bool,                // may scripts create it with ClassName(...)?
+    construct: Option<fn(&mut H) -> Result<NativeHandle, RuntimeError>>,
+}
+pub struct NativeHandle(pub u64);       // opaque to the VM; the engine packs e.g. a node id
+```
+
+- An engine object in the VM is a `NativeObject { class: NativeClassId, handle: NativeHandle }`
+  heap object, or an `Instance` whose class has a `native_base` (a script attached to the node).
+- Property access on engine objects calls the getter/setter with `(&mut H, NativeHandle)`. The
+  engine checks the handle (for example the generation of a node id) and raises
+  "object was freed" for dead objects. The VM never holds engine pointers.
+- **Identity**: the engine keeps at most one VM object per engine object (it stores the `GcRef` and
+  roots it while the object lives), so `a == b` works and script state is not lost.
+- The engine's class registry (in `murka-core`, see `docs/ARCHITECTURE.md`) is the single source of
+  these descriptors. The same registry feeds the editor inspector, the `.mscn` loader and, later,
+  the visual-scripting palette.
+
+### 24.3 Engine-to-script callbacks
+
+The engine calls `vm.call_method(host, instance, symbol, args)` for the callbacks defined in the
+brief (`ready`, `update(dt)`, `physics_update(dt)`, `draw()`, `input(event)`), guarded by
+`callback_mask`. Additional engine callbacks (collisions, animation events, ...) use the same path;
+their names are part of the pending engine API.
+
+### 24.4 Engine value types
+
+Small engine value types (vectors, colors, rectangles) are exposed as native classes with
+properties, methods and optional **native operator hooks** (`add`, `sub`, `mul`, `eq`, ...) in the
+class descriptor, so `a + b` can work for them without user-level operator overloading. Whether they
+are immutable values or mutable objects, and their names, are part of the pending engine API.
+
+### 24.5 Illustrative only
+
+```
+# ILLUSTRATIVE, pending user examples: not a committed API.
+func update(dt)
+    if input.touching() then
+        self.x += self.speed * dt
+    end
+end
+```
+
+## 25. Limits and safety
+
+- No `unsafe` in `murka-lang` except where a benchmark proves the need; each `unsafe` block gets a
+  safety comment and a test.
+- Limits (configurable): call depth 1000, string length 2^31−1 bytes, list length u32::MAX, source
+  file 16 MB, script timeout (section 21.6).
+- Integer arithmetic uses checked operations; overflow is a runtime error.
+- All behavior is identical on 32-bit and 64-bit targets: `int` is always `i64`, indices are
+  converted with checks, no `usize`-dependent semantics.
+
+## 26. Determinism
+
+Map iteration order is insertion order; `random` is seedable; no hash-order-dependent behavior is
+visible to scripts. This keeps tests reproducible and allows replays later.
+
+## 27. Bytecode files (`.mbc`) — later
+
+v1 ships **source** scripts in exported games (decided) and compiles them at load time (compilation of a
+typical game takes milliseconds). A serialized bytecode format (`.mbc`) comes later, for faster
+startup and for users who do not want to ship source:
+
+- Header: magic `MRKB`, format version `u16`, compiler build hash, flags.
+- Sections: symbol table, constants, function protos (explicit little-endian encoding of each
+  `Instr`), class protos, line tables (optional, strippable), source hash.
+- A loader that sees a different format version refuses the file; the engine then recompiles from
+  source if the source is present.
+
+## 28. Implementation order (for the coder)
+
+1. Lexer with full token set and positions; tests for every token kind and error.
+2. Parser to AST with error recovery; AST pretty-printer for golden tests.
+3. Resolver (scopes, local-by-default rules, upvalues, `var`/`const`, undefined names).
+4. Compiler + VM for expressions, variables, `if`/`while`, functions, `print`.
+5. Heap + GC (with a "GC on every allocation" stress mode for tests).
+6. Closures, lists, maps, strings, f-strings, `for`, ranges.
+7. Classes, inheritance, `super`, type locks.
+8. Errors (`try`/`catch`/`finally`/`throw`), traces, call depth limit, timeout.
+9. Modules and imports (both extensions, cycles).
+10. Native interface (modules, classes, handles) with a test host.

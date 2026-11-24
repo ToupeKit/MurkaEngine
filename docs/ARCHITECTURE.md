@@ -1,0 +1,898 @@
+# MurkaEngine Architecture
+
+Status: **v0.1 draft**, owned by the architect. This document is the source of truth for the
+architecture. Focused designs live next to it:
+
+- `docs/murkapl.md` — MurkaPL language specification and bytecode VM design.
+- `docs/mscn.md` — `.mscn` scene format, shared value syntax, project manifest, save files.
+- `docs/engine-api.md` — **not written yet.** The scripting-facing engine API (how game code moves
+  objects, reads input, spawns nodes, calls physics, ...) waits for the user's own examples of how
+  MurkaPL game code should look. Everything in these documents that names a concrete engine API
+  (node property names, `input.touching()`, callback names beyond the five from the brief, ...) is
+  **illustrative**. The architecture depends only on the *mechanisms* (class registry, native
+  modules, callback dispatch), never on specific API names.
+
+---
+
+## 1. Principles
+
+1. **Platform-independent core.** `murka-lang` and `murka-core` (and the libraries under them)
+   contain no Android, JNI, windowing, GL or audio-device code. Platform specifics live in
+   `murka-android` and `murka-cli`.
+2. **The VM does not know the text syntax.** The AST is the contract; visual scripts will produce
+   the same AST and bytecode.
+3. **Headless first.** The engine runs a frame without a GPU: it produces a `DrawList` (plain data)
+   that the renderer consumes. Almost everything is testable with `cargo test` on desktop.
+4. **One game thread.** Scene tree, VM, physics and rendering run on one thread. Only audio has its
+   own threads. No locks in game logic.
+5. **Three targets always build**: `aarch64-linux-android`, `armv7-linux-androideabi` (32-bit) and
+   desktop Linux (`x86_64-unknown-linux-gnu`). Nothing may assume 64-bit pointers.
+6. **Lean dependencies**, all GPLv3-compatible (section 17). No serde, no proc-macro-heavy crates in
+   the engine unless a real need appears.
+7. **2D now, not 2D forever**: base types (`Node`, math library, class registry, resource system)
+   do not assume 2D; 2D lives in `Node2D` and the 2D renderer path.
+8. **Simple and explicit over clever**: enums over trait-object hierarchies, indices over pointers,
+   data over callbacks where possible.
+
+---
+
+## 2. System overview
+
+```
+ ┌──────────────────────────── Android device ─────────────────────────────┐
+ │                                                                         │
+ │  Editor app (Kotlin, Compose M3)          Game process ":game"          │
+ │  ┌──────────────────────────────┐        ┌─────────────────────────┐    │
+ │  │ project list, files, code    │ Intent │ PlayerActivity          │    │
+ │  │ editor, scene tree,          ├───────►│  GLSurfaceView (ES 3.0) │    │
+ │  │ inspector, export            │        │  ─ JNI ─► libmurka.so   │    │
+ │  │   │ JNI (editor functions)   │◄───────┤  logs / errors          │    │
+ │  │   ▼                          │        └─────────────────────────┘    │
+ │  │ libmurka.so: check scripts,  │                                       │
+ │  │ parse/write .mscn, class     │  Export: player-template.apk          │
+ │  │ registry as JSON             │  + game files → zipalign → sign → APK │
+ │  └──────────────────────────────┘                                       │
+ └─────────────────────────────────────────────────────────────────────────┘
+
+ Desktop (Linux): `murka run <game_dir>` → same murka-runtime, winit + glutin window, cpal audio.
+```
+
+Inside `libmurka.so` / the `murka` binary:
+
+```
+ platform host (murka-android | murka-cli)
+   │ events, surface, time            ▲ quit, logs
+   ▼                                  │
+ murka-runtime::Player ── owns ──► murka-core::Engine ──► DrawList ──► murka-render::Renderer ──► GL
+                                        │  scene tree, class registry, VM (murka-lang),
+                                        │  physics (murka-physics → Box2D), audio control
+                                        ▼
+                                   murka-audio::Mixer ◄── audio thread (AAudio | cpal)
+```
+
+---
+
+## 3. Repository layout
+
+```
+engine/                        Rust workspace (Cargo.toml with [workspace])
+  crates/
+    murka-lang/                MurkaPL: lexer, parser, AST, resolver, compiler, VM, GC, core library
+    murka-core/                engine core: scene tree, nodes, class registry, game loop, .mscn,
+                               project manifest, VFS, resources (image/font decoding), input model,
+                               save data, MurkaPL engine bindings, DrawList
+    murka-physics/             safe Box2D v3 wrapper (world, bodies, shapes, events, debug draw)
+    murka-box2d-sys/           vendored Box2D C sources + pre-generated FFI bindings, built with cc
+      vendor/box2d/            Box2D v3.2.0 (MIT) with LICENSE and VERSION (tag + commit)
+    murka-audio/               decoding (symphonia), mixer, command queue; no device code
+    murka-render/              OpenGL ES 3.0 / GL 3.3 renderer (glow): textures, batching, shaders
+    murka-runtime/             platform-agnostic player: owns Engine + Renderer, frame timing,
+                               surface/context lifecycle, Platform trait
+    murka-android/             cdylib `libmurka.so`: JNI entry points (player + editor), AAudio
+                               output, APK asset VFS, GL loader, logcat
+    murka-cli/                 desktop binary `murka`: run / check / script; winit+glutin, cpal
+  tests/projects/              fixture game projects for headless integration tests
+  examples/                    small example games (also used for manual testing)
+  tools/                       scripts: check.sh (fmt, clippy, tests, cross builds),
+                               gen-box2d-bindings.sh
+  deny.toml                    cargo-deny license allowlist
+  .cargo/config.toml           per-target linker flags (e.g. 16 KB pages on arm64)
+android/                       Gradle project
+  player-core/                 Android library: PlayerActivity, GLSurfaceView glue, Kotlin JNI bridge
+  player/                      application: the player template APK (game export base)
+  editor/                      application: the editor (Compose, Material 3); depends on player-core;
+                               bundles player-template.apk as an asset
+docs/                          architecture and design documents
+```
+
+This replaces the planned layout in `CLAUDE.md` (that section is updated to match). Changes:
+`murka-runtime` is now the platform-agnostic player, the JNI cdylib moved to the new
+`murka-android`, and Box2D's C build moved to a separate `murka-box2d-sys` crate.
+
+---
+
+## 4. Crates and dependencies
+
+### 4.1 Responsibilities
+
+| Crate | Owns | Must not contain |
+|-------|------|------------------|
+| `murka-lang` | Everything about MurkaPL: tokens, AST, compiler, bytecode, VM, GC, diagnostics, core library (`print`, `math`, strings, lists, maps), native interface types. Generic over the host type. | Any engine concept (nodes, files on disk, GL). Source loading goes through a `SourceLoader` trait. |
+| `murka-box2d-sys` | Box2D C sources, `build.rs` (cc), raw `extern "C"` bindings. | Any safe API or engine types. |
+| `murka-physics` | Safe Box2D API: `PhysicsWorld`, body/shape handles, unit conversion, event collection, debug-draw callbacks into plain data. | Scene tree or script knowledge. |
+| `murka-audio` | Decoders, `Sound` / `Music` data, `Mixer` (pure function of commands → samples), lock-free command and event queues, music streaming worker thread. | Device output (AAudio, ALSA). Backends live in platform crates and call `Mixer::render`. |
+| `murka-core` | `Engine` (game loop), `SceneTree`, node kinds, class registry, `.mscn` and value syntax (parse/write), project manifest, `Vfs` trait + `DirVfs`, resource manager (PNG/JPEG decoding, fonts and glyph atlas via fontdue, texture metadata), input model, save store, MurkaPL bindings, `DrawList` production. | GL calls, windowing, JNI, device audio. |
+| `murka-render` | `Renderer`: GL resources, shader programs, sprite batcher, texture upload from `murka-core`'s texture store, context-loss recovery. | Game logic. It only consumes a `DrawList`. |
+| `murka-runtime` | `Player`: creates the `Engine` from a project (VFS + manifest), owns the `Renderer`, frame timing, pause/resume, surface lifecycle, error overlay policy; the `Platform` trait that hosts implement (log sink, quit request, save directory, display metrics). | Platform APIs (no JNI, no winit). |
+| `murka-android` | `cdylib` named `murka`: JNI functions for the player and the editor, AAudio output backend, `ApkAssetVfs` (AAssetManager), GL function loader, logcat logger, panic → Java exception conversion. | Engine logic (it only adapts). |
+| `murka-cli` | `murka` binary: `run`, `check`, `script` subcommands; winit + glutin window and GL context; cpal output backend; desktop input mapping (mouse as touch). | Engine logic. |
+
+### 4.2 Dependency graph (crate → depends on)
+
+```
+murka-cli ──────┐
+                ├──► murka-runtime ──► murka-render ──► murka-core
+murka-android ──┘          │                               │
+                           └──────────► murka-core         ├──► murka-lang
+                                                           ├──► murka-physics ──► murka-box2d-sys
+                                                           └──► murka-audio
+
+Platform crates also use murka-core directly (Vfs, input event types) and murka-audio (Mixer, to
+implement an output backend).
+```
+
+Rules:
+
+- Arrows only point down. `murka-lang`, `murka-physics`, `murka-audio`, `murka-box2d-sys` never
+  depend on `murka-core`. `murka-core` never depends on `murka-render`, `murka-runtime` or platform
+  crates.
+- Only `murka-android` may depend on `jni`/`ndk`; only `murka-cli` on `winit`/`glutin`/`cpal`.
+- Any new cross-crate dependency needs an architect review.
+
+---
+
+## 5. Threading model
+
+| Thread | Android | Desktop | Runs |
+|--------|---------|---------|------|
+| Game thread | `GLSurfaceView`'s GL thread | main thread (winit event loop) | Everything in `Player`: input processing, scripts, physics, animation, DrawList, rendering. |
+| UI thread | Android main thread | (same as game thread) | Android only: receives touch/key/lifecycle events and forwards them to the game thread with `GLSurfaceView.queueEvent`, so **all JNI calls into a player run on the GL thread**. |
+| Audio callback | AAudio data callback thread | cpal callback thread | `Mixer::render` only. Real-time safe: no allocation, no locks, no I/O. |
+| Music decoder | worker thread owned by `murka-audio` | same | Decodes streamed music into ring buffers ahead of playback. |
+
+Communication game ↔ audio uses `rtrb` single-producer/single-consumer ring buffers (commands one
+way, events like "sound finished" back). Rust code asserts in debug builds that player JNI calls
+arrive on the thread that created the player.
+
+Editor JNI calls (script check, scene parse/write) are stateless or use their own state objects and
+may run on any Kotlin thread (the editor calls them from a background dispatcher).
+
+---
+
+## 6. Runtime model
+
+### 6.1 Scene tree and nodes
+
+- `SceneTree` is an **arena**: `Vec<Slot<Node>>` plus a free list. Nodes are addressed by
+  `NodeId { index: u32, generation: u32 }`. A stale id (freed node) is detected by the generation.
+  No `Rc`, no parent pointers.
+- `Node` has common fields (name, parent, ordered children, flags such as `visible` and `in_tree`,
+  optional script instance) and a `kind: NodeKind` enum carrying type-specific data:
+
+  ```rust
+  // Sketch. The set of kinds and their fields are provisional (engine API pending).
+  enum NodeKind {
+      Node,
+      Node2D(Node2D),                      // transform: position, rotation, scale, z_index
+      Sprite(Node2D, SpriteData),
+      AnimatedSprite(Node2D, AnimSpriteData),
+      Label(Node2D, LabelData),
+      Camera(Node2D, CameraData),
+      CanvasLayer(CanvasLayerData),        // screen-space layer for HUD, ignores the camera
+      PhysicsBody(Node2D, BodyData),
+      CollisionShape(Node2D, ShapeData),
+      AudioPlayer(AudioPlayerData),
+      Timer(TimerData),
+  }
+  ```
+  The base `Node` has **no transform**, so a later `Node3D` family fits without changing it.
+  Node types from the brief (`Node`, `Node2D`, `Sprite`, `Label`, `AnimatedSprite`, `PhysicsBody`,
+  `Camera`, `AudioPlayer`) are kept; the rest are proposals.
+- **Class registry** (`murka-core::classdb`): for every node type and engine value type: name,
+  parent class, properties (name, lock type, default, getter, setter, editor hints), methods
+  (native functions), constructibility. It is the **single source of truth** used by:
+  the VM bindings (`NativeClassDesc`, see `docs/murkapl.md` §24), the `.mscn` loader and writer
+  (property validation, order, defaults), the editor inspector (exported as JSON over JNI),
+  generated API docs, and later the visual-scripting palette.
+- Rejected: trait objects per node type (`Box<dyn NodeBehavior>`: dynamic dispatch, borrow-checker
+  pain when nodes touch each other, harder serialization); an ECS (`hecs`, `bevy_ecs`: powerful but
+  mismatched with a Godot-style tree plus object-oriented scripts, and more concepts for users and
+  contributors).
+
+### 6.2 Scripts on nodes
+
+- A node has at most one script. The script is a MurkaPL module; the class used is chosen as
+  described in `docs/murkapl.md` §13.5 and must extend the node's engine type.
+- The node's VM object is the script **instance** (an `Instance` with `native_base` = the node).
+  Nodes without a script get a lightweight `NativeObject` wrapper on first access from a script.
+  Either way there is exactly one VM object per node, rooted while the node lives, so identity and
+  script state are stable.
+- Field defaults → `init()` → `.mscn` `fields` values → enter tree → `ready()`.
+- Creating a node from a script (`Player()` for a class that extends an engine node type) creates
+  the engine node outside the tree; it joins the tree when added to a parent.
+
+### 6.3 Frame loop
+
+`Engine::frame(real_dt, events) -> &DrawList` runs on the game thread:
+
+```
+dt = min(real_dt, 0.1 s)                       # no giant steps after a pause or a hitch
+
+1. INPUT     update input state from the event queue;
+             for each event: call input(event) on nodes in REVERSE tree order
+             (topmost-drawn first) until one marks it handled (API for that: pending)
+
+2. PHYSICS   accumulator += dt
+             while accumulator >= fixed_dt and steps < max_steps (5):
+                 call physics_update(fixed_dt) in tree order
+                 push transforms of script-moved bodies to Box2D (teleport)
+                 world.step(fixed_dt, sub_steps = 4)
+                 pull moved body transforms back into nodes (Box2D body move events)
+                 dispatch contact and sensor events to scripts (callback names: pending)
+                 accumulator -= fixed_dt
+             if max_steps was hit: drop the remaining accumulator (slow down, don't spiral)
+
+3. ANIMATE   advance AnimatedSprite frames, tweens and timers (fire their events)
+
+4. UPDATE    call update(dt) in tree order
+
+5. FLUSH     free nodes queued for deletion (exit tree, destroy bodies, release VM roots),
+             perform a pending scene change
+
+6. GC        vm.collect_garbage_if_needed()
+
+7. DRAW      compute global transforms; walk visible nodes; built-in nodes emit commands;
+             nodes whose script defines draw() get it called with a draw context
+             (immediate mode: commands are rebuilt every frame); sort by
+             (canvas layer, z_index, tree order) → DrawList
+```
+
+The runtime then renders the `DrawList`. `fixed_dt = 1 / physics.tick_rate` (default 60 Hz).
+
+Callback dispatch rules:
+
+- All callbacks are **optional**. When a script class is created, the VM records which engine
+  callbacks it defines (`callback_mask`); the tree keeps per-callback lists of nodes, so nodes
+  without `update` cost nothing in step 4.
+- "Tree order" is pre-order depth-first (parent before children, children in order).
+- Each phase iterates over a **snapshot** of the callback list. Nodes added during a phase join from
+  the next phase/frame; nodes removed during a phase are skipped (checked with `in_tree`).
+- `ready()` runs **immediately** when a node (sub)tree enters the scene tree, in post-order
+  (children first), including when a script adds a node mid-frame.
+- Deleting is deferred (`queue_free`-style, end of frame) so callbacks never see half-destroyed
+  nodes. Removing a node from the tree is immediate.
+- `draw()` is only valid during step 7; draw commands issued elsewhere are an error.
+
+### 6.4 Script errors at runtime
+
+An error that escapes a callback is logged with message and trace (`file:line`). Then:
+
+- **Editor run and desktop `murka run`** (debug): the game stops and shows an error screen
+  (message, trace, "back to editor"); the editor console highlights the location.
+- **Exported game**: log and continue (the failing callback is skipped for that frame).
+  (Decided by the user, §20 D9.)
+
+The script timeout (`docs/murkapl.md` §21.6) is **5 s per top-level script call in editor runs**
+(and in desktop `murka run` unless `--no-timeout`), and **disabled in exported games** (§20 D10).
+A timeout is reported like any other uncaught script error.
+
+Panics in Rust are bugs, not script errors: at the JNI boundary they are caught (`catch_unwind`)
+and turned into a Java exception; the player process then shows a crash message.
+
+### 6.5 Scenes
+
+- `change_scene(path)`-style switching is deferred to step 5: the old scene subtree is freed, the
+  new one instantiated from its (cached) `SceneDesc`.
+- Nodes that survive scene changes (Godot "autoloads") and true globals are deliberately left open
+  until the user's API examples (see `docs/murkapl.md` §16).
+
+---
+
+## 7. Rendering
+
+### 7.1 API and bindings
+
+- **One renderer** in `murka-render` using **`glow`** (thin, safe-ish GL bindings that cover both
+  OpenGL ES 3.0 and OpenGL 3.3 core with one API, function pointers loaded at runtime).
+  Rejected: `wgpu` (large, Vulkan-first, would replace our GL ES 3.0 requirement, big binary on
+  32-bit), `glium` (desktop-oriented, unmaintained direction), raw `gl` crate (desktop GL only),
+  `miniquad` (owns the Android activity, conflicts with our Kotlin host).
+- Shaders are written once in GLSL ES 3.00; the renderer swaps the first line
+  (`#version 300 es` + precision vs `#version 330 core`) at load time.
+- The renderer uses only features available in both GL ES 3.0 and GL 3.3 core: VAOs, sampler
+  objects, `GL_TEXTURE_SWIZZLE_*`, `u16` indices, `glBufferData` orphaning. No compute, no
+  extensions required. Max texture size assumed: 2048 (GL ES 3.0 minimum); larger images are
+  rejected with a clear error at load time.
+
+### 7.2 Context creation
+
+| | Desktop | Android |
+|---|---------|---------|
+| Window/surface | `winit` 0.30 | `GLSurfaceView` (Kotlin, in `player-core`) |
+| Context | `glutin` 0.32 + `glutin-winit`: GL 3.3 core; `murka run --gles` requests GL ES 3.0 through EGL (Mesa supports it) to test the exact Android shader path on the desktop | `GLSurfaceView` with `setEGLContextClientVersion(3)`, `setPreserveEGLContextOnPause(true)`, RGBA8888, no depth |
+| GL function loader | glutin's `get_proc_address` | `libloading`: `dlsym` on `libGLESv3.so`, falling back to `eglGetProcAddress` from `libEGL.so` (older drivers return null for core functions from `eglGetProcAddress`) |
+
+`GLSurfaceView` was chosen over a Rust-managed EGL context on a `SurfaceView` because it handles
+the EGL setup, the render thread and pause/resume for us, with well-known behavior on old devices.
+The `Player` API does not depend on who owns EGL (it only receives "surface created / changed /
+lost" and "frame" calls), so the android-expert can move to `SurfaceView` + own EGL + Choreographer
+(or Android Frame Pacing) later without touching the engine.
+
+### 7.3 2D pipeline
+
+- `murka-core` produces a `DrawList`: per canvas layer a view transform plus a list of
+  `DrawCmd` (textured quads already transformed to layer space, triangle lists for shapes and text,
+  scissor changes). It contains only plain data (`TextureId`, `SamplerKind`, vertices, colors), so
+  core tests can snapshot it as text.
+- `murka-render` batches commands into one dynamic vertex buffer per frame
+  (vertex = position `f32×2`, UV `f32×2`, color `u8×4` = 20 bytes; `u16` quad indices, up to 16 384
+  quads per draw call). A batch breaks on texture, sampler, blend mode or layer change.
+- **Premultiplied alpha** everywhere (textures are premultiplied at decode time; blend
+  `ONE, ONE_MINUS_SRC_ALPHA`). One shader program (texture × vertex color) covers sprites, shapes
+  (1×1 white texture) and text (see 7.4).
+- Texture filtering (linear or nearest for pixel art) is a sampler object chosen per draw from the
+  node or the project default, so one texture can be drawn both ways.
+- Stretch/resolution: the manifest defines a design resolution and a stretch mode (`keep` =
+  letterbox, `expand` = keep aspect and show more world on the longer axis, `stretch`). The camera
+  node's transform is applied on top; `CanvasLayer` content ignores the camera.
+- Textures: `murka-core` decodes images (`png`, `zune-jpeg`) into RGBA8, assigns a `TextureId` and
+  queues an upload; the renderer drains the queue each frame and frees the CPU copy (except
+  generated textures such as the glyph atlas, which keep it).
+
+### 7.4 Text and TTF
+
+- **`fontdue`** rasterizes glyphs (pure Rust, small, TTF/OTF). Glyphs are rasterized on demand at
+  the **physical** pixel size (font size × stretch scale, so text stays sharp on high-density
+  screens) into a shelf-packed `R8` atlas (1024×1024 pages, more pages when full). The atlas
+  texture uses swizzle `RRRR`, so it samples as premultiplied white × coverage and uses the same
+  shader as sprites.
+- Layout (line breaks at a width, alignment, kerning) lives in `murka-core`, because `Label` needs
+  its size for layout anyway. v1 has no complex shaping: Latin, Cyrillic, Greek and CJK render
+  correctly; Arabic/Indic shaping and color emoji do not. Upgrade path: `rustybuzz` for shaping.
+- The default font is **Noto Sans** (Regular, SIL OFL 1.1), shipped as a **separate asset file**
+  (not compiled into the binary with `include_bytes!`) in the editor and in the player template, with
+  its `OFL.txt` next to it. It covers Latin, Cyrillic and Greek. Games may bundle their own fonts.
+- Rejected: `cosmic-text` (complete but heavy), `ab_glyph` (fine, but fontdue is simpler for an
+  atlas workflow), SDF text (later, if large scaling text becomes common).
+
+### 7.5 GL context loss
+
+`onSurfaceCreated` on Android means a **new** context (with `preserveEGLContextOnPause` it is only
+called again when the context was really lost). The renderer then forgets all GL object names
+without deleting them, recreates shaders and buffers, and marks every texture for re-upload; the
+resource manager re-decodes image textures from their source path and re-uploads generated
+textures from their CPU copy. Game state (scene, VM, physics) is untouched. The same path is
+exercised on desktop by a `--simulate-context-loss` debug key for testing.
+
+---
+
+## 8. Physics
+
+### 8.1 Building Box2D
+
+- Box2D **v3.2.0** (latest release at the time of writing, MIT) is vendored in
+  `murka-box2d-sys/vendor/box2d` with its `LICENSE` and a `VERSION` file (tag and commit).
+- `build.rs` compiles `src/*.c` with the `cc` crate: `-std=c17`, `-ffp-contract=off` (Box2D's
+  cross-platform determinism requirement), **always optimized** (`-O2`, even in Rust debug builds,
+  so desktop debug runs stay fast). `BOX2D_DOUBLE_PRECISION` stays **off** (it changes the public
+  position type).
+- SIMD is selected by Box2D's own `src/core.h`: SSE2 on x86_64, NEON on aarch64, and the **scalar
+  path on 32-bit ARM** (`__arm__` maps to `B2_SIMD_NONE` in v3.2.0), so armeabi-v7a needs no special
+  flags. AVX2 is not enabled (portability).
+- `b2SetAssertFcn` installs a Rust `extern "C"` handler that logs `file:line` and aborts (never
+  unwinds across FFI).
+
+### 8.2 Bindings: pre-generated
+
+- The raw bindings are **generated once** with `bindgen-cli` by `tools/gen-box2d-bindings.sh`
+  (allowlist `b2.*`, `--no-layout-tests`) and committed as `murka-box2d-sys/src/bindings.rs`. They
+  are regenerated only when Box2D is updated, with the same defines as `build.rs`.
+- Why not bindgen at build time: it needs libclang on every build machine and extra sysroot
+  arguments for NDK cross-compiles, and slows every clean build. The Box2D API changes rarely.
+- 32-bit safety: Box2D structs contain pointers (`void* userData`, callback function pointers), so
+  their size differs between targets. bindgen emits pointer-typed fields (`*mut c_void`,
+  `Option<unsafe extern "C" fn ...>`), and `#[repr(C)]` lays them out per target, so the same file is
+  correct on 32-bit and 64-bit. Layout tests are therefore disabled in the generated file and
+  replaced by hand-written size checks for the fixed-size id types (`b2BodyId`, `b2ShapeId`, ...),
+  run on desktop and on armv7.
+- `static inline` math helpers in Box2D headers are not bound; Rust uses `glam` for math.
+
+### 8.3 Mapping to nodes
+
+- One Box2D world per running scene tree, owned by `murka-core` through `murka-physics`.
+- `PhysicsBody` nodes (body type static / kinematic / dynamic) create a Box2D body when they enter
+  the tree and destroy it when they leave. `CollisionShape` children add shapes (circle, box,
+  capsule, convex polygon, segment) with density, friction, restitution, sensor flag and
+  collision layers. Names and properties are provisional (engine API pending).
+- **User data on 32-bit**: Box2D's `userData` is a `void*` (32 bits on armv7), while a `NodeId` is 64
+  bits. So `userData` stores a `u32` index into a side table that maps to the `NodeId`.
+- **Units**: the API uses pixels; Box2D works in meters (it is tuned for objects of 0.1–10 m).
+  `physics.pixels_per_meter` (default 100) converts at the wrapper boundary. Coordinates are
+  **y-down** (screen-like, as in Godot), angles in radians, gravity default 980 px/s² (9.8 m/s²).
+- **Transform sync**: after each step, the wrapper reads Box2D's body move events (only moved
+  bodies) and writes the new transform into the node, converted into the parent's space. Before each
+  step, bodies whose node transform was changed by a script are teleported
+  (`b2Body_SetTransform`). Non-uniform scale on physics nodes is not supported (warning).
+- **Events**: contact begin/end and sensor begin/end events are read from Box2D's event arrays after
+  each step (Box2D v3 does not call back during the step) and delivered to scripts in step 2 of the
+  frame. Queries (ray cast, overlap) are exposed through the engine API later.
+- **Fixed timestep**: 60 Hz default, 4 sub-steps, single-threaded Box2D (`workerCount = 1`) in v1.
+  Render interpolation for high refresh rate displays (90/120 Hz) is a later improvement.
+- **Debug draw**: `b2World_Draw` callbacks fill a debug `DrawList` layer, toggled by
+  `murka run --debug-physics` and an editor run option.
+
+---
+
+## 9. Audio
+
+- **Formats**: WAV, OGG Vorbis, MP3 via **`symphonia`** (pure Rust; features `wav`, `pcm`, `ogg`,
+  `vorbis`, `mp3`, default features off). One crate for all three formats instead of `hound` +
+  `lewton` (unmaintained since 2021) + `minimp3` (C, unmaintained).
+- **Sounds vs music**: short sounds are decoded fully at load into `i16` PCM (half the memory of
+  `f32`). Music is kept compressed in memory and decoded by the music worker thread into per-stream
+  ring buffers about 0.5 s ahead, so the audio callback never decodes.
+- **Mixer** (`murka-audio`): stereo `f32` at the device rate, linear resampling per voice, volume,
+  pan, looping, buses (master / music / effects), a soft limiter on the master. Max 32 voices
+  (configurable). `Mixer::render(&mut [f32])` is a pure, real-time-safe function, testable by
+  rendering into a buffer.
+- **Output backends** (in platform crates):
+  - Android: **AAudio directly** through the `ndk` crate (`audio` feature, API level 26):
+    float output, `PerformanceMode::LowLatency`, shared mode, data callback calls `Mixer::render`.
+    The error callback reopens the stream after `AAUDIO_ERROR_DISCONNECTED` (headphones unplugged,
+    device change) from a separate thread, as AAudio requires. The stream stops on Activity pause.
+  - Desktop: **`cpal`** (ALSA backend; works under PipeWire/PulseAudio through their ALSA plugins;
+    needs the `alsa-lib` system package, normally installed on Arch).
+  - Rejected: `cpal` on Android (its AAudio host needs a JNI context via `ndk-context` for device
+    queries and adds an indirection we don't need; direct AAudio is a few hundred lines);
+    OpenSL ES (deprecated); Oboe (C++, more build complexity than it saves at minSdk 26).
+- Audio focus, ducking and Bluetooth latency handling: android-expert, later.
+
+---
+
+## 10. Input
+
+- **Model**: a stream of events plus a polled state snapshot, updated at the start of each frame.
+  - Touch events: `Down`, `Move`, `Up`, `Cancel`, each with a **pointer id** (stable while the
+    finger is down; Android's pointer id is used directly), position in viewport coordinates
+    (after stretch) and, derived from it, world coordinates (through the camera), and pressure.
+    Multitouch is native: each finger is its own pointer id. `Cancel` (e.g. the system takes over
+    the gesture) cancels all active touches.
+  - Key events: keyboard keys on desktop, hardware keys on Android, and **Back**. If no script
+    handles Back, the player finishes (returns to the editor for editor runs).
+  - Android `MotionEvent` batches: v1 uses the latest sample of each pointer per event; historical
+    samples can be added later for drawing-style games.
+- **Desktop emulation**: left mouse button acts as touch pointer 0 (down/move/up). Holding a
+  modifier (Ctrl) adds a second pointer mirrored around the window center, to test pinch gestures.
+  Mouse movement without a button produces no touch events.
+- Script access: `input(event)` callback plus polling functions. Names and shapes of the event
+  object and polling functions are **pending the user's examples**.
+- Text input (soft keyboard) is not in v1.
+
+---
+
+## 11. Files: VFS, resources, projects
+
+### 11.1 Virtual file system
+
+```rust
+// murka-core (sketch)
+pub trait Vfs {
+    fn read(&self, path: &ResPath) -> io::Result<Vec<u8>>;
+    fn exists(&self, path: &ResPath) -> bool;
+    fn list(&self, dir: &ResPath) -> io::Result<Vec<DirEntry>>;
+}
+```
+
+- `ResPath` is a normalized project-relative path (`/` separators, no leading `/`, cannot escape
+  the root, case-sensitive everywhere).
+- `DirVfs` (in `murka-core`, uses `std::fs`): desktop, and editor-run games on Android (projects are
+  plain directories in app storage).
+- `ApkAssetVfs` (in `murka-android`, `AAssetManager` via `ndk::asset`): exported games, rooted at
+  `assets/game/` inside the APK.
+- The VFS is read-only. Writing (saves) goes through the save store with a real directory.
+
+### 11.2 Resource manager
+
+Path-keyed cache with reference-counted handles: textures, fonts, sounds, music, scene descriptions,
+script modules. Loading is synchronous in v1 (on the game thread, at scene load or on demand);
+async loading and loading screens come later. Unused resources are released on scene change.
+Image formats in v1: PNG and JPEG (WebP later).
+
+### 11.3 Project folder
+
+```
+MyGame/
+  project.mproj        manifest (required, at the root); format in docs/mscn.md §8.1
+  main.mscn            main scene (the manifest's main_scene may point anywhere)
+  scenes/  scripts/  sprites/  sounds/  fonts/      conventions only, any layout works
+  .murka/              editor-private (caches, editor state, last run log); never exported
+```
+
+The manifest holds: name, package id, version name/code, engine version, main scene, extension for
+new scripts (`.murka` or `.mpl`), icon, display (design size, stretch mode, orientation), physics
+settings, rendering defaults, and an optional export-exclude list. Paths in it use `res("...")`.
+
+The **new-project dialog** asks for: name, script extension (`.murka` / `.mpl`), **orientation**
+(portrait or landscape), and **storage location** (section 11.4). The orientation sets the
+defaults: portrait → design size 720×1280, landscape → 1280×720; stretch mode `expand` in both
+cases. All three values can be changed later in the project settings.
+
+### 11.4 Project storage on Android (two backends)
+
+The user chooses per project, when creating or importing it (§20 D11):
+
+| Backend | Location | Pros | Cons |
+|---------|----------|------|------|
+| **Internal** | `filesDir/projects/<project id>/` (plain `java.io.File` / `std::fs`) | Fast, simple, private, always available | Invisible to other apps and to a PC; removed when the editor is uninstalled |
+| **Shared folder** | A folder the user picks with the system picker (`ACTION_OPEN_DOCUMENT_TREE`, Storage Access Framework), with a persisted URI permission | Visible in file managers, editable with other apps, survives uninstall, can be synced to a PC | Slow per-file access, provider quirks (below) |
+
+Design:
+
+- The editor (Kotlin) owns a **`ProjectStorage` interface** with two implementations,
+  `InternalProjectStorage` and `SafProjectStorage`: list a directory, read, write, create, delete,
+  rename, last-modified/size. All editor features (file browser, code editor, scene editor, asset
+  import) use only this interface. A **project registry** (in the editor's private storage) records
+  each project's id, display name, backend and location (path or tree URI).
+- **Rust never accesses SAF.** Everything in Rust works on real directories (`DirVfs`, `std::fs`).
+  - Internal projects: Rust reads the project directory directly.
+  - Shared-folder projects: before a run (and before `checkScripts`), the editor **syncs** the
+    project into an internal **run mirror** `filesDir/mirror/<project id>/`, copying only files whose
+    size or last-modified time changed and deleting files that disappeared. The game process and the
+    editor JNI functions then use the mirror like an internal project. One full scan uses one
+    `DocumentsContract` child query per directory, so an unchanged project syncs quickly.
+  - Rejected: a Rust `Vfs` that calls back into Kotlin/ContentResolver for each file (one JNI + IPC
+    round trip per read, on the GL thread, plus SAF permission handling inside the `:game` process).
+  - Rejected: opening file descriptors per file and passing them to Rust (same per-file IPC cost,
+    and directory listing still needs SAF).
+- **Import / export as `.zip` exist for both backends.** Export writes the project (without
+  `.murka/`) to a zip the user saves with `ACTION_CREATE_DOCUMENT`; import reads a zip
+  (`ACTION_OPEN_DOCUMENT`) and asks which backend to unpack into. Importing an existing shared
+  folder ("open folder as project") is the same as creating a shared-folder project on a folder that
+  already has a `project.mproj`.
+- Editor-private data for shared-folder projects (caches, run mirror, editor state) stays in
+  internal storage, not in the user's folder. `.murka/` in a shared folder is tolerated and excluded
+  from export.
+
+SAF pitfalls the implementation must handle (android-expert to verify and extend):
+
+1. **Per-call cost**: every SAF operation is an IPC to the documents provider (often milliseconds).
+   `DocumentFile.findFile()` / `listFiles()` are especially slow (O(n) queries per lookup, O(n²) for
+   a tree walk). Use `DocumentsContract.buildChildDocumentsUriUsingTree` queries with a minimal
+   projection, cache document ids per path, and batch work off the main thread.
+2. **MIME types and extensions**: creating a file with MIME `text/plain` can make a provider append
+   `.txt` (`player.murka.txt`). Create files with `application/octet-stream` (or a type that matches
+   the extension) and verify the resulting display name.
+3. **Name conflicts**: providers may silently rename (`enemy (1).png`) instead of failing. Check the
+   returned name.
+4. **Truncation**: write with mode `"wt"`, not `"w"`; on some Android versions `"w"` does not
+   truncate and leaves stale bytes at the end of a shorter file.
+5. **No atomic rename** on many providers: write `.mscn`/scripts directly with `"wt"` (keep the
+   previous content in memory for undo), and never rely on rename-over for shared-folder projects.
+   Saves (§12) are unaffected because they are always internal.
+6. **Case-insensitive file systems** (SD cards, FAT/exFAT): MurkaEngine paths are case-sensitive, so
+   the editor warns about names that differ only in case.
+7. **Restricted locations**: on Android 11+ the picker does not allow the root of shared storage,
+   `Download/` itself, or `Android/data`; the user must pick or create a subfolder.
+8. **Permissions can disappear**: the user may revoke access, delete the folder or remove the SD
+   card. The project list must show such projects as unavailable instead of crashing. The number of
+   persisted URI permissions is limited (128 before Android 11, 512 after), so the registry releases
+   permissions of removed projects.
+9. **No change notifications**: files edited by other apps are detected by rescanning when the
+   editor resumes and before each run (the sync above already does this).
+10. **Last-modified times** are unreliable on some providers; the sync compares size and time, and
+    the editor offers a "full resync" action that copies everything.
+
+`MANAGE_EXTERNAL_STORAGE` ("all files access") is not used: Google Play restricts it to specific app
+categories, and SAF covers the need.
+
+---
+
+## 12. Save data
+
+- `SaveStore` (in `murka-core`): an in-memory map of key → data value (`nil`, bool, int, float,
+  string, list, map; no objects/functions/resources — checked on save), loaded lazily from
+  `<save_dir>/<slot>.msav` (format: `docs/mscn.md` §8.2).
+- Writes are **atomic**: write a temporary file, `fsync`, rename. The store flushes on explicit
+  request, on Activity pause, and on game exit.
+- Save directories:
+  - exported game: the game app's own `filesDir/saves/`;
+  - editor run: `filesDir/run-saves/<project id>/` of the editor app, so test runs don't mix with
+    other projects (a "clear saves" button in the editor);
+  - desktop: `$XDG_DATA_HOME/murkaengine/saves/<package>/` (default `~/.local/share/...`), or
+    `--save-dir`.
+- Script API names: pending.
+
+---
+
+## 13. Android integration
+
+The android-expert owns the details of this section; this is the architectural frame.
+
+### 13.1 Modules and processes
+
+- `player-core` (Android library): `PlayerActivity` (fullscreen, immersive, edge-to-edge,
+  `configChanges` set so rotation/keyboard changes don't recreate it), `GLSurfaceView` glue and the
+  Kotlin JNI bridge (`NativePlayer`).
+- `player` (application): the **player template** — `player-core` + `libmurka.so` for both ABIs +
+  manifest; no game inside. Built unsigned and copied into the editor's assets as
+  `player-template.apk` by a Gradle task.
+- `editor` (application): Compose + Material 3 (dynamic color). Declares `PlayerActivity` from
+  `player-core` with `android:process=":game"`, so a running game is isolated: a crash, `abort`
+  from a Box2D assert, a leak or a stuck script never takes the editor down, and every run starts
+  with a fresh process. The editor passes the project path, start scene and debug flags in the
+  Intent; logs and errors come back over a bound-service `Messenger` (or similar; android-expert
+  decides).
+- Both apps ship the same `libmurka.so`. Manifest: `minSdk 26`, ABIs `arm64-v8a` and
+  `armeabi-v7a`, `<uses-feature android:glEsVersion="0x00030000" android:required="true"/>`.
+
+Identifiers (§20 D12):
+
+| Module | `applicationId` | Kotlin `namespace` (proposal) |
+|--------|-----------------|-------------------------------|
+| `editor` | **`com.kbs.murkaengine`** | `com.kbs.murkaengine.editor` |
+| `player` (template) | **`com.kbs.murkaengine.player`** (placeholder; export replaces it with the game's package name) | `com.kbs.murkaengine.player.app` |
+| `player-core` (library) | — | `com.kbs.murkaengine.player.core` |
+
+Because export changes the package name but not the Kotlin class names, the template manifest must
+name every component with its **fully qualified class name** (never the relative `.PlayerActivity`
+form, which resolves against the package), and any `${applicationId}`-based values in the template
+(content provider authorities such as `androidx.startup`'s, permissions, file provider authorities)
+must be rewritten by export, or two exported games would conflict on install. Keeping the template
+free of content providers is the simplest way out (android-expert to confirm).
+
+### 13.2 JNI boundary
+
+- Crate: `jni` 0.22. Native methods are registered in `JNI_OnLoad` with `RegisterNatives` rather
+  than relying on `Java_...` symbol names, so renaming Kotlin classes (or package changes in
+  exported games) never breaks linking.
+- Player functions (sketch): `create(assetManager, projectDir?, saveDir, flags) -> handle`,
+  `surfaceCreated(h)`, `surfaceChanged(h, w, h, density, insets)`, `drawFrame(h)`, `pause(h)`,
+  `resume(h)`, `touch(h, action, ids[], xs[], ys[], pressures[])`, `key(h, code, down)`,
+  `destroy(h)`. The handle is a `jlong` holding a boxed `Player` pointer. All are called on the GL
+  thread (`queueEvent` from the UI thread).
+- Upcalls (Rust → Kotlin) are few: request finish, set keep-screen-on, log line to the editor,
+  report an error. The Kotlin side marshals them to the UI thread.
+- Editor functions (`projectDir` is always a real directory: the project itself for internal
+  projects, the run mirror for shared-folder projects, see 11.4):
+  `checkScripts(projectDir) -> diagnostics JSON`, `parseScene(text) -> JSON`,
+  `writeScene(json) -> text`, `classRegistry() -> JSON`, `tokenize(source) -> JSON` (for syntax
+  highlighting later). JSON is produced by a small hand-written writer in `murka-core` (no serde).
+- Every JNI entry point wraps its body in `catch_unwind` and converts panics into a Java
+  `RuntimeException`. Release builds keep `panic = "unwind"` for this reason.
+- No global mutable state in Rust except the logger (initialized once); everything lives in the
+  `Player` behind the handle.
+
+### 13.3 Lifecycle
+
+| Event | Action |
+|-------|--------|
+| `onPause` | `queueEvent(pause)`: stop AAudio stream, flush saves, stop game time; then `GLSurfaceView.onPause()` |
+| `onResume` | `GLSurfaceView.onResume()`; `queueEvent(resume)`: restart audio, reset the frame timer (no huge `dt`) |
+| `onSurfaceCreated` | new GL context → renderer rebuild (section 7.5) |
+| `onSurfaceChanged` | resize: recompute stretch and viewport |
+| `onDestroy` | `destroy(handle)`; for editor runs the `:game` process may exit afterwards |
+| process death in background | game restarts from the main scene next time; saves are on disk |
+
+### 13.4 Game export (high level)
+
+1. Copy `player-template.apk` from the editor's assets.
+2. Add the game under `assets/game/` (scripts **as source** in v1, §20 D17; scenes; assets; not
+   `.murka/`), the default font if the game uses it, plus third-party license notices (required by
+   the MIT/Apache/MPL/OFL components inside the runtime). For shared-folder projects the files come
+   from the synced run mirror.
+3. Patch the binary `AndroidManifest.xml`: package name (the placeholder
+   `com.kbs.murkaengine.player` becomes the game's package chosen by the user), version, label,
+   orientation, and any package-derived values (see 13.1); replace the icon.
+4. Align: 4-byte alignment for stored entries and **16 KB alignment for uncompressed `.so` files**
+   (Android 15+ 16 KB page size devices; also link arm64 libraries with
+   `-Wl,-z,max-page-size=16384`, which NDK r27 does not do by default).
+5. Sign with **APK Signature Scheme v2 + v3** using the user's keystore (created and stored by the
+   editor). Candidate library: Google's `apksig` (Java, Apache-2.0).
+
+The Game Exception in `LICENSE-ADDITIONAL-TERMS.md` covers the embedded runtime.
+
+---
+
+## 14. Desktop runner (`murka-cli`)
+
+```
+murka run <game_dir> [--size WxH] [--gles] [--debug-physics] [--save-dir DIR]
+                     [--headless --frames N --fixed-dt S] [--continue-on-error]
+                     [--no-timeout]
+murka check <game_dir>        compile all scripts and parse all scenes, print diagnostics
+murka script <file.murka>     run a standalone MurkaPL file with only the core library
+```
+
+- `run` opens a winit window sized to the design resolution (scaled to fit the monitor), creates a
+  GL 3.3 core context (or GL ES 3.0 with `--gles`), cpal audio, and drives `murka-runtime::Player`
+  exactly like Android does.
+- `--headless` runs without window, GL or audio device (a null renderer and a null audio output),
+  for a fixed number of frames with a fixed `dt`, and can dump the final `DrawList` and the log.
+  Used by integration tests.
+- Exit code is non-zero on script errors in `check` and in `--headless` runs.
+- Argument parsing is hand-written (a handful of flags; no `clap`).
+
+---
+
+## 15. Build
+
+- Rust stable, edition 2024. Workspace profiles:
+  - `dev`: dependencies at `opt-level = 2` (`[profile.dev.package."*"]`), workspace crates at
+    `opt-level = 1`, so debug games run at playable speed.
+  - `release`: `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `panic = "unwind"`
+    (JNI `catch_unwind`), debug info stripped by the Android Gradle plugin.
+- Android: `cargo-ndk` builds `libmurka.so` for `arm64-v8a` and `armeabi-v7a` (NDK 27.2), invoked
+  from a Gradle task (builder agent owns the details). `.cargo/config.toml` adds
+  `-C link-arg=-Wl,-z,max-page-size=16384` for `aarch64-linux-android`.
+- `tools/check.sh`: `cargo fmt --check`, `cargo clippy`, `cargo test`, and `cargo build` for both
+  Android targets. Every milestone must pass it.
+
+---
+
+## 16. Testing strategy
+
+| Area | How | Where |
+|------|-----|-------|
+| MurkaPL | Unit tests per stage (lexer, parser, resolver, compiler, VM). **Data-driven script tests**: `.murka`/`.mpl` files with `# expect: <output>`, `# expect-error: <line>: <message>`, `# expect-runtime-error: ...` annotations, run by a Rust harness with a test host that captures `print`. A `gc-stress` feature collects on every allocation; the suite runs in both modes. | `murka-lang/tests/scripts/**`, `murka-lang/tests/scripts.rs` |
+| Scene format | Parse/write round-trip and canonical-form golden tests; error diagnostics with positions. | `murka-core` |
+| Engine | **Headless integration tests**: load a fixture project, run N frames with fixed `dt` and injected input events, assert node state, printed output and a text snapshot of the `DrawList`. | `engine/tests/projects/*`, `murka-core/tests` |
+| Physics | Wrapper behavior (a falling box comes to rest, contact events fire, units convert), FFI id-size checks. | `murka-physics` |
+| Audio | Mixer output for known inputs (silence, one voice, resampling, looping); decoding tiny generated fixtures (no third-party audio files). | `murka-audio` |
+| Renderer | Batching logic unit-tested without GL (batch splitting from a `DrawList`). GL itself is checked manually with `murka run` and `murka run --gles` on example games. | `murka-render`, `engine/examples` |
+| Cross builds | Both Android targets compile at every milestone (`tools/check.sh`). | |
+| 32-bit runtime | Test binaries for `armv7-linux-androideabi` built with `cargo ndk` and run on a device or emulator through `adb shell` (when a device is available): at least `murka-lang` and `murka-physics` suites. | |
+| Android | Manual smoke checklist per milestone (start, rotate, pause/resume, context loss, back, audio after headphone change), later instrumentation tests by the android-expert. | `android/` |
+
+Tests must be deterministic: fixed `dt`, seeded random, no real sleeps, no network.
+
+---
+
+## 17. Dependencies and licenses
+
+All engine dependencies must be GPLv3-compatible. Versions are the latest stable on crates.io at
+the time of writing (2026-11); the coder pins minor versions in `Cargo.toml`. `deny.toml`
+(cargo-deny) enforces an allowlist for **transitive** dependencies too: MIT, Apache-2.0, Zlib,
+BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, BSL-1.0, CC0-1.0, Unlicense.
+
+| Dependency | Version | License | Used in | Purpose |
+|------------|---------|---------|---------|---------|
+| Box2D (C, vendored) | 3.2.0 | MIT | murka-box2d-sys | physics |
+| `cc` | 1.x | MIT OR Apache-2.0 | murka-box2d-sys (build) | compile Box2D |
+| `glam` | 0.34 | MIT OR Apache-2.0 | core, render, physics | vector/matrix math (has 3D types too) |
+| `indexmap` | 2.x | Apache-2.0 OR MIT | murka-lang | insertion-ordered maps |
+| `log` | 0.4 | MIT OR Apache-2.0 | all | logging facade |
+| `png` | 0.18 | MIT OR Apache-2.0 | murka-core | PNG decoding |
+| `zune-jpeg` | 0.5 | MIT OR Apache-2.0 OR Zlib | murka-core | JPEG decoding |
+| `fontdue` | 0.9 | MIT OR Apache-2.0 OR Zlib | murka-core | TTF/OTF rasterization |
+| `symphonia` | 0.6 | **MPL-2.0** | murka-audio | WAV/OGG/MP3 decoding |
+| `rtrb` | 0.4 | MIT OR Apache-2.0 | murka-audio | lock-free SPSC ring buffers |
+| `glow` | 0.18 | MIT OR Apache-2.0 OR Zlib | murka-render | GL ES 3.0 / GL 3.3 bindings |
+| `winit` | 0.30 | Apache-2.0 | murka-cli | desktop window and input |
+| `glutin` | 0.32 | Apache-2.0 | murka-cli | desktop GL context |
+| `glutin-winit` | 0.5 | MIT | murka-cli | glue for the two above |
+| `raw-window-handle` | 0.6 | MIT OR Apache-2.0 OR Zlib | murka-cli | window handle glue |
+| `cpal` | 0.18 | Apache-2.0 | murka-cli | desktop audio output |
+| `jni` | 0.22 | MIT OR Apache-2.0 | murka-android | JNI |
+| `ndk` | 0.9 | MIT OR Apache-2.0 | murka-android | AAudio, AAssetManager |
+| `libloading` | 0.9 | ISC | murka-android | GL function loading |
+| `android_logger` | 0.15 | MIT OR Apache-2.0 | murka-android | logcat |
+| Noto Sans Regular (font file, not code) | latest release | **SIL OFL 1.1** | editor + player template assets | default font (Latin, Cyrillic, Greek) |
+
+Dev tools (not linked into anything): `bindgen-cli` (BSD-3-Clause), `cargo-ndk`
+(MIT OR Apache-2.0), `cargo-deny` (MIT OR Apache-2.0).
+Android side: AndroidX, Jetpack Compose, Material 3, Kotlin stdlib and `apksig` are Apache-2.0.
+
+Notes:
+
+- **Apache-2.0** is compatible with GPLv3 (not with GPLv2). Its NOTICE requirements apply to the
+  exported runtime.
+- **MPL-2.0** (`symphonia`) is GPLv3-compatible (MPL-2.0 §3.3). It is file-level copyleft, so
+  proprietary games under the Game Exception can include it, provided the notice says where the
+  source of the MPL files is available. The export step adds a `THIRD_PARTY_NOTICES` file.
+- **SIL OFL 1.1** (Noto Sans): the FSF lists the OFL as a free license that is not GPL-compatible
+  for *combining into one program*. That does not matter here because the font is **data shipped as
+  a separate file** next to the GPL program (mere aggregation), never compiled or linked into it.
+  This is why the font must not be embedded with `include_bytes!`. The OFL allows bundling the font
+  with any software, including proprietary exported games, as long as `OFL.txt` goes with it and the
+  font is not sold on its own. The export step copies `OFL.txt` into the notices.
+
+---
+
+## 18. Future-proofing
+
+- **Visual scripting**: the editor builds a MurkaPL AST from block graphs (`murka-lang::ast` is a
+  public, documented type), so visual scripts use the same resolver, type locks, compiler and VM.
+  The class registry gives the palette its node types, properties, methods and types (locked
+  fields give typed pins). `SourceLoc` already abstracts "where": for graphs it points at a block.
+- **3D later**: base `Node` has no transform; `glam` has 3D types; the class registry, resources,
+  VM bindings, input and audio are dimension-agnostic. A 3D mode would add `Node3D` kinds, a 3D
+  render path next to the 2D batcher (GL ES 3.0 is enough for basic 3D) and a separate 3D physics
+  crate. The `DrawList` is 2D by design and would get a sibling, not a rewrite.
+- **Native compilation later**: the bytecode has a well-defined semantics (checked integer
+  arithmetic, explicit type checks, no interpreter-dependent behavior), so an ahead-of-time
+  translator (bytecode → C or Rust, compiled on a desktop) or a JIT stays possible. On-device AOT
+  is unlikely (no toolchain on the phone), so the VM remains the primary execution path.
+- **Coroutines**: the VM's `Fiber` struct exists from the start (`docs/murkapl.md` §21.4).
+- **Hot reload**: modules are addressed by path, and node state lives in instances with named
+  fields, which makes reloading a script in a running game feasible later.
+
+---
+
+## 19. Roadmap
+
+Each milestone is small, ends with `tools/check.sh` passing (including both Android targets), and
+has a concrete demo or test.
+
+| # | Milestone | Done when |
+|---|-----------|-----------|
+| M0 | **Workspace skeleton**: crates (empty), workspace profiles, `.cargo/config.toml`, `tools/check.sh`, `deny.toml`. | `check.sh` passes for desktop + both Android targets. |
+| M1 | **MurkaPL core**: lexer, parser, AST, resolver (local-by-default rules), compiler, VM for expressions, variables, `if`/`while`, functions, `print`; diagnostics; basic GC; `murka script`. | `murka script hello.murka` works; script test harness runs the first suite. |
+| M2 | **MurkaPL data and closures**: upvalues, lists, maps, strings (char semantics), f-strings, `for`/`range`, core library. | Suite covers each feature incl. error paths; GC stress mode green. |
+| M3 | **MurkaPL classes and errors**: classes, inheritance, `super`, type locks, `try`/`catch`/`finally`/`throw`, traces, depth limit, timeout. | Suite green; tests also run on armv7 via adb if a device is available. |
+| M4 | **MurkaPL modules and native interface**: `import` forms, both extensions, cycles, `SourceLoader`, native modules/classes with a test host. | Multi-file test projects pass. |
+| — | **Gate: engine API design.** The user provides MurkaPL game code examples; the architect writes `docs/engine-api.md`. M5+ bindings follow it. | User approves `docs/engine-api.md`. |
+| M5 | **Headless engine**: `SceneTree`, class registry, `.mscn` parse/write/instantiate, manifest, `DirVfs`, script attachment, frame loop with callbacks, `murka run --headless`, `murka check`. | Fixture projects run N frames with expected output and DrawList snapshots. |
+| M6 | **Desktop window and sprites**: winit/glutin, `murka-render` (batcher, textures, premultiplied alpha), `Node2D`, `Sprite`, `Camera`, stretch modes, `draw()` shapes. | `murka run examples/hello` shows a sprite moved by a script, in GL 3.3 and `--gles`. |
+| M7 | **Android bring-up**: `murka-android`, Gradle `player-core` + `player`, GLSurfaceView, `ApkAssetVfs`, GL loader, lifecycle, context loss, logcat. | The same example runs on arm64-v8a and armeabi-v7a devices; survives pause/resume and rotation. |
+| M8 | **Input**: touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `input(event)` + polling. | Multitouch example on device; headless tests with injected touches. |
+| M9 | **Text**: fontdue, glyph atlas, `Label`, text drawing, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
+| M10 | **Physics**: `murka-box2d-sys` on all three targets, `murka-physics`, bodies/shapes nodes, fixed-step sync, contact/sensor events, debug draw. | Falling-boxes example on device (both ABIs); headless physics tests. |
+| M11 | **Audio**: decoders, mixer, music streaming, cpal and AAudio backends, `AudioPlayer`. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |
+| M12 | **Animation (v1 scope: `AnimatedSprite` frame animations, tweens, timers; no keyframe tracks), saves, scene changes.** | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |
+| M13 | **Editor skeleton** (Compose M3): project registry and new-project dialog (name, extension, orientation, storage backend), `ProjectStorage` with internal and shared-folder (SAF) backends + run-mirror sync, project zip import/export, file browser, asset import, code editor with diagnostics from Rust, run in `:game` process with error screen, log console. | Create one internal and one shared-folder project on the phone, write a script, run it, see errors with line numbers; export a project to zip and import it back. |
+| M14 | **Scene editor**: node tree view, add/remove/reorder nodes, inspector from the class registry (incl. locked script fields), Rust-owned scene document with undo/redo, `.mscn` save. | Build the example game's scene entirely on the phone. |
+| M15 | **Export**: player template in editor assets, asset injection, manifest/icon patch, alignment (incl. 16 KB `.so`), v2/v3 signing, keystore management, license notices. | An exported APK installs and runs on a device without the editor. **Version 1.** |
+
+Right after v1: the **visual drag-and-drop scene viewport** (the Rust renderer in a GL view inside
+the editor, with selection and move/rotate/scale gizmos).
+
+Later (unordered): keyframe property animation tracks, Unicode identifiers, syntax highlighting, hot reload, `.mbc` bytecode, coroutines, physics interpolation,
+UI nodes (buttons, panels), particles, tilemaps, visual scripting.
+
+---
+
+## 20. Decisions by the user and open questions
+
+### 20.1 Still open
+
+1. **Engine scripting API.** Waiting for the user's own examples of MurkaPL game code (moving
+   objects, input, spawning, physics, audio, saves). Until then all concrete API names in these
+   documents are illustrative, and the engine bindings work (M5+) is gated on `docs/engine-api.md`.
+   *Recommendation:* provide the examples before M4 finishes, so the engine API can be designed in
+   parallel with the language work.
+
+### 20.2 Resolved decisions
+
+These were open questions in the first draft. The user decided them (2026-11), and the documents
+follow them. Ids `D2`–`D17` are used for references from other sections and documents.
+
+| Id | Topic | Decision | Where it applies |
+|----|-------|----------|------------------|
+| D2 | Indexing | **0-based** for lists and strings; negative indices count from the end. | `murkapl.md` §10, §11 |
+| D3 | Imports | `import "enemy"` binds the **module object** (`enemy.Enemy`); `import "x" as y`; `from "enemy" import Enemy` binds names directly. | `murkapl.md` §13 |
+| D4 | Object construction | **`Player(args)`** (calling the class); `init` is the constructor. | `murkapl.md` §9.2 |
+| D5 | Truthiness | **Lua style**: only `nil` and `false` are false. | `murkapl.md` §3.1 |
+| D6 | Comments | **`#`** line comments. | `murkapl.md` §2.1 |
+| D7 | Block keywords | **`then`** after `if`/`elif` conditions and **`do`** after `while`/`for` headers are **required**. | `murkapl.md` §2.6, §7 |
+| D8 | Identifiers | **ASCII only in v0.1.** Unicode (e.g. Cyrillic) identifiers are planned; the lexer is designed so they can be enabled without breaking anything. | `murkapl.md` §2.2 |
+| D9 | Uncaught script errors | **Exported games: log and continue. Editor runs: stop and show an error screen** (message, trace, back to editor). | §6.4, `murkapl.md` §12.2 |
+| D10 | Script timeout | **5 s in editor runs** (also desktop `murka run`), **disabled in exported games**. | §6.4, `murkapl.md` §21.6 |
+| D11 | Project storage on Android | The user **chooses per project**: app-internal storage or a user-visible shared folder (SAF). Zip **import and export exist for both**. | §11.4 |
+| D12 | Application IDs | Editor: **`com.kbs.murkaengine`**. Player template: **`com.kbs.murkaengine.player`** (placeholder replaced by export with the game's package name). | §13.1, §13.4 |
+| D13 | Default font | **Noto Sans (SIL OFL 1.1)**, shipped as a separate file. | §7.4, §17 |
+| D14 | Animations in v1 | **`AnimatedSprite` + tweens + timers.** Keyframe tracks after v1. | §19 (M12) |
+| D15 | Editor scope in v1 | **Tree, inspector, code editor, run, export.** Visual drag-and-drop viewport right after v1. | §19 |
+| D16 | New project screen setup | The **new-project dialog asks for the orientation**: portrait → 720×1280, landscape → 1280×720; stretch mode **`expand`**. | §11.3, `mscn.md` §8.1 |
+| D17 | Script distribution | Exported games ship **script source in v1**; `.mbc` bytecode later. | §13.4, `murkapl.md` §27 |
+
+(D1 is the still-open engine API question above.)

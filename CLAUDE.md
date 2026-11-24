@@ -91,16 +91,25 @@ Owned by the **android-expert** agent.
 ## Repository layout (planned, owned by the architect)
 
 ```
-engine/                 Rust workspace
-  crates/murka-lang     MurkaPL: lexer, parser, compiler, bytecode VM
-  crates/murka-core     scene tree, nodes, game loop, .mscn loading
-  crates/murka-render   OpenGL ES 3.0 / GL 3.3 renderer
-  crates/murka-physics  Box2D v3 FFI wrapper (C sources vendored)
-  crates/murka-audio    audio playback and decoding
-  crates/murka-runtime  game player; cdylib with JNI entry points for Android
-  crates/murka-cli      desktop runner: `murka run <dir>`
-android/                Gradle project: editor app (Compose, M3) + player template
-docs/                   architecture and design documents
+engine/                     Rust workspace
+  crates/murka-lang         MurkaPL: lexer, parser, AST, compiler, bytecode VM, GC (no engine deps)
+  crates/murka-core         scene tree, nodes, class registry, game loop, .mscn, VFS, resources,
+                            input model, save data, MurkaPL engine bindings, DrawList (no GL/JNI)
+  crates/murka-physics      safe Box2D v3 wrapper
+  crates/murka-box2d-sys    vendored Box2D C sources + pre-generated FFI bindings (cc build)
+  crates/murka-audio        decoding + mixer (device output lives in platform crates)
+  crates/murka-render       OpenGL ES 3.0 / GL 3.3 renderer (glow), consumes DrawList
+  crates/murka-runtime      platform-agnostic game player (Engine + Renderer + frame timing)
+  crates/murka-android      cdylib libmurka.so: JNI (player + editor), AAudio, APK assets
+  crates/murka-cli          desktop binary: `murka run <dir>`, `murka check`, `murka script`
+  tests/projects/           fixture games for headless tests
+  examples/                 example games
+  tools/                    check.sh, gen-box2d-bindings.sh
+android/                    Gradle project
+  player-core/              library: PlayerActivity, GLSurfaceView glue, JNI bridge
+  player/                   player template APK (base for game export)
+  editor/                   editor app (Compose, M3)
+docs/                       ARCHITECTURE.md, murkapl.md, mscn.md (engine-api.md pending)
 ```
 
 `docs/ARCHITECTURE.md` is the source of truth for architecture once it exists. Update this section
