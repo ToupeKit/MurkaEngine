@@ -1,0 +1,10 @@
+print(undefined0)
+print(undefined1)
+print(undefined2)
+print(undefined3)
+print(undefined4)
+# expect-error: 1: undefined name 'undefined0'
+# expect-error: 2: undefined name 'undefined1'
+# expect-error: 3: undefined name 'undefined2'
+# expect-error: 4: undefined name 'undefined3'
+# expect-error: 5: undefined name 'undefined4'

@@ -354,6 +354,9 @@ items[0] = "sword"
 a, b = b, a              # parallel assignment: all right-hand values are evaluated first
 ```
 
+In a parallel assignment the stores happen left to right after all right-hand values are
+evaluated, so with a repeated target the rightmost value wins (`a, a = 1, 2` leaves `a == 2`).
+
 Assignment targets: a name, a field (`obj.name`), an index (`obj[key]`). Compound operators
 `+= -= *= /= //= %= **=` evaluate the target once. Assignment is a statement, not an expression.
 
@@ -963,7 +966,10 @@ a project-relative path; for future visual scripts it maps to a graph file, and 
 block id.
 
 The compiler reports as many errors as it can per file (it recovers at statement boundaries), up to
-a limit.
+a limit: 50 errors per file, then one final `too many errors; stopping` error (the lexer and
+parser share one cap; the compiler runs only if parsing succeeded and has its own). A runtime
+error trace shown as text elides the middle of a long trace (the first 10 and last 10 frames are
+kept, with `... N more frames ...` between); the structured `ScriptError.trace` keeps every frame.
 
 ## 23. Standard library placement
 
@@ -1046,6 +1052,13 @@ end
   safety comment and a test.
 - Limits (configurable): call depth 1000, string length 2^31−1 bytes, list length u32::MAX, source
   file 16 MB, script timeout (section 21.6).
+- Nesting of expressions, blocks and f-string expressions is limited to 128 levels (error:
+  `expression or block is nested too deeply (limit 128)`), so that the recursive-descent parser
+  and the compiler fit in a 1 MiB thread stack (about 3 KB of stack per level measured). Long
+  flat chains such as `1 + 1 + ... + 1` are not limited by this: they are compiled in a loop.
+  Other left-leaning chains (`and`, `or`, `a.b.c...`, `f()()...`) count one level per link when
+  compiled. A native function that calls back into the VM costs about 1.2 KB of Rust stack per
+  nested call, so with the default call depth of 1000 such re-entry needs about 1.2 MB of stack.
 - Integer arithmetic uses checked operations; overflow is a runtime error.
 - All behavior is identical on 32-bit and 64-bit targets: `int` is always `i64`, indices are
   converted with checks, no `usize`-dependent semantics.

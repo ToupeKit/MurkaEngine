@@ -1,0 +1,2 @@
+func f(a, b = 2) return a + b end
+print(f(1, 2, 3))  # expect-runtime-error: 2: f() takes 1 to 2 arguments but 3 were given

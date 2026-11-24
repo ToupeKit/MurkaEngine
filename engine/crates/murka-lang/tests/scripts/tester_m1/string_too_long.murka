@@ -1,0 +1,1 @@
+x = "abc" * 1000000000  # expect-runtime-error: 1: string is too long

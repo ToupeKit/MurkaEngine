@@ -1,0 +1,4 @@
+break  # expect-error: 1: 'break' outside a loop
+continue  # expect-error: 2: 'continue' outside a loop
+func f() break end  # expect-error: 3: 'break' outside a loop
+while true do func g() continue end; break end  # expect-error: 4: 'continue' outside a loop

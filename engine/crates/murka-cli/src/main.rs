@@ -1,11 +1,13 @@
 //! `murka`, the desktop runner: runs games in a window (`run`), checks projects (`check`) and
 //! runs standalone MurkaPL files (`script`). See `docs/ARCHITECTURE.md` §14.
 //!
-//! Skeleton (milestone M0): only argument parsing, `--version` and `--help` work.
+//! Milestone M1: `script` works; `run` and `check` are not implemented yet.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+use murka_lang::{SourceLoader, Vm, VmConfig};
 
 // Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
 use murka_audio as _;
@@ -63,6 +65,47 @@ fn expect_no_more(args: &[OsString], command: Command) -> Result<Command, String
     }
 }
 
+/// Reads module sources from the file system. Paths are used as given (relative to the
+/// current directory), so diagnostics show the path the user typed.
+struct FileLoader {
+    max_bytes: u64,
+}
+
+impl SourceLoader for FileLoader {
+    fn load(&mut self, path: &str) -> Result<String, String> {
+        // Check the size first so a huge file is never read into memory.
+        let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        if size > self.max_bytes {
+            return Err(format!(
+                "source file is too large ({size} bytes; the limit is {})",
+                self.max_bytes
+            ));
+        }
+        std::fs::read_to_string(path).map_err(|e| e.to_string())
+    }
+}
+
+/// `murka script <file>`: runs a standalone MurkaPL file with only the core library. Output of
+/// `print` goes to stdout, diagnostics and runtime errors to stderr (exit code 1).
+fn run_script(path: &Path) -> ExitCode {
+    let Some(path) = path.to_str() else {
+        eprintln!("murka: script path is not valid UTF-8: {path:?}");
+        return ExitCode::FAILURE;
+    };
+    let config = VmConfig::default();
+    let mut vm: Vm<()> = Vm::new(config);
+    vm.set_loader(Box::new(FileLoader {
+        max_bytes: u64::try_from(config.max_source_bytes).unwrap_or(u64::MAX),
+    }));
+    match vm.load_module(&mut (), path) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprint!("{}", error.render(vm.sources()));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match parse_args(&args) {
@@ -74,7 +117,8 @@ fn main() -> ExitCode {
             println!("murka {VERSION}");
             ExitCode::SUCCESS
         }
-        Ok(Command::Run(_) | Command::Check(_) | Command::Script(_)) => {
+        Ok(Command::Script(path)) => run_script(&path),
+        Ok(Command::Run(_) | Command::Check(_)) => {
             eprintln!("murka: not implemented yet");
             ExitCode::FAILURE
         }

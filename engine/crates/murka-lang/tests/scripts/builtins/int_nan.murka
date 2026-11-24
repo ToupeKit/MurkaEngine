@@ -1,0 +1,1 @@
+x = int(0.0 / 0.0)              # expect-runtime-error: cannot convert nan to int

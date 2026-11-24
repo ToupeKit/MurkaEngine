@@ -1,0 +1,5 @@
+func fact(n)
+    if n <= 1 then return 1 end
+    return n * fact(n - 1)      # expect-runtime-error: integer overflow: 21 * 2432902008176640000 does not fit in an int
+end
+print(fact(21))

@@ -1,0 +1,8 @@
+print("one")                    # expect: one
+print("two")                    # expect: two
+func fail()
+    print("three")              # expect: three
+    return true + 1             # expect-runtime-error: cannot add bool and int
+end
+fail()
+print("four")

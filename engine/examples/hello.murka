@@ -1,0 +1,24 @@
+# Run with: murka script examples/hello.murka
+print("Hello from MurkaPL!")
+
+func greet(name, greeting = "Hello")
+    return greeting + ", " + name + "!"
+end
+
+print(greet("Murka"))
+print(greet("world", "Hi"))
+
+func fib(n)
+    if n < 2 then return n end
+    return fib(n - 1) + fib(n - 2)
+end
+
+line = str(fib(0))
+i = 1
+while i < 10 do
+    line = line + ", " + str(fib(i))
+    i += 1
+end
+print("fib:", line)
+print("7 / 2 =", 7 / 2, "and 7 // 2 =", 7 // 2)
+print("len(\"кот\") =", len("кот"))

@@ -1,0 +1,1 @@
+x = len(5)                      # expect-runtime-error: len() expects a string, got int

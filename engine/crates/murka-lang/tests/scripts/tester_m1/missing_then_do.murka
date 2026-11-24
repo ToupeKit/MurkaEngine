@@ -1,0 +1,2 @@
+if true print(1) end  # expect-error: 1: expected 'then' after the 'if' condition, found name 'print'
+while true print(1) end  # expect-error: 2: expected 'do' after the 'while' condition, found name 'print'

@@ -1,0 +1,232 @@
+//! Bytecode: instructions and function prototypes (`docs/murkapl.md` §20).
+//!
+//! Code is a `Vec<Instr>` of a small `Copy` enum; operands are inline. This is an internal,
+//! versioned format: nothing outside this crate depends on the instruction set.
+//!
+//! Stack layout of a call frame: slot 0 holds the callee (later: `self` for methods), the
+//! parameters follow in slots `1..=arity`, then the other locals, then temporaries.
+
+use std::fmt::Write as _;
+use std::rc::Rc;
+
+use crate::source::{SourceId, Span};
+
+/// One VM instruction. Jump offsets are relative to the next instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instr {
+    // Constants.
+    Nil,
+    True,
+    False,
+    SmallInt(i32),
+    /// Index into the module's constant table.
+    Const(u32),
+
+    // Stack.
+    Pop,
+
+    // Variables. Stores pop the value (assignment is a statement).
+    GetLocal(u16),
+    SetLocal(u16),
+    GetModule(u32),
+    SetModule(u32),
+    GetPrelude(u32),
+
+    // Arithmetic.
+    Add,
+    Sub,
+    Mul,
+    Div,
+    IDiv,
+    Mod,
+    Pow,
+    Neg,
+    BitAnd,
+    BitOr,
+    BitXor,
+    BitNot,
+    Shl,
+    Shr,
+
+    // Comparison.
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Not,
+
+    // Control flow.
+    Jump(i32),
+    /// Pops the condition; jumps if it is falsy.
+    JumpIfFalse(i32),
+    /// For `and`: if the top is falsy, jump and keep it; otherwise pop it.
+    JumpIfFalseKeep(i32),
+    /// For `or`: if the top is truthy, jump and keep it; otherwise pop it.
+    JumpIfTrueKeep(i32),
+
+    // Calls.
+    /// Calls the value below the `u8` arguments.
+    Call(u8),
+    Return,
+    ReturnNil,
+    /// Function prologue: if parameter number `.0` (0-based) was passed by the caller, skip the
+    /// `.1` instructions that compute its default value.
+    DefaultArg(u16, i32),
+
+    /// Pushes a new function value for the module's function prototype number `.0`.
+    Closure(u32),
+}
+
+// Keeps dispatch cache-friendly (§20.2).
+const _: () = assert!(std::mem::size_of::<Instr>() <= 8);
+
+/// A compile-time constant, materialized into heap values when the module is loaded.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Constant {
+    Int(i64),
+    Float(f64),
+    Str(String),
+}
+
+/// Maps instructions to source spans, run-length encoded: entry `i` covers instructions from
+/// its `first_instr` up to the next entry's.
+#[derive(Clone, Debug, Default)]
+pub struct LineTable {
+    entries: Vec<(u32, Span)>,
+}
+
+impl LineTable {
+    pub fn push(&mut self, instr: u32, span: Span) {
+        if let Some(&(_, last)) = self.entries.last() {
+            if last == span {
+                return;
+            }
+        }
+        if let Some(last) = self.entries.last_mut() {
+            if last.0 == instr {
+                last.1 = span;
+                return;
+            }
+        }
+        self.entries.push((instr, span));
+    }
+
+    /// The span of the instruction at `instr`.
+    pub fn span_at(&self, instr: u32) -> Span {
+        let i = self.entries.partition_point(|&(first, _)| first <= instr);
+        match i.checked_sub(1) {
+            Some(i) => self.entries[i].1,
+            None => Span::default(),
+        }
+    }
+}
+
+/// Compiled code of one function (or of a module's top-level code).
+#[derive(Debug)]
+pub struct FunctionProto {
+    /// Function name for traces; `<module>` for top-level code.
+    pub name: String,
+    pub source: SourceId,
+    /// Number of declared parameters.
+    pub arity: u16,
+    /// Parameters without a default value (always the leading ones).
+    pub required: u16,
+    /// Stack slots used by slot 0, parameters and all locals.
+    pub local_count: u16,
+    pub code: Vec<Instr>,
+    pub lines: LineTable,
+    /// Debug names of the local slots (slot 0 is the callee).
+    pub local_names: Vec<String>,
+}
+
+/// The compiled form of one module.
+#[derive(Debug)]
+pub struct ModuleProto {
+    pub source: SourceId,
+    /// Top-level code; runs once when the module is loaded.
+    pub main: Rc<FunctionProto>,
+    /// Nested functions, referenced by `Instr::Closure`.
+    pub functions: Vec<Rc<FunctionProto>>,
+    /// Constants shared by all functions of the module, referenced by `Instr::Const`.
+    pub constants: Vec<Constant>,
+    /// Names of the module-level variables, indexed by `GetModule`/`SetModule`.
+    pub module_vars: Vec<String>,
+}
+
+impl ModuleProto {
+    /// A readable listing of all code, for debugging and tests.
+    pub fn disassemble(&self) -> String {
+        let mut out = String::new();
+        disassemble_function(&mut out, &self.main, self);
+        for f in &self.functions {
+            disassemble_function(&mut out, f, self);
+        }
+        out
+    }
+}
+
+fn disassemble_function(out: &mut String, f: &FunctionProto, module: &ModuleProto) {
+    let _ = writeln!(
+        out,
+        "== {} (arity {}, required {}, locals {}) ==",
+        f.name, f.arity, f.required, f.local_count
+    );
+    for (i, instr) in f.code.iter().enumerate() {
+        let line = f.lines.span_at(i as u32).line;
+        let _ = write!(out, "{i:4} {line:4}  {instr:?}");
+        match *instr {
+            Instr::Const(c) => {
+                if let Some(k) = module.constants.get(c as usize) {
+                    let _ = write!(out, "  ; {k:?}");
+                }
+            }
+            Instr::GetModule(m) | Instr::SetModule(m) => {
+                if let Some(name) = module.module_vars.get(m as usize) {
+                    let _ = write!(out, "  ; {name}");
+                }
+            }
+            Instr::GetLocal(l) | Instr::SetLocal(l) => {
+                if let Some(name) = f.local_names.get(usize::from(l)) {
+                    let _ = write!(out, "  ; {name}");
+                }
+            }
+            Instr::Jump(o)
+            | Instr::JumpIfFalse(o)
+            | Instr::JumpIfFalseKeep(o)
+            | Instr::JumpIfTrueKeep(o) => {
+                let _ = write!(out, "  ; -> {}", i as i64 + 1 + i64::from(o));
+            }
+            _ => {}
+        }
+        out.push('\n');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instr_fits_in_8_bytes() {
+        assert!(std::mem::size_of::<Instr>() <= 8);
+    }
+
+    #[test]
+    fn line_table_lookup() {
+        let mut t = LineTable::default();
+        let a = Span::new(1, 1, 1, 2);
+        let b = Span::new(2, 1, 2, 2);
+        t.push(0, a);
+        t.push(1, a);
+        t.push(3, b);
+        t.push(3, a); // replaces b for instruction 3
+        t.push(5, b);
+        assert_eq!(t.span_at(0), a);
+        assert_eq!(t.span_at(2), a);
+        assert_eq!(t.span_at(4), a);
+        assert_eq!(t.span_at(5), b);
+        assert_eq!(t.span_at(100), b);
+    }
+}

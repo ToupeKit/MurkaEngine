@@ -1,0 +1,11 @@
+func f() print("f") end
+g = f
+g()  # expect: f
+h = func(a) return a * 2 end
+print(h(4), (h)(5), (func(a) return a end)(7))  # expect: 8 10 7
+func apply(fn, v) return fn(v) end
+print(apply(h, 3))  # expect: 6
+apply(print, "p")  # expect: p
+print(f == g, f == h, h == h)  # expect: true false true
+print(type(f), type(h), type(print))  # expect: func func func
+print(f)  # expect: <func f>

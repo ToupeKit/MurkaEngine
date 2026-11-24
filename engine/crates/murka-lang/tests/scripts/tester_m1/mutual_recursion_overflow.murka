@@ -1,0 +1,3 @@
+func a() return b() end
+func b() return a() end
+a()  # expect-runtime-error: 1: stack overflow (more than 1000 nested calls)

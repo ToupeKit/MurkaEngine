@@ -1,0 +1,3 @@
+func f()
+  var a = a  # expect-error: 2: undefined name 'a'
+end

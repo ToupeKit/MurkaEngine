@@ -1,0 +1,11 @@
+const K = 1
+K = 2                           # expect-error: cannot assign to constant 'K'
+func f()
+    K += 1                      # expect-error: cannot assign to constant 'K'
+end
+func g() end
+g = 5                           # expect-error: cannot assign to 'g': top-level functions are constant
+func h()
+    const L = 1
+    L = 2                       # expect-error: cannot assign to constant 'L'
+end

@@ -1,0 +1,2 @@
+print(10 ** 18)  # expect: 1000000000000000000
+print(10 ** 19)  # expect-runtime-error: 2: integer overflow: 10 ** 19 does not fit in an int

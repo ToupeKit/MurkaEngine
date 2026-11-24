@@ -1,0 +1,18 @@
+# Section 3.1 and 6.1: only nil and false are false; and/or return operands and short-circuit.
+func boom() print("boom"); return 1 end
+print(0 and 1, 1 and 2, nil and 1, false and boom())    # expect: 1 2 nil false
+print(nil or "x", false or nil, 1 or boom(), 0 or 5)    # expect: x nil 1 0
+print(nil or boom())                                    # expect: boom
+# expect: 1
+print(true and boom())
+# expect: boom
+# expect: 1
+print(not 0, not "", not nil, not false, not not 1)     # expect: false false true true true
+x = nil
+if x then print(1) elif not x then print("not") end     # expect: not
+if 0 then print("0 is true") end                        # expect: 0 is true
+if "" then print("empty string is true") end            # expect: empty string is true
+while 0 do break end
+n = 0
+while n < 3 do n += 1 end
+print(n)                                                # expect: 3

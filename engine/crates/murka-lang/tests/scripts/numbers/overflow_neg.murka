@@ -1,0 +1,2 @@
+x = -9223372036854775808
+y = -x  # expect-runtime-error: integer overflow: -(-9223372036854775808) does not fit in an int

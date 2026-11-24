@@ -1,0 +1,3 @@
+x = 1 == 2 == 3  # expect-error: 1: comparisons cannot be chained (write 'a < b and b < c' instead of 'a < b < c')
+y = 1 < 2 < 3  # expect-error: 2: comparisons cannot be chained (write 'a < b and b < c' instead of 'a < b < c')
+z = 1 < 2 == true  # expect-error: 3: comparisons cannot be chained (write 'a < b and b < c' instead of 'a < b < c')

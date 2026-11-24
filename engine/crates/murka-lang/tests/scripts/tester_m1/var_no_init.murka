@@ -1,0 +1,4 @@
+var x
+print(x)  # expect: nil
+func f() var y; return y end
+print(f())  # expect: nil

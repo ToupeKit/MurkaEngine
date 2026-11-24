@@ -1,0 +1,17 @@
+func check(v)
+    if v then return "truthy" else return "falsy" end
+end
+print(check(0), check(""), check(0.0))      # expect: truthy truthy truthy
+print(check(nil), check(false), check(true))  # expect: falsy falsy truthy
+print(not nil, not 0, not false, not "")    # expect: true false true false
+print(1 and 2, nil and 2, false or "x", 0 or 5)  # expect: 2 nil x 0
+print(nil or false, false and nil)          # expect: false false
+# `and`/`or` short-circuit: the right side is not evaluated.
+func boom() assert(false, "evaluated") end
+print(false and boom())                     # expect: false
+print(true or boom())                       # expect: true
+x = nil
+print(x and x + 1 or "default")             # expect: default
+x = 4
+print(x and x + 1 or "default")             # expect: 5
+print(not 1 == 2)                           # expect: true

@@ -1,0 +1,12 @@
+speed = 10
+print(spead)                    # expect-error: undefined name 'spead' (did you mean 'speed'?)
+print(qqqq)                     # expect-error: undefined name 'qqqq'
+prnt("x")                       # expect-error: undefined name 'prnt' (did you mean 'print'?)
+func f(count)
+    return cuont + 1            # expect-error: undefined name 'cuont' (did you mean 'count'?)
+end
+func g()
+    print(later)                # expect-error: undefined name 'later'
+    later = 1
+end
+total += 1                      # expect-error: undefined name 'total'

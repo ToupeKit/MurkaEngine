@@ -1,0 +1,1 @@
+print(int(""))  # expect-runtime-error: 1: cannot convert the string "" to int

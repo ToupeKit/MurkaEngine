@@ -1,0 +1,9 @@
+print(int(3.9), int(-3.9), int("42"), int(" 42 "), int("-7"), int("+7"))  # expect: 3 -3 42 42 -7 7
+print(int(-0.5), int(9.2233720368547748e18))  # expect: 0 9223372036854774784
+print(int(-9.223372036854775808e18))  # expect: -9223372036854775808
+print(str(nil), str(true), str(-5), str(print))  # expect: nil true -5 <func print>
+print(type(1), type(1.0), type("s"), type(nil), type(true))  # expect: int float string nil bool
+print(str(1) + "x")  # expect: 1x
+print()
+# expect:
+print(1, "a", nil, true, 1.5, "")  # expect: 1 a nil true 1.5

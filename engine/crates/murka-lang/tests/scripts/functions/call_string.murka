@@ -1,0 +1,2 @@
+s = "text"
+s(1)                            # expect-runtime-error: cannot call string

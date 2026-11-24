@@ -1,0 +1,2 @@
+func f(a) end
+f(1, 2)                         # expect-runtime-error: f() takes 1 argument but 2 were given

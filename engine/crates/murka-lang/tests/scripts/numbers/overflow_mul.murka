@@ -1,0 +1,1 @@
+x = 4611686018427387904 * 2  # expect-runtime-error: integer overflow: 4611686018427387904 * 2 does not fit in an int

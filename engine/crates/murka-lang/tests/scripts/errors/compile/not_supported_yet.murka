@@ -1,0 +1,26 @@
+xs = [1, 2]                     # expect-error: lists are not supported yet (planned for milestone M2)
+m = {a: 1}                      # expect-error: maps are not supported yet (planned for milestone M2)
+s = f"x{1}"                     # expect-error: f-strings are not supported yet (planned for milestone M2)
+for i in xs do end              # expect-error: 'for' loops are not supported yet (planned for milestone M2)
+class A end                     # expect-error: classes are not supported yet (planned for milestone M3)
+import "other"                  # expect-error: imports are not supported yet (planned for milestone M4)
+try
+    print(1)
+catch e
+end
+# expect-error: 7: 'try' blocks are not supported yet (planned for milestone M3)
+throw "x"                       # expect-error: 'throw' is not supported yet (planned for milestone M3)
+var t: int = 1                  # expect-error: type-locked variables are not supported yet (planned for milestone M3)
+y = "abc".upper                 # expect-error: fields and methods ('.') are not supported yet (planned for milestone M2-M4)
+z = xs[0]                       # expect-error: indexing is not supported yet (planned for milestone M2)
+w = 1 in xs                     # expect-error: 'in' is not supported yet (planned for milestone M2)
+q = 1 is int                    # expect-error: 'is' is not supported yet (planned for milestone M3)
+func outer()
+    n = 1
+    func inner()
+        return n                # expect-error: 'n' belongs to an enclosing function; using it here needs closures, which are not supported yet (planned for milestone M2)
+    end
+    func self_recursive(k)
+        return self_recursive(k) # expect-error: 'self_recursive' belongs to an enclosing function; using it here needs closures, which are not supported yet (planned for milestone M2)
+    end
+end

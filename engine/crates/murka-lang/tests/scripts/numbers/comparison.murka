@@ -1,0 +1,14 @@
+print(1 == 1.0, 1 != 1.0)                   # expect: true false
+print(1 < 2, 2 <= 2, 3 > 4, 4 >= 4)         # expect: true true false true
+print(1 < 1.5, 2.5 > 2, 2 >= 2.0)           # expect: true true true
+print("a" < "b", "abc" < "abd", "Z" < "a")  # expect: true true true
+print("ab" <= "ab", "b" > "abc")            # expect: true true
+print("a" == "a", "a" == "b", "a" != "b")   # expect: true false true
+print(1 == "1", nil == false, nil == nil)   # expect: false false true
+print(true == true, true == 1)              # expect: true false
+print(0.0 / 0.0 == 0.0 / 0.0)               # expect: false
+print(0.0 / 0.0 < 1, 0.0 == -0.0)           # expect: false true
+print(print == print, print == len)         # expect: true false
+func f() end
+g = f
+print(f == g, f != g)                       # expect: true false

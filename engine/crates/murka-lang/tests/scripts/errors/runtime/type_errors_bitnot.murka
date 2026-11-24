@@ -1,0 +1,1 @@
+x = ~1.5                        # expect-runtime-error: cannot apply '~' to float

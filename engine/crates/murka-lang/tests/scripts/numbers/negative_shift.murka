@@ -1,0 +1,1 @@
+x = 1 >> -1     # expect-runtime-error: negative shift count -1

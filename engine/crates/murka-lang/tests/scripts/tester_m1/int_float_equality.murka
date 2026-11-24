@@ -1,0 +1,9 @@
+# Section 3.2: 1 == 1.0, different types are never equal, never an error.
+print(1 == 1.0, 1 != 1.0, 0 == 0.0, -0.0 == 0)      # expect: true false true true
+print(nil == nil, nil == false, 0 == false)          # expect: true false false
+print(true == 1, "1" == 1, "" == nil, "a" == "a")    # expect: false false false true
+print(print == print, print == type, nil != nil)     # expect: true false false
+func f() end
+g = f
+print(f == g, f == print)                            # expect: true false
+print(2 ** 53 == 2.0 ** 53)                          # expect: true

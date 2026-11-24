@@ -1,0 +1,1 @@
+print(int(true))  # expect-runtime-error: 1: cannot convert bool to int

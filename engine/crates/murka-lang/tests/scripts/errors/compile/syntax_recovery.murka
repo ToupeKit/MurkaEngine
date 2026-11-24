@@ -1,0 +1,17 @@
+# The parser recovers at statement boundaries and reports every error.
+a = 1 2                         # expect-error: expected a new line or ';' after the statement, found integer
+if a then
+    print(a)
+end
+b = )                           # expect-error: expected an expression, found ')'
+while a do
+    c = 1 c                     # expect-error: expected a new line or ';' after the statement, found name 'c'
+end
+print("still parsed")
+x == 1                          # expect-error: this comparison does nothing (did you mean '=' instead of '=='?)
+1 + 2                           # expect-error: this expression does nothing: only a call can be used as a statement
+if a == 1                       # expect-error: expected 'then' after the 'if' condition, found end of line
+    print(a)
+end
+while a do print(a)
+# expect-error: 16: this 'while' has no matching 'end' (found end of file instead)

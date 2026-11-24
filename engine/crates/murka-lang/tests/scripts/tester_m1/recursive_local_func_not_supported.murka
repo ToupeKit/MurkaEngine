@@ -1,0 +1,4 @@
+func outer()
+  func helper(n) if n == 0 then return 0 end; return n + helper(n - 1) end  # expect-error: 2: 'helper' belongs to an enclosing function; using it here needs closures, which are not supported yet (planned for milestone M2)
+  return helper(4)
+end

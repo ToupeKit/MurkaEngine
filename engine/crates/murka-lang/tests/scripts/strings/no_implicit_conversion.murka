@@ -1,0 +1,2 @@
+print("hp: " + str(5))  # expect: hp: 5
+x = "hp: " + 5          # expect-runtime-error: cannot add string and int

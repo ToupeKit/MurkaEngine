@@ -1,0 +1,9 @@
+func inner(x)
+    return x + nil              # expect-runtime-error: cannot add int and nil
+end
+func outer()
+    return inner(1)
+end
+print("start")                  # expect: start
+outer()
+print("never")

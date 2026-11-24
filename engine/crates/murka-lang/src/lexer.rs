@@ -1,0 +1,968 @@
+//! Lexer: UTF-8 source text to tokens (`docs/murkapl.md` §2).
+//!
+//! Works on `char`s, never raw bytes, and counts columns in characters. Every identifier
+//! decision goes through [`is_ident_start`] and [`is_ident_continue`], so Unicode identifiers can
+//! be enabled later by changing only those two functions (§2.2).
+//!
+//! Newlines: the lexer emits `Newline` tokens, drops repeated ones and drops a newline that
+//! follows a token which cannot end an expression (§2.6). Ignoring newlines inside brackets is
+//! the parser's job, because a function literal inside brackets has statements of its own.
+
+use crate::ast::MAX_NESTING;
+use crate::diagnostic::Diagnostic;
+use crate::source::{SourceId, Span};
+use crate::token::{FStringPiece, RESERVED_WORDS, Token, TokenKind, keyword};
+
+/// Can `c` start an identifier? ASCII only in v0.1.
+pub fn is_ident_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
+}
+
+/// Can `c` continue an identifier? ASCII only in v0.1.
+pub fn is_ident_continue(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Characters that look like part of a word but are not allowed in identifiers yet.
+fn is_foreign_word_char(c: char) -> bool {
+    !c.is_ascii() && c.is_alphanumeric()
+}
+
+/// Splits `text` into tokens. Always returns a token list ending with `Eof`; lexical errors are
+/// returned alongside (the parser still runs so it can report more errors).
+pub fn tokenize(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    let mut lexer = Lexer::new(source, text);
+    let mut tokens: Vec<Token> = Vec::new();
+    while let Some(token) = lexer.scan() {
+        if token.kind == TokenKind::Newline {
+            let suppress = match tokens.last() {
+                None => true,
+                Some(last) => last.kind == TokenKind::Newline || last.kind.continues_line(),
+            };
+            if suppress {
+                continue;
+            }
+        }
+        tokens.push(token);
+    }
+    let (line, col) = (lexer.line, lexer.col);
+    tokens.push(Token {
+        kind: TokenKind::Eof,
+        span: Span::new(line, col, line, col),
+    });
+    (tokens, lexer.diagnostics)
+}
+
+struct Lexer {
+    source: SourceId,
+    chars: Vec<char>,
+    pos: usize,
+    line: u32,
+    col: u32,
+    diagnostics: Vec<Diagnostic>,
+    /// How many f-string expressions we are inside (they nest: `f"{f"{...}"}"`).
+    fstring_depth: u32,
+}
+
+impl Lexer {
+    fn new(source: SourceId, text: &str) -> Self {
+        let mut chars: Vec<char> = text.chars().collect();
+        if chars.first() == Some(&'\u{feff}') {
+            chars.remove(0);
+        }
+        Lexer {
+            source,
+            chars,
+            pos: 0,
+            line: 1,
+            col: 1,
+            diagnostics: Vec::new(),
+            fstring_depth: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<char> {
+        self.chars.get(self.pos + offset).copied()
+    }
+
+    fn advance(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += 1;
+        if c == '\n' {
+            self.line += 1;
+            self.col = 1;
+        } else {
+            self.col += 1;
+        }
+        Some(c)
+    }
+
+    fn eat(&mut self, expected: char) -> bool {
+        if self.peek() == Some(expected) {
+            self.advance();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn here(&self) -> (u32, u32) {
+        (self.line, self.col)
+    }
+
+    fn span_from(&self, start: (u32, u32)) -> Span {
+        Span::new(start.0, start.1, self.line, self.col)
+    }
+
+    fn error(&mut self, span: Span, message: impl Into<String>) {
+        self.diagnostics
+            .push(Diagnostic::error(self.source, span, message));
+    }
+
+    /// Scans the next token, skipping spaces and comments. Returns raw `Newline` tokens (one
+    /// per line break) and `None` at the end of the input.
+    fn scan(&mut self) -> Option<Token> {
+        loop {
+            let start = self.here();
+            let c = self.peek()?;
+            match c {
+                ' ' | '\t' | '\r' => {
+                    self.advance();
+                }
+                '#' => {
+                    while self.peek().is_some_and(|c| c != '\n') {
+                        self.advance();
+                    }
+                }
+                '\n' => {
+                    self.advance();
+                    return Some(Token {
+                        kind: TokenKind::Newline,
+                        span: Span::new(start.0, start.1, start.0, start.1 + 1),
+                    });
+                }
+                _ => {
+                    if let Some(kind) = self.scan_significant(c, start) {
+                        return Some(Token {
+                            kind,
+                            span: self.span_from(start),
+                        });
+                    }
+                    // Invalid input was reported and skipped; keep scanning.
+                }
+            }
+        }
+    }
+
+    /// Scans a token that starts with `c` (not whitespace or a comment). Returns `None` when
+    /// the characters were invalid and skipped.
+    fn scan_significant(&mut self, c: char, start: (u32, u32)) -> Option<TokenKind> {
+        if c.is_ascii_digit() {
+            return Some(self.scan_number(start));
+        }
+        if c == 'f' && matches!(self.peek_at(1), Some('"' | '\'')) {
+            self.advance();
+            return Some(self.scan_string(start, true));
+        }
+        if is_ident_start(c) || is_foreign_word_char(c) {
+            return Some(self.scan_word(start));
+        }
+        if c == '"' || c == '\'' {
+            return Some(self.scan_string(start, false));
+        }
+        self.advance();
+        use TokenKind::*;
+        let kind = match c {
+            '+' => self.with_eq(Plus, PlusEq),
+            '-' => {
+                if self.eat('=') {
+                    MinusEq
+                } else if self.eat('>') {
+                    Arrow
+                } else {
+                    Minus
+                }
+            }
+            '*' => {
+                if self.eat('*') {
+                    self.with_eq(StarStar, StarStarEq)
+                } else {
+                    self.with_eq(Star, StarEq)
+                }
+            }
+            '/' => {
+                if self.eat('/') {
+                    self.with_eq(SlashSlash, SlashSlashEq)
+                } else {
+                    self.with_eq(Slash, SlashEq)
+                }
+            }
+            '%' => self.with_eq(Percent, PercentEq),
+            '&' => Amp,
+            '|' => Pipe,
+            '^' => Caret,
+            '~' => Tilde,
+            '<' => {
+                if self.eat('<') {
+                    Shl
+                } else {
+                    self.with_eq(Lt, Le)
+                }
+            }
+            '>' => {
+                if self.eat('>') {
+                    Shr
+                } else {
+                    self.with_eq(Gt, Ge)
+                }
+            }
+            '=' => self.with_eq(Assign, EqEq),
+            '!' => {
+                if self.eat('=') {
+                    NotEq
+                } else {
+                    let span = self.span_from(start);
+                    self.error(span, "unexpected character '!' (use 'not' for negation)");
+                    return None;
+                }
+            }
+            '(' => LParen,
+            ')' => RParen,
+            '[' => LBracket,
+            ']' => RBracket,
+            '{' => LBrace,
+            '}' => RBrace,
+            ',' => Comma,
+            ':' => Colon,
+            ';' => Semicolon,
+            '.' => {
+                if self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    // Consume the digits so the error is reported once.
+                    while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '_') {
+                        self.advance();
+                    }
+                    let span = self.span_from(start);
+                    self.error(
+                        span,
+                        "a float literal needs a digit before '.' (write 0.5, not .5)",
+                    );
+                    return Some(Float(0.0));
+                }
+                Dot
+            }
+            other => {
+                let span = self.span_from(start);
+                self.error(span, format!("unexpected character '{other}'"));
+                return None;
+            }
+        };
+        Some(kind)
+    }
+
+    fn with_eq(&mut self, plain: TokenKind, with_eq: TokenKind) -> TokenKind {
+        if self.eat('=') { with_eq } else { plain }
+    }
+
+    fn scan_word(&mut self, start: (u32, u32)) -> TokenKind {
+        let mut word = String::new();
+        let mut foreign = false;
+        while let Some(c) = self.peek() {
+            if is_ident_continue(c) {
+                word.push(c);
+            } else if is_foreign_word_char(c) {
+                foreign = true;
+                word.push(c);
+            } else {
+                break;
+            }
+            self.advance();
+        }
+        let span = self.span_from(start);
+        if foreign {
+            self.error(span, "non-ASCII identifiers are not supported yet");
+            // Still produce a name so the parser does not report follow-up errors.
+            return TokenKind::Ident(word);
+        }
+        if let Some(kind) = keyword(&word) {
+            return kind;
+        }
+        if RESERVED_WORDS.contains(&word.as_str()) {
+            self.error(
+                span,
+                format!("'{word}' is reserved for future use and cannot be used as a name"),
+            );
+        }
+        TokenKind::Ident(word)
+    }
+
+    /// Collects digits of the given radix and `_` separators. Returns the digits without
+    /// separators and whether every `_` sat between two digits.
+    fn scan_digits(&mut self, radix: u32, out: &mut String) -> bool {
+        let mut ok = true;
+        let mut prev_digit = false;
+        while let Some(c) = self.peek() {
+            if c.is_digit(radix) {
+                out.push(c);
+                prev_digit = true;
+            } else if c == '_' {
+                let next_digit = self.peek_at(1).is_some_and(|n| n.is_digit(radix));
+                if !prev_digit || !next_digit {
+                    ok = false;
+                }
+                prev_digit = false;
+            } else {
+                break;
+            }
+            self.advance();
+        }
+        ok
+    }
+
+    fn scan_number(&mut self, start: (u32, u32)) -> TokenKind {
+        let mut digits = String::new();
+        let mut separators_ok = true;
+        let radix = match (self.peek(), self.peek_at(1)) {
+            (Some('0'), Some('x' | 'X')) => 16,
+            (Some('0'), Some('b' | 'B')) => 2,
+            _ => 10,
+        };
+        let mut is_float = false;
+        if radix != 10 {
+            self.advance();
+            self.advance();
+            // A separator right after the prefix ("0x_FF") is fine in many languages; MurkaPL
+            // only allows it between digits.
+            separators_ok &= self.scan_digits(radix, &mut digits);
+        } else {
+            separators_ok &= self.scan_digits(10, &mut digits);
+            if self.peek() == Some('.') && self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {
+                is_float = true;
+                self.advance();
+                digits.push('.');
+                separators_ok &= self.scan_digits(10, &mut digits);
+            }
+            if matches!(self.peek(), Some('e' | 'E')) {
+                let sign = matches!(self.peek_at(1), Some('+' | '-'));
+                let digit_at = if sign { 2 } else { 1 };
+                if self.peek_at(digit_at).is_some_and(|c| c.is_ascii_digit()) {
+                    is_float = true;
+                    self.advance();
+                    digits.push('e');
+                    if sign {
+                        if let Some(s) = self.advance() {
+                            digits.push(s);
+                        }
+                    }
+                    separators_ok &= self.scan_digits(10, &mut digits);
+                }
+            }
+        }
+        // "12abc" or "0x" with no digits: report the whole word as one bad literal.
+        let mut trailing = false;
+        while self
+            .peek()
+            .is_some_and(|c| is_ident_continue(c) || is_foreign_word_char(c))
+        {
+            trailing = true;
+            self.advance();
+        }
+        let span = self.span_from(start);
+        if trailing || digits.is_empty() {
+            self.error(span, "invalid number literal");
+            return TokenKind::Int(0);
+        }
+        if !separators_ok {
+            self.error(span, "'_' in a number must be between two digits");
+        }
+        if is_float {
+            match digits.parse::<f64>() {
+                Ok(f) if f.is_finite() => TokenKind::Float(f),
+                _ => {
+                    self.error(span, "float literal is out of range");
+                    TokenKind::Float(0.0)
+                }
+            }
+        } else {
+            match u64::from_str_radix(&digits, radix) {
+                Ok(n) => TokenKind::Int(n),
+                Err(_) => {
+                    self.error(
+                        span,
+                        "integer literal is too large (the maximum is 9223372036854775807)",
+                    );
+                    TokenKind::Int(0)
+                }
+            }
+        }
+    }
+
+    /// Scans a string or f-string; the `f` prefix is already consumed. The opening quote is
+    /// the current character.
+    fn scan_string(&mut self, start: (u32, u32), is_f: bool) -> TokenKind {
+        let Some(quote) = self.advance() else {
+            return TokenKind::Str(String::new());
+        };
+        let triple = quote == '"' && self.peek() == Some('"') && self.peek_at(1) == Some('"');
+        if triple {
+            self.advance();
+            self.advance();
+            // A newline right after the opening quotes is dropped (§11.1).
+            if self.peek() == Some('\r') && self.peek_at(1) == Some('\n') {
+                self.advance();
+            }
+            self.eat('\n');
+        }
+        let mut pieces: Vec<FStringPiece> = Vec::new();
+        let mut text = String::new();
+        loop {
+            let Some(c) = self.peek() else {
+                let span = self.span_from(start);
+                self.error(span, "unterminated string");
+                break;
+            };
+            if c == '\n' && !triple {
+                let span = self.span_from(start);
+                self.error(
+                    span,
+                    "unterminated string (use \"\"\" for strings that span lines)",
+                );
+                break;
+            }
+            if c == quote {
+                if !triple {
+                    self.advance();
+                    break;
+                }
+                if self.peek_at(1) == Some('"') && self.peek_at(2) == Some('"') {
+                    self.advance();
+                    self.advance();
+                    self.advance();
+                    break;
+                }
+            }
+            if c == '\\' {
+                if let Some(ch) = self.scan_escape() {
+                    text.push(ch);
+                }
+                continue;
+            }
+            if c == '\r' && self.peek_at(1) == Some('\n') {
+                // CRLF inside a multi-line string becomes LF.
+                self.advance();
+                continue;
+            }
+            if is_f && c == '{' {
+                if self.peek_at(1) == Some('{') {
+                    self.advance();
+                    self.advance();
+                    text.push('{');
+                    continue;
+                }
+                if !text.is_empty() {
+                    pieces.push(FStringPiece::Text(std::mem::take(&mut text)));
+                }
+                if !self.scan_fstring_expr(triple, &mut pieces) {
+                    // The f-string ended badly (end of line or file); stop here.
+                    break;
+                }
+                continue;
+            }
+            if is_f && c == '}' {
+                let here = self.here();
+                self.advance();
+                if !self.eat('}') {
+                    let span = self.span_from(here);
+                    self.error(
+                        span,
+                        "single '}' in f-string (write '}}' for a literal brace)",
+                    );
+                }
+                text.push('}');
+                continue;
+            }
+            self.advance();
+            text.push(c);
+        }
+        if is_f {
+            if !text.is_empty() {
+                pieces.push(FStringPiece::Text(text));
+            }
+            TokenKind::FString(pieces)
+        } else {
+            TokenKind::Str(text)
+        }
+    }
+
+    /// Scans `{expr}` inside an f-string; the current character is `{`. Returns false if the
+    /// f-string cannot continue (the expression ran into the end of the line or file).
+    fn scan_fstring_expr(&mut self, triple: bool, pieces: &mut Vec<FStringPiece>) -> bool {
+        let open = self.here();
+        if self.fstring_depth >= MAX_NESTING {
+            let span = self.span_from(open);
+            self.error(
+                span,
+                format!("expression or block is nested too deeply (limit {MAX_NESTING})"),
+            );
+            return false;
+        }
+        self.fstring_depth += 1;
+        let done = self.scan_fstring_expr_tokens(open, triple, pieces);
+        self.fstring_depth -= 1;
+        done
+    }
+
+    fn scan_fstring_expr_tokens(
+        &mut self,
+        open: (u32, u32),
+        triple: bool,
+        pieces: &mut Vec<FStringPiece>,
+    ) -> bool {
+        self.advance();
+        let mut tokens = Vec::new();
+        let mut depth = 0u32;
+        loop {
+            // A single-line f-string cannot continue past the end of the line.
+            while matches!(self.peek(), Some(' ' | '\t' | '\r')) {
+                self.advance();
+            }
+            if self.peek().is_none() || (!triple && self.peek() == Some('\n')) {
+                let span = self.span_from(open);
+                self.error(span, "unterminated '{' in f-string");
+                return false;
+            }
+            let Some(token) = self.scan() else {
+                continue;
+            };
+            match token.kind {
+                TokenKind::Newline => continue,
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace if depth == 0 => {
+                    let span = self.span_from(open);
+                    if tokens.is_empty() {
+                        self.error(span, "empty expression in f-string");
+                    }
+                    tokens.push(Token {
+                        kind: TokenKind::Eof,
+                        span: token.span,
+                    });
+                    pieces.push(FStringPiece::Expr { tokens, span });
+                    return true;
+                }
+                TokenKind::RBrace => depth -= 1,
+                _ => {}
+            }
+            tokens.push(token);
+        }
+    }
+
+    /// Scans an escape sequence; the current character is the backslash.
+    fn scan_escape(&mut self) -> Option<char> {
+        let start = self.here();
+        self.advance();
+        let Some(c) = self.peek() else {
+            return None; // "unterminated string" is reported by the caller.
+        };
+        if c == '\n' {
+            let span = self.span_from(start);
+            self.error(span, "unknown escape sequence '\\' at the end of a line");
+            return None;
+        }
+        self.advance();
+        let simple = match c {
+            'n' => Some('\n'),
+            't' => Some('\t'),
+            'r' => Some('\r'),
+            '\\' => Some('\\'),
+            '"' => Some('"'),
+            '\'' => Some('\''),
+            '0' => Some('\0'),
+            _ => None,
+        };
+        if simple.is_some() {
+            return simple;
+        }
+        match c {
+            'x' => {
+                let mut hex = String::new();
+                for _ in 0..2 {
+                    match self.peek() {
+                        Some(h) if h.is_ascii_hexdigit() => {
+                            hex.push(h);
+                            self.advance();
+                        }
+                        _ => break,
+                    }
+                }
+                let value = if hex.len() == 2 {
+                    u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                } else {
+                    None
+                };
+                if value.is_none() {
+                    let span = self.span_from(start);
+                    self.error(span, "'\\x' must be followed by two hex digits");
+                }
+                value
+            }
+            'u' => {
+                let mut hex = String::new();
+                let mut closed = false;
+                if self.eat('{') {
+                    while let Some(h) = self.peek() {
+                        if h.is_ascii_hexdigit() && hex.len() < 6 {
+                            hex.push(h);
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                    closed = self.eat('}');
+                }
+                let value = if closed && !hex.is_empty() {
+                    u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                } else {
+                    None
+                };
+                if value.is_none() {
+                    let span = self.span_from(start);
+                    self.error(
+                        span,
+                        "invalid unicode escape (write \\u{HHHH} with a valid code point)",
+                    );
+                }
+                value
+            }
+            other => {
+                let span = self.span_from(start);
+                self.error(span, format!("unknown escape sequence '\\{other}'"));
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use TokenKind::*;
+
+    fn kinds(text: &str) -> Vec<TokenKind> {
+        let (tokens, diags) = tokenize(SourceId(0), text);
+        assert!(diags.is_empty(), "unexpected errors: {diags:?}");
+        tokens.into_iter().map(|t| t.kind).collect()
+    }
+
+    fn errors(text: &str) -> Vec<String> {
+        tokenize(SourceId(0), text)
+            .1
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
+    }
+
+    fn ident(s: &str) -> TokenKind {
+        Ident(s.to_owned())
+    }
+
+    #[test]
+    fn all_keywords() {
+        let text = "and as break catch class const continue do elif else end extends false \
+                    finally for from func if import in is nil not or return self super then \
+                    throw true try var while";
+        let expected = vec![
+            And, As, Break, Catch, Class, Const, Continue, Do, Elif, Else, End, Extends, False,
+            Finally, For, From, Func, If, Import, In, Is, Nil, Not, Or, Return, SelfKw, Super,
+            Then, Throw, True, Try, Var, While, Eof,
+        ];
+        assert_eq!(kinds(text), expected);
+    }
+
+    #[test]
+    fn all_operators() {
+        let text = "+ - * / // % ** & | ^ ~ << >> == != < <= > >= = += -= *= /= //= %= **= \
+                    ( ) [ ] { } , . : -> ;";
+        let expected = vec![
+            Plus,
+            Minus,
+            Star,
+            Slash,
+            SlashSlash,
+            Percent,
+            StarStar,
+            Amp,
+            Pipe,
+            Caret,
+            Tilde,
+            Shl,
+            Shr,
+            EqEq,
+            NotEq,
+            Lt,
+            Le,
+            Gt,
+            Ge,
+            Assign,
+            PlusEq,
+            MinusEq,
+            StarEq,
+            SlashEq,
+            SlashSlashEq,
+            PercentEq,
+            StarStarEq,
+            LParen,
+            RParen,
+            LBracket,
+            RBracket,
+            LBrace,
+            RBrace,
+            Comma,
+            Dot,
+            Colon,
+            Arrow,
+            Semicolon,
+            Eof,
+        ];
+        assert_eq!(kinds(text), expected);
+    }
+
+    #[test]
+    fn identifiers_and_reserved_words() {
+        assert_eq!(
+            kinds("_a b_2 Speed"),
+            vec![ident("_a"), ident("b_2"), ident("Speed"), Eof]
+        );
+        for word in RESERVED_WORDS {
+            let errs = errors(word);
+            assert_eq!(
+                errs,
+                vec![format!(
+                    "'{word}' is reserved for future use and cannot be used as a name"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn non_ascii_identifier_has_specific_error() {
+        let (tokens, diags) = tokenize(SourceId(0), "var скорость = 5");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(
+            diags[0].message,
+            "non-ASCII identifiers are not supported yet"
+        );
+        assert_eq!(
+            (diags[0].loc.line, diags[0].loc.col, diags[0].len),
+            (1, 5, 8)
+        );
+        assert_eq!(tokens[1].kind, ident("скорость"));
+        assert_eq!(
+            errors("speedé = 1"),
+            vec!["non-ASCII identifiers are not supported yet"]
+        );
+    }
+
+    #[test]
+    fn integer_literals() {
+        assert_eq!(
+            kinds("0 42 1_000_000 0xFF 0b1010 0XfF 9223372036854775808"),
+            vec![
+                Int(0),
+                Int(42),
+                Int(1_000_000),
+                Int(255),
+                Int(10),
+                Int(255),
+                Int(9_223_372_036_854_775_808),
+                Eof
+            ]
+        );
+        assert_eq!(
+            errors("18446744073709551616"),
+            vec!["integer literal is too large (the maximum is 9223372036854775807)"]
+        );
+        assert_eq!(
+            errors("1__0"),
+            vec!["'_' in a number must be between two digits"]
+        );
+        assert_eq!(
+            errors("10_"),
+            vec!["'_' in a number must be between two digits"]
+        );
+        assert_eq!(errors("12abc"), vec!["invalid number literal"]);
+        assert_eq!(errors("0x"), vec!["invalid number literal"]);
+        assert_eq!(errors("0b102"), vec!["invalid number literal"]);
+    }
+
+    #[test]
+    fn float_literals() {
+        assert_eq!(
+            kinds("2.75 0.5 1e-3 2.0e10 1_000.5 1E+2"),
+            vec![
+                Float(2.75),
+                Float(0.5),
+                Float(1e-3),
+                Float(2.0e10),
+                Float(1000.5),
+                Float(100.0),
+                Eof
+            ]
+        );
+        // A dot not followed by a digit is field access on an int.
+        assert_eq!(kinds("1.x"), vec![Int(1), Dot, ident("x"), Eof]);
+        assert_eq!(
+            errors(".5"),
+            vec!["a float literal needs a digit before '.' (write 0.5, not .5)"]
+        );
+        assert_eq!(errors("1e999"), vec!["float literal is out of range"]);
+    }
+
+    #[test]
+    fn string_literals_and_escapes() {
+        assert_eq!(
+            kinds(r#""hi" 'hi' "a\n\t\r\\\"\'\0" "\x41\u{1F431}" "кот""#),
+            vec![
+                Str("hi".into()),
+                Str("hi".into()),
+                Str("a\n\t\r\\\"'\0".into()),
+                Str("A\u{1F431}".into()),
+                Str("кот".into()),
+                Eof
+            ]
+        );
+        assert_eq!(
+            kinds("\"\"\"\nline1\r\nline2\"\"\""),
+            vec![Str("line1\nline2".into()), Eof]
+        );
+        assert_eq!(kinds("\"\"\"a\"b\"\"\""), vec![Str("a\"b".into()), Eof]);
+    }
+
+    #[test]
+    fn string_errors() {
+        assert_eq!(errors(r#""\q""#), vec!["unknown escape sequence '\\q'"]);
+        assert_eq!(
+            errors(r#""\x4""#),
+            vec!["'\\x' must be followed by two hex digits"]
+        );
+        assert_eq!(
+            errors(r#""\u{D800}""#),
+            vec!["invalid unicode escape (write \\u{HHHH} with a valid code point)"]
+        );
+        assert_eq!(
+            errors("\"abc\nx"),
+            vec!["unterminated string (use \"\"\" for strings that span lines)"]
+        );
+        assert_eq!(errors("\"\"\"abc"), vec!["unterminated string"]);
+    }
+
+    #[test]
+    fn fstrings() {
+        let toks = kinds(r#"f"hp = {hp + 1}/{{max}}""#);
+        let FString(pieces) = &toks[0] else {
+            panic!("not an f-string: {toks:?}");
+        };
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces[0], FStringPiece::Text("hp = ".into()));
+        match &pieces[1] {
+            FStringPiece::Expr { tokens, .. } => {
+                let k: Vec<_> = tokens.iter().map(|t| t.kind.clone()).collect();
+                assert_eq!(k, vec![ident("hp"), Plus, Int(1), Eof]);
+                assert_eq!((tokens[0].span.line, tokens[0].span.col), (1, 9));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(pieces[2], FStringPiece::Text("/{max}".into()));
+        // Nested strings with the same quote and nested braces.
+        let toks = kinds(r#"f"{f"{x}" + "}"}""#);
+        assert!(matches!(&toks[0], FString(p) if p.len() == 1));
+        assert_eq!(errors(r#"f"{}""#), vec!["empty expression in f-string"]);
+        assert_eq!(
+            errors(r#"f"a}b""#),
+            vec!["single '}' in f-string (write '}}' for a literal brace)"]
+        );
+        assert_eq!(errors("f\"{x\n"), vec!["unterminated '{' in f-string"]);
+        // `f` alone is a normal name.
+        assert_eq!(kinds("f(1)"), vec![ident("f"), LParen, Int(1), RParen, Eof]);
+    }
+
+    #[test]
+    fn newline_rules() {
+        // Comments are skipped, repeated newlines collapse, leading newlines vanish.
+        assert_eq!(
+            kinds("\n\n# c\na = 1  # trailing\n\n\nb;c\n"),
+            vec![
+                ident("a"),
+                Assign,
+                Int(1),
+                Newline,
+                ident("b"),
+                Semicolon,
+                ident("c"),
+                Newline,
+                Eof
+            ]
+        );
+        // A newline after an operator, ',' , '=' or '.' does not end the statement.
+        assert_eq!(
+            kinds("x = a +\n b\ny =\n 1, \n 2\nz.\nw and\nq"),
+            vec![
+                ident("x"),
+                Assign,
+                ident("a"),
+                Plus,
+                ident("b"),
+                Newline,
+                ident("y"),
+                Assign,
+                Int(1),
+                Comma,
+                Int(2),
+                Newline,
+                ident("z"),
+                Dot,
+                ident("w"),
+                And,
+                ident("q"),
+                Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn positions_count_characters() {
+        let (tokens, _) = tokenize(SourceId(0), "\u{feff}s = \"кот\" + x\n  y");
+        let spans: Vec<_> = tokens
+            .iter()
+            .map(|t| (t.span.line, t.span.col, t.span.end_col))
+            .collect();
+        assert_eq!(
+            spans,
+            vec![
+                (1, 1, 2),
+                (1, 3, 4),
+                (1, 5, 10),
+                (1, 11, 12),
+                (1, 13, 14),
+                (1, 14, 15),
+                (2, 3, 4),
+                (2, 4, 4)
+            ]
+        );
+    }
+
+    #[test]
+    fn unexpected_characters() {
+        assert_eq!(
+            errors("a ! b"),
+            vec!["unexpected character '!' (use 'not' for negation)"]
+        );
+        assert_eq!(
+            errors("a $ b @"),
+            vec!["unexpected character '$'", "unexpected character '@'"]
+        );
+        assert_eq!(kinds("a != b"), vec![ident("a"), NotEq, ident("b"), Eof]);
+    }
+}

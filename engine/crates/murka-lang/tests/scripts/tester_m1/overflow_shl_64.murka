@@ -1,0 +1,1 @@
+print(1 << 64)  # expect-runtime-error: 1: integer overflow: 1 << 64 does not fit in an int

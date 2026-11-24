@@ -1,0 +1,2 @@
+print(2 ** 62)  # expect: 4611686018427387904
+x = 2 ** 63     # expect-runtime-error: integer overflow: 2 ** 63 does not fit in an int

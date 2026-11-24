@@ -1,0 +1,5 @@
+func f()
+  bonus = 1
+end
+f()
+print(bonus)  # expect-error: 5: undefined name 'bonus'

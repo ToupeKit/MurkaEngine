@@ -1,0 +1,4 @@
+len = func(x) return 42 end
+print(len("a"))  # expect: 42
+func print2(x) print(x) end
+print2("ok")  # expect: ok

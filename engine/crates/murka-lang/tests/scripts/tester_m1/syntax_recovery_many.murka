@@ -1,0 +1,10 @@
+func f()
+  x = = 1  # expect-error: 2: expected an expression, found '='
+  y = 2 +
+end  # expect-error: 4: expected an expression, found 'end'
+z = 3 3  # expect-error: 5: expected a new line or ';' after the statement, found integer
+func g() end
+if true then
+  v = ]  # expect-error: 8: expected an expression, found ']'
+end
+q = )  # expect-error: 10: expected an expression, found ')'

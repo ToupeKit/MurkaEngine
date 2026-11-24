@@ -1,0 +1,27 @@
+func fib(n)
+    if n < 2 then return n end
+    return fib(n - 1) + fib(n - 2)
+end
+print(fib(20))                  # expect: 6765
+
+func fact(n)
+    if n <= 1 then return 1 end
+    return n * fact(n - 1)
+end
+print(fact(20))                 # expect: 2432902008176640000
+
+func is_even(n)
+    if n == 0 then return true end
+    return is_odd(n - 1)
+end
+func is_odd(n)
+    if n == 0 then return false end
+    return is_even(n - 1)
+end
+print(is_even(10), is_odd(7))   # expect: true true
+
+func depth(n)
+    if n == 0 then return 0 end
+    return 1 + depth(n - 1)
+end
+print(depth(900))               # expect: 900

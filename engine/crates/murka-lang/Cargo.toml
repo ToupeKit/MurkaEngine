@@ -10,5 +10,10 @@ publish.workspace = true
 
 [dependencies]
 
+[features]
+# Collect garbage at every safe point after any allocation by default (VmConfig::default).
+# The script test suite runs in stress mode regardless of this feature.
+gc-stress = []
+
 [lints]
 workspace = true

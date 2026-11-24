@@ -1,0 +1,519 @@
+//! Name resolution: scopes, the local-by-default rules, `var`, `const` and undefined names
+//! (`docs/murkapl.md` §4).
+//!
+//! The compiler drives the resolver while it walks the AST in source order, which is exactly
+//! what "already declared (textually earlier)" in §4.1 needs. Module-level names are collected
+//! up front by [`ModuleScope::collect`], so functions may use module names declared further
+//! down (§4.4).
+
+use std::collections::HashMap;
+
+use crate::ast::{self, Stmt, StmtKind};
+use crate::diagnostic::Diagnostic;
+use crate::source::{SourceId, Span};
+
+/// Names visible to every module (the built-in prelude), in the VM's prelude order.
+#[derive(Clone, Debug, Default)]
+pub struct CompileEnv {
+    names: Vec<String>,
+    index: HashMap<String, u32>,
+}
+
+impl CompileEnv {
+    pub fn new<I, S>(prelude: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut env = CompileEnv::default();
+        for name in prelude {
+            let name = name.into();
+            if env.index.contains_key(&name) {
+                continue;
+            }
+            let i = u32::try_from(env.names.len()).unwrap_or(u32::MAX);
+            env.index.insert(name.clone(), i);
+            env.names.push(name);
+        }
+        env
+    }
+
+    pub fn prelude_index(&self, name: &str) -> Option<u32> {
+        self.index.get(name).copied()
+    }
+
+    pub fn prelude_names(&self) -> &[String] {
+        &self.names
+    }
+}
+
+/// How a module-level name was introduced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeclKind {
+    /// Only by plain assignment (`x = 1`).
+    Assigned,
+    Var,
+    Const,
+    Func,
+    Class,
+    Import,
+}
+
+impl DeclKind {
+    fn is_declaration(self) -> bool {
+        self != DeclKind::Assigned
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ModuleVar {
+    pub name: String,
+    pub kind: DeclKind,
+    pub span: Span,
+}
+
+/// All module-level variables of one module.
+#[derive(Debug, Default)]
+pub(crate) struct ModuleScope {
+    pub vars: Vec<ModuleVar>,
+    index: HashMap<String, u32>,
+}
+
+impl ModuleScope {
+    /// Collects every top-level name: declarations and plain assignments anywhere in the
+    /// top-level code (including inside top-level `if`/`while` blocks, but not inside
+    /// functions or classes).
+    pub fn collect(module: &ast::Module, diagnostics: &mut Vec<Diagnostic>) -> Self {
+        let mut scope = ModuleScope::default();
+        scope.collect_block(module.source, &module.body, diagnostics);
+        scope
+    }
+
+    pub fn lookup(&self, name: &str) -> Option<(u32, &ModuleVar)> {
+        let i = *self.index.get(name)?;
+        Some((i, &self.vars[i as usize]))
+    }
+
+    fn collect_block(&mut self, source: SourceId, block: &[Stmt], diags: &mut Vec<Diagnostic>) {
+        for stmt in block {
+            match &stmt.kind {
+                StmtKind::Var { name, .. } => {
+                    self.declare(source, &name.name, DeclKind::Var, name.span, diags)
+                }
+                StmtKind::Const { name, .. } => {
+                    self.declare(source, &name.name, DeclKind::Const, name.span, diags)
+                }
+                StmtKind::Func { name, .. } => {
+                    self.declare(source, &name.name, DeclKind::Func, name.span, diags)
+                }
+                StmtKind::Class(class) => self.declare(
+                    source,
+                    &class.name.name,
+                    DeclKind::Class,
+                    class.name.span,
+                    diags,
+                ),
+                StmtKind::Import {
+                    path,
+                    path_span,
+                    alias,
+                } => {
+                    let (name, span) = match alias {
+                        Some(a) => (a.name.clone(), a.span),
+                        None => (import_binding_name(path), *path_span),
+                    };
+                    if is_identifier(&name) {
+                        self.declare(source, &name, DeclKind::Import, span, diags);
+                    }
+                }
+                StmtKind::FromImport { names, .. } => {
+                    for (name, alias) in names {
+                        let bound = alias.as_ref().unwrap_or(name);
+                        self.declare(source, &bound.name, DeclKind::Import, bound.span, diags);
+                    }
+                }
+                StmtKind::Assign { targets, .. } => {
+                    for target in targets {
+                        if let ast::ExprKind::Name(n) = &target.kind {
+                            self.declare(source, n, DeclKind::Assigned, target.span, diags);
+                        }
+                    }
+                }
+                StmtKind::If {
+                    branches,
+                    else_body,
+                } => {
+                    for (_, body) in branches {
+                        self.collect_block(source, body, diags);
+                    }
+                    if let Some(body) = else_body {
+                        self.collect_block(source, body, diags);
+                    }
+                }
+                StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+                    self.collect_block(source, body, diags)
+                }
+                StmtKind::Try {
+                    body,
+                    catch,
+                    finally,
+                } => {
+                    self.collect_block(source, body, diags);
+                    if let Some(c) = catch {
+                        self.collect_block(source, &c.body, diags);
+                    }
+                    if let Some(f) = finally {
+                        self.collect_block(source, f, diags);
+                    }
+                }
+                StmtKind::Expr(_)
+                | StmtKind::CompoundAssign { .. }
+                | StmtKind::Return(_)
+                | StmtKind::Break
+                | StmtKind::Continue
+                | StmtKind::Throw(_) => {}
+            }
+        }
+    }
+
+    fn declare(
+        &mut self,
+        source: SourceId,
+        name: &str,
+        kind: DeclKind,
+        span: Span,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        if let Some(&i) = self.index.get(name) {
+            let existing = &mut self.vars[i as usize];
+            if kind.is_declaration() {
+                if existing.kind.is_declaration() {
+                    diags.push(
+                        Diagnostic::error(
+                            source,
+                            span,
+                            format!("'{name}' is already declared in this module"),
+                        )
+                        .with_note(existing.span.loc(source), "first declared here"),
+                    );
+                } else {
+                    // `x = 1` followed by `var x`: the same module variable.
+                    existing.kind = kind;
+                    existing.span = span;
+                }
+            }
+            return;
+        }
+        let i = u32::try_from(self.vars.len()).unwrap_or(u32::MAX);
+        self.index.insert(name.to_owned(), i);
+        self.vars.push(ModuleVar {
+            name: name.to_owned(),
+            kind,
+            span,
+        });
+    }
+}
+
+/// The name bound by `import "a/b/enemy"`: the last path segment without an extension.
+pub(crate) fn import_binding_name(path: &str) -> String {
+    let last = path.rsplit('/').next().unwrap_or(path);
+    let stem = last
+        .strip_suffix(".murka")
+        .or_else(|| last.strip_suffix(".mpl"))
+        .unwrap_or(last);
+    stem.to_owned()
+}
+
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(crate::lexer::is_ident_start)
+        && chars.all(crate::lexer::is_ident_continue)
+        && crate::token::keyword(name).is_none()
+}
+
+/// A local variable of one function.
+#[derive(Clone, Debug)]
+pub(crate) struct LocalVar {
+    pub slot: u16,
+    pub is_const: bool,
+}
+
+/// The locals of one function being compiled. Locals have function scope (§4.1).
+#[derive(Debug)]
+pub(crate) struct FunctionScope {
+    locals: HashMap<String, LocalVar>,
+    /// Debug name of every slot; slot 0 is the callee.
+    pub slot_names: Vec<String>,
+}
+
+impl FunctionScope {
+    fn new() -> Self {
+        FunctionScope {
+            locals: HashMap::new(),
+            slot_names: vec![String::new()],
+        }
+    }
+}
+
+/// Where a name lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Binding {
+    Local(u16),
+    /// A local of an enclosing function (an upvalue). Closures arrive in M2.
+    Enclosing,
+    Module(u32),
+    Prelude(u32),
+}
+
+/// Tracks the scopes while the compiler walks a module.
+pub(crate) struct Resolver<'e> {
+    pub module: ModuleScope,
+    env: &'e CompileEnv,
+    /// Functions being compiled, innermost last. Empty while compiling top-level code.
+    functions: Vec<FunctionScope>,
+}
+
+impl<'e> Resolver<'e> {
+    pub fn new(module: ModuleScope, env: &'e CompileEnv) -> Self {
+        Resolver {
+            module,
+            env,
+            functions: Vec::new(),
+        }
+    }
+
+    pub fn begin_function(&mut self) {
+        self.functions.push(FunctionScope::new());
+    }
+
+    pub fn end_function(&mut self) -> Option<FunctionScope> {
+        self.functions.pop()
+    }
+
+    pub fn in_function(&self) -> bool {
+        !self.functions.is_empty()
+    }
+
+    /// Resolves a name that is read.
+    pub fn resolve_read(&self, name: &str) -> Option<Binding> {
+        if let Some((current, enclosing)) = self.functions.split_last() {
+            if let Some(local) = current.locals.get(name) {
+                return Some(Binding::Local(local.slot));
+            }
+            if enclosing.iter().any(|f| f.locals.contains_key(name)) {
+                return Some(Binding::Enclosing);
+            }
+        }
+        if let Some((i, _)) = self.module.lookup(name) {
+            return Some(Binding::Module(i));
+        }
+        self.env.prelude_index(name).map(Binding::Prelude)
+    }
+
+    /// Resolves the target of a plain assignment with rules 1–4 of §4.1, declaring a new local
+    /// when needed. Errors are messages for the target's span.
+    pub fn resolve_assign(&mut self, name: &str) -> Result<Binding, String> {
+        if let Some((current, enclosing)) = self.functions.split_last() {
+            if let Some(local) = current.locals.get(name) {
+                if local.is_const {
+                    return Err(format!("cannot assign to constant '{name}'"));
+                }
+                return Ok(Binding::Local(local.slot));
+            }
+            if enclosing.iter().any(|f| f.locals.contains_key(name)) {
+                return Ok(Binding::Enclosing);
+            }
+        }
+        if let Some((i, var)) = self.module.lookup(name) {
+            let what = match var.kind {
+                DeclKind::Assigned | DeclKind::Var => return Ok(Binding::Module(i)),
+                DeclKind::Const => return Err(format!("cannot assign to constant '{name}'")),
+                DeclKind::Func => "top-level functions are constant",
+                DeclKind::Class => "classes are constant",
+                DeclKind::Import => "imported names are constant",
+            };
+            return Err(format!("cannot assign to '{name}': {what}"));
+        }
+        if self.in_function() {
+            return self.declare_local(name, false).map(Binding::Local);
+        }
+        // Top-level assignments were all collected up front; reaching this point means the
+        // collector and the compiler disagree, which is a bug in this crate.
+        Err(format!(
+            "internal error: module variable '{name}' was not collected"
+        ))
+    }
+
+    /// Declares a new local in the current function (`var`, `const`, parameters, nested
+    /// `func`). Declaring a name that already is a local of this function is an error.
+    pub fn declare_local(&mut self, name: &str, is_const: bool) -> Result<u16, String> {
+        let Some(scope) = self.functions.last_mut() else {
+            return Err(format!(
+                "internal error: no function to declare '{name}' in"
+            ));
+        };
+        if scope.locals.contains_key(name) {
+            return Err(format!("'{name}' is already declared in this function"));
+        }
+        let Ok(slot) = u16::try_from(scope.slot_names.len()) else {
+            return Err("too many local variables in one function (the limit is 65535)".into());
+        };
+        scope.slot_names.push(name.to_owned());
+        scope
+            .locals
+            .insert(name.to_owned(), LocalVar { slot, is_const });
+        Ok(slot)
+    }
+
+    /// "did you mean" candidate for an undefined name.
+    pub fn suggest(&self, name: &str) -> Option<String> {
+        let mut candidates: Vec<&str> = Vec::new();
+        for f in &self.functions {
+            candidates.extend(f.locals.keys().map(String::as_str));
+        }
+        candidates.extend(self.module.vars.iter().map(|v| v.name.as_str()));
+        candidates.extend(self.env.prelude_names().iter().map(String::as_str));
+        suggest(name, candidates)
+    }
+}
+
+/// Picks the closest candidate within a small edit distance (deterministic on ties).
+pub(crate) fn suggest<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    // Very short names are too similar to each other for a useful guess, except when only
+    // the letter case differs.
+    let limit = match name.chars().count() {
+        0..=2 => 0,
+        3..=5 => 2,
+        _ => 3,
+    };
+    let mut best: Option<(usize, &str)> = None;
+    for candidate in candidates {
+        if candidate == name {
+            continue;
+        }
+        let d = edit_distance(name, candidate);
+        if d > limit && !candidate.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((bd, bc)) => d < bd || (d == bd && candidate < bc),
+        };
+        if better {
+            best = Some((d, candidate));
+        }
+    }
+    best.map(|(_, c)| c.to_owned())
+}
+
+/// Levenshtein distance over characters; a case-only difference counts as one edit.
+fn edit_distance(a: &str, b: &str) -> usize {
+    if a.eq_ignore_ascii_case(b) {
+        return 1;
+    }
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse;
+
+    fn collect(text: &str) -> (ModuleScope, Vec<String>) {
+        let module = parse(SourceId(0), text).unwrap();
+        let mut diags = Vec::new();
+        let scope = ModuleScope::collect(&module, &mut diags);
+        (scope, diags.into_iter().map(|d| d.message).collect())
+    }
+
+    #[test]
+    fn collects_top_level_names_in_order() {
+        let (scope, errs) = collect(
+            "a = 1\nfunc f() b = 2 end\nif a then c = 3 end\nvar d\nconst E = 1\na = 4\n\
+             import \"x/enemy\"\nfrom \"y\" import p as q",
+        );
+        assert!(errs.is_empty());
+        let names: Vec<&str> = scope.vars.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, vec!["a", "f", "c", "d", "E", "enemy", "q"]);
+        assert_eq!(scope.lookup("E").unwrap().1.kind, DeclKind::Const);
+        assert!(scope.lookup("b").is_none());
+    }
+
+    #[test]
+    fn duplicate_declarations() {
+        let (_, errs) = collect("var a = 1\nvar a = 2\nfunc f() end\nconst f = 1");
+        assert_eq!(
+            errs,
+            vec![
+                "'a' is already declared in this module",
+                "'f' is already declared in this module"
+            ]
+        );
+        // Assignment and one `var` name the same variable.
+        let (scope, errs) = collect("a = 1\nvar a = 2");
+        assert!(errs.is_empty());
+        assert_eq!(scope.lookup("a").unwrap().1.kind, DeclKind::Var);
+    }
+
+    #[test]
+    fn local_by_default_rules() {
+        let env = CompileEnv::new(["print"]);
+        let (scope, _) = collect("score = 0\nconst K = 1\nfunc g() end");
+        let mut r = Resolver::new(scope, &env);
+        // Top level: names are module variables.
+        assert_eq!(r.resolve_assign("score"), Ok(Binding::Module(0)));
+        r.begin_function();
+        assert_eq!(r.resolve_assign("score"), Ok(Binding::Module(0)));
+        assert_eq!(r.resolve_assign("bonus"), Ok(Binding::Local(1)));
+        assert_eq!(r.resolve_read("bonus"), Some(Binding::Local(1)));
+        assert_eq!(r.resolve_read("print"), Some(Binding::Prelude(0)));
+        // Assigning to a prelude name inside a function makes a local that shadows it.
+        assert_eq!(r.resolve_assign("print"), Ok(Binding::Local(2)));
+        assert_eq!(
+            r.resolve_assign("K"),
+            Err("cannot assign to constant 'K'".to_owned())
+        );
+        assert_eq!(
+            r.resolve_assign("g"),
+            Err("cannot assign to 'g': top-level functions are constant".to_owned())
+        );
+        assert_eq!(
+            r.declare_local("bonus", false),
+            Err("'bonus' is already declared in this function".to_owned())
+        );
+        // A nested function sees the outer local as an enclosing variable.
+        r.begin_function();
+        assert_eq!(r.resolve_read("bonus"), Some(Binding::Enclosing));
+        assert_eq!(r.resolve_assign("bonus"), Ok(Binding::Enclosing));
+        assert_eq!(r.resolve_read("nothing"), None);
+        assert_eq!(r.suggest("bonsu").as_deref(), Some("bonus"));
+    }
+
+    #[test]
+    fn suggestions() {
+        assert_eq!(
+            suggest("spead", ["speed", "spread", "x"]).as_deref(),
+            Some("speed")
+        );
+        assert_eq!(suggest("Speed", ["speed"]).as_deref(), Some("speed"));
+        assert_eq!(suggest("xyz", ["speed"]), None);
+        assert_eq!(suggest("prnt", ["print", "int"]).as_deref(), Some("print"));
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(import_binding_name("a/b/enemy.mpl"), "enemy");
+    }
+}

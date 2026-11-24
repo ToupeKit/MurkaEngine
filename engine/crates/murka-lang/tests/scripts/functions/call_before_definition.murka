@@ -1,0 +1,3 @@
+# Top-level code runs in order: the function value is assigned when its `func` runs.
+early()                         # expect-runtime-error: cannot call nil
+func early() end

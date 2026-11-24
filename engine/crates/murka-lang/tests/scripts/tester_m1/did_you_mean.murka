@@ -1,0 +1,4 @@
+spead = 1
+print(spead + sped)  # expect-error: 2: undefined name 'sped' (did you mean 'spead'?)
+print(prnt(1))  # expect-error: 3: undefined name 'prnt' (did you mean 'print'?)
+print(zzzzzzzz)  # expect-error: 4: undefined name 'zzzzzzzz'

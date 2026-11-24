@@ -1,0 +1,1 @@
+print(1.5 << 1)  # expect-runtime-error: 1: cannot apply '<<' to float and int

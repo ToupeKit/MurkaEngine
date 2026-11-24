@@ -1,0 +1,317 @@
+//! Compile diagnostics and runtime errors, with text rendering (`docs/murkapl.md` §22).
+//!
+//! The structured forms are what the editor receives (as JSON over JNI, later); the text
+//! rendering is for the desktop CLI and logs.
+
+use std::fmt::Write as _;
+
+use crate::source::{SourceId, SourceLoc, SourceMap, Span};
+use crate::value::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+impl Severity {
+    fn label(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        }
+    }
+}
+
+/// A compile-time message attached to a source location.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub loc: SourceLoc,
+    /// Characters to underline; `u32::MAX` means "to the end of the line".
+    pub len: u32,
+    pub message: String,
+    pub notes: Vec<(SourceLoc, String)>,
+}
+
+impl Diagnostic {
+    pub fn error(source: SourceId, span: Span, message: impl Into<String>) -> Self {
+        Diagnostic {
+            severity: Severity::Error,
+            loc: span.loc(source),
+            len: span.len_on_first_line(),
+            message: message.into(),
+            notes: Vec::new(),
+        }
+    }
+
+    pub fn with_note(mut self, loc: SourceLoc, note: impl Into<String>) -> Self {
+        self.notes.push((loc, note.into()));
+        self
+    }
+
+    /// Renders the diagnostic as `file:line:col: error: message` plus a source snippet.
+    pub fn render(&self, sources: &SourceMap) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "{}:{}:{}: {}: {}",
+            sources.name(self.loc.source),
+            self.loc.line,
+            self.loc.col,
+            self.severity.label(),
+            self.message
+        );
+        write_snippet(&mut out, sources, self.loc, self.len);
+        for (loc, note) in &self.notes {
+            let _ = writeln!(
+                out,
+                "{}:{}:{}: note: {}",
+                sources.name(loc.source),
+                loc.line,
+                loc.col,
+                note
+            );
+        }
+        out
+    }
+}
+
+/// Most errors reported for one file by the parser or by the compiler (`docs/murkapl.md` §22).
+pub const MAX_ERRORS: usize = 50;
+
+/// Sorts `diagnostics` by position and applies the per-file error cap: when there are more
+/// than [`MAX_ERRORS`], the rest is dropped and a final "too many errors" error is added at
+/// the position of the last one kept.
+pub fn limit_errors(diagnostics: &mut Vec<Diagnostic>) {
+    diagnostics.sort_by_key(|d| (d.loc.line, d.loc.col));
+    if diagnostics.len() > MAX_ERRORS {
+        diagnostics.truncate(MAX_ERRORS);
+        let mut note = diagnostics[MAX_ERRORS - 1].clone();
+        note.message = "too many errors; stopping".to_owned();
+        note.notes.clear();
+        diagnostics.push(note);
+    }
+}
+
+/// Renders a list of diagnostics, one after another.
+pub fn render_diagnostics(diagnostics: &[Diagnostic], sources: &SourceMap) -> String {
+    diagnostics.iter().map(|d| d.render(sources)).collect()
+}
+
+/// Appends the source line and a caret underline, if the source is available.
+fn write_snippet(out: &mut String, sources: &SourceMap, loc: SourceLoc, len: u32) {
+    let Some(text) = sources.get(loc.source).and_then(|f| f.line_text(loc.line)) else {
+        return;
+    };
+    let number = loc.line.to_string();
+    let width = number.len().max(4) + 1;
+    let _ = writeln!(out, "{number:>width$} | {text}");
+    // Keep tabs in the padding so the carets line up under tab-indented code.
+    let mut pad = String::new();
+    let mut line_chars = 0u32;
+    for (i, c) in text.chars().enumerate() {
+        line_chars += 1;
+        if (i as u64) + 1 < u64::from(loc.col) {
+            pad.push(if c == '\t' { '\t' } else { ' ' });
+        }
+    }
+    let available = (line_chars + 1).saturating_sub(loc.col).max(1);
+    let carets = len.clamp(1, available);
+    let carets = "^".repeat(usize::try_from(carets).unwrap_or(1));
+    let _ = writeln!(out, "{:width$} | {pad}{carets}", "");
+}
+
+/// One frame of a runtime error trace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceEntry {
+    /// Function name (`<module>` for top-level code).
+    pub function: String,
+    pub loc: SourceLoc,
+    /// Characters to underline at `loc` (see [`Diagnostic::len`]).
+    pub len: u32,
+}
+
+/// A rendered trace longer than `TRACE_HEAD + TRACE_TAIL` frames shows the first `TRACE_HEAD`
+/// and the last `TRACE_TAIL` frames and elides the middle.
+const TRACE_HEAD: usize = 10;
+const TRACE_TAIL: usize = 10;
+
+/// An uncaught runtime error: message plus the call trace, innermost frame first.
+#[derive(Clone, Debug)]
+pub struct ScriptError {
+    /// The thrown value. In M1 there are no `Error` objects yet, so this is `nil`.
+    pub error_value: Value,
+    pub message: String,
+    pub trace: Vec<TraceEntry>,
+}
+
+impl ScriptError {
+    /// Renders the error like a compile diagnostic for its innermost location, then the trace:
+    ///
+    /// ```text
+    /// main.murka:3:9: runtime error: cannot add int and string
+    ///     3 |     x = 1 + "a"
+    ///       |         ^^^^^^^
+    ///   at main.murka:3 in f
+    ///   at main.murka:6 in <module>
+    /// ```
+    pub fn render(&self, sources: &SourceMap) -> String {
+        let mut out = String::new();
+        match self.trace.first() {
+            Some(top) => {
+                let _ = writeln!(
+                    out,
+                    "{}:{}:{}: runtime error: {}",
+                    sources.name(top.loc.source),
+                    top.loc.line,
+                    top.loc.col,
+                    self.message
+                );
+                write_snippet(&mut out, sources, top.loc, top.len);
+            }
+            None => {
+                let _ = writeln!(out, "runtime error: {}", self.message);
+            }
+        }
+        let write_entry = |out: &mut String, entry: &TraceEntry| {
+            let _ = writeln!(
+                out,
+                "  at {}:{} in {}",
+                sources.name(entry.loc.source),
+                entry.loc.line,
+                entry.function
+            );
+        };
+        // A runaway recursion has about a thousand frames: show the ends, not the middle.
+        // `trace` itself keeps every frame.
+        if self.trace.len() > TRACE_HEAD + TRACE_TAIL {
+            let hidden = self.trace.len() - TRACE_HEAD - TRACE_TAIL;
+            self.trace[..TRACE_HEAD]
+                .iter()
+                .for_each(|e| write_entry(&mut out, e));
+            let _ = writeln!(out, "  ... {hidden} more frames ...");
+            self.trace[self.trace.len() - TRACE_TAIL..]
+                .iter()
+                .for_each(|e| write_entry(&mut out, e));
+        } else {
+            self.trace.iter().for_each(|e| write_entry(&mut out, e));
+        }
+        out
+    }
+}
+
+/// Any error from loading and running a module.
+#[derive(Clone, Debug)]
+pub enum MurkaError {
+    /// The source could not be loaded (missing file, too large, ...).
+    Load { path: String, message: String },
+    /// Lexer, parser or compiler errors.
+    Compile(Vec<Diagnostic>),
+    /// An uncaught runtime error.
+    Runtime(ScriptError),
+}
+
+impl MurkaError {
+    pub fn render(&self, sources: &SourceMap) -> String {
+        match self {
+            MurkaError::Load { path, message } => format!("{path}: error: {message}\n"),
+            MurkaError::Compile(diagnostics) => render_diagnostics(diagnostics, sources),
+            MurkaError::Runtime(error) => error.render(sources),
+        }
+    }
+}
+
+impl From<ScriptError> for MurkaError {
+    fn from(error: ScriptError) -> Self {
+        MurkaError::Runtime(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_snippet_with_carets() {
+        let mut sources = SourceMap::new();
+        let id = sources.add("player.murka", "func f()\n    self.x += spead * dt\nend\n");
+        let d = Diagnostic::error(
+            id,
+            Span::new(2, 15, 2, 20),
+            "undefined name 'spead' (did you mean 'speed'?)",
+        );
+        assert_eq!(
+            d.render(&sources),
+            "player.murka:2:15: error: undefined name 'spead' (did you mean 'speed'?)\n\
+             \x20   2 |     self.x += spead * dt\n\
+             \x20     |               ^^^^^\n"
+        );
+    }
+
+    #[test]
+    fn carets_follow_tabs_and_clamp_to_line_end() {
+        let mut sources = SourceMap::new();
+        let id = sources.add("t.murka", "\tx = 1");
+        let d = Diagnostic::error(id, Span::new(1, 2, 3, 1), "boom");
+        let text = d.render(&sources);
+        assert!(text.ends_with("     | \t^^^^^\n"), "{text:?}");
+    }
+
+    #[test]
+    fn long_traces_are_elided_in_the_middle() {
+        let mut sources = SourceMap::new();
+        let id = sources.add("m.murka", "f()\n");
+        let trace = (0..1000)
+            .map(|i| TraceEntry {
+                function: format!("f{i}"),
+                loc: SourceLoc {
+                    source: id,
+                    line: 1,
+                    col: 1,
+                },
+                len: 1,
+            })
+            .collect();
+        let err = ScriptError {
+            error_value: Value::Nil,
+            message: "stack overflow".into(),
+            trace,
+        };
+        let text = err.render(&sources);
+        let frames: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("  at ") || l.starts_with("  ..."))
+            .collect();
+        assert_eq!(frames.len(), 21, "{text}");
+        assert_eq!(frames[0], "  at m.murka:1 in f0");
+        assert_eq!(frames[9], "  at m.murka:1 in f9");
+        assert_eq!(frames[10], "  ... 980 more frames ...");
+        assert_eq!(frames[11], "  at m.murka:1 in f990");
+        assert_eq!(frames[20], "  at m.murka:1 in f999");
+        assert_eq!(err.trace.len(), 1000);
+    }
+
+    #[test]
+    fn renders_runtime_trace() {
+        let mut sources = SourceMap::new();
+        let id = sources.add("m.murka", "x = 1 + \"a\"\n");
+        let err = ScriptError {
+            error_value: Value::Nil,
+            message: "cannot add int and string".into(),
+            trace: vec![TraceEntry {
+                function: "<module>".into(),
+                loc: SourceLoc {
+                    source: id,
+                    line: 1,
+                    col: 5,
+                },
+                len: 7,
+            }],
+        };
+        let text = err.render(&sources);
+        assert!(text.starts_with("m.murka:1:5: runtime error: cannot add int and string\n"));
+        assert!(text.contains("     |     ^^^^^^^\n"));
+        assert!(text.ends_with("  at m.murka:1 in <module>\n"));
+    }
+}

@@ -1,0 +1,4 @@
+1 = 2  # expect-error: 1: cannot assign to this (only to a name, a field or an index)
+f() = 2  # expect-error: 2: cannot assign to this (only to a name, a field or an index)
+nil = 1  # expect-error: 3: cannot assign to this (only to a name, a field or an index)
+x = y = 1  # expect-error: 4: expected a new line or ';' after the statement, found '='

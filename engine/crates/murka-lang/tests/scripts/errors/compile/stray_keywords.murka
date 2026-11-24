@@ -1,0 +1,8 @@
+end                             # expect-error: unexpected 'end' (nothing to close here)
+if true then
+else if false then              # expect-error: use 'elif' instead of 'else if'
+end
+end
+func f()
+    class Inner end             # expect-error: 'class' is only allowed at the top level of a file
+end

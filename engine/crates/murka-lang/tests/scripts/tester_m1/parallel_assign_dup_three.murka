@@ -1,0 +1,8 @@
+# Repeated targets: the stores happen left to right, so the rightmost one wins.
+a, b, a = 1, 2, 3
+print(a, b)  # expect: 3 2
+func f()
+    x, x, y, x = 10, 20, 30, 40
+    return x + y
+end
+print(f())  # expect: 70

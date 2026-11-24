@@ -1,0 +1,41 @@
+a = true
+x = a and
+  false
+y = 1 ==
+  1
+z = not
+  true
+w = -
+  1
+v = 2 **
+  # comment in the middle
+
+  3
+u = 1 +   # trailing comment
+
+  2
+print(x, y, z, w, v, u)  # expect: false true false -1 8 3
+q = 1
+q +=
+  2
+print(q)  # expect: 3
+if a and
+   y then print("cont") end  # expect: cont
+print("a",
+  # c
+  "b"
+)  # expect: a b
+total = 1 +
+        2 *
+        3
+print(total)  # expect: 7
+print((1 +
+  2) * 3)  # expect: 9
+func f(a,
+  b) return a + b end
+print(f(1,
+  2))  # expect: 3
+print(1
+  + 2)  # expect: 3
+print(1 -
+ 2)  # expect: -1

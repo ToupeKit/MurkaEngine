@@ -1,0 +1,11 @@
+x = 5
+x **= 2
+x //= 3
+x %= 5
+x -= 1
+x *= 3
+x /= 2
+x += 0.5
+print(x)  # expect: 3.5
+y = 9223372036854775807
+y += 1  # expect-runtime-error: 11: integer overflow: 9223372036854775807 + 1 does not fit in an int

@@ -1,0 +1,4 @@
+# The first MurkaPL program.
+print("hello, murka")           # expect: hello, murka
+print()                         # expect:
+print("a", 1, 2.5, true, nil)   # expect: a 1 2.5 true nil

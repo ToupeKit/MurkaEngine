@@ -1,0 +1,3 @@
+print("a")  # expect: a
+print("b" + 1)  # expect-runtime-error: 2: cannot add string and int
+print("never")

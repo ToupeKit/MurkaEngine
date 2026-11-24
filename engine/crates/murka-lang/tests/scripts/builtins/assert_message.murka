@@ -1,0 +1,2 @@
+assert(1 < 2, "fine")
+assert(1 > 2, "one is not greater")  # expect-runtime-error: assertion failed: one is not greater

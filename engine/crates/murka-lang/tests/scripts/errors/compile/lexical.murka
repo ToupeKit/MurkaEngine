@@ -1,0 +1,11 @@
+s = "abc
+# expect-error: 1: unterminated string (use """ for strings that span lines)
+t = "\q"                        # expect-error: unknown escape sequence '\q'
+n = .5                          # expect-error: a float literal needs a digit before '.' (write 0.5, not .5)
+m = 1__0                        # expect-error: '_' in a number must be between two digits
+k = 5 $                         # expect-error: unexpected character '$'
+var скорость = 5                # expect-error: non-ASCII identifiers are not supported yet
+await = 1                       # expect-error: 'await' is reserved for future use and cannot be used as a name
+if not done != true then end    # this line is fine
+u = 12abc                       # expect-error: invalid number literal
+v = !true                       # expect-error: unexpected character '!' (use 'not' for negation)

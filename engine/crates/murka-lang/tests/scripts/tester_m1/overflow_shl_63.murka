@@ -1,0 +1,2 @@
+print(1 << 62)  # expect: 4611686018427387904
+print(1 << 63)  # expect-runtime-error: 2: integer overflow: 1 << 63 does not fit in an int

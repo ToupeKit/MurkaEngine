@@ -1,0 +1,46 @@
+score = 0
+func add(n)
+  score += n
+  bonus = n * 2
+  return bonus
+end
+print(add(3), score)                  # expect: 6 3
+print(late)                           # expect: nil
+late = 5
+func pick(flag)
+  if flag then r = "yes" else r = "no" end
+  return r
+end
+print(pick(true), pick(false))        # expect: yes no
+func g(c)
+  if c then z = 1 end
+  return z
+end
+print(g(false), g(true))              # expect: nil 1
+i = 10
+func f()
+  var i = 0
+  i = i + 1
+  return i
+end
+print(f(), i)                         # expect: 1 10
+func h()
+  while true do
+    k = 5
+    break
+  end
+  return k
+end
+print(h())                            # expect: 5
+func w() return later() end
+func later() return "ok" end
+print(w())                            # expect: ok
+x = 0
+func inc() x += 1 end
+inc(); inc()
+print(x)                              # expect: 2
+func shadow(x) x = x + 100; return x end
+print(shadow(1), x)                   # expect: 101 2
+func byval(a) a = a + 1; return a end
+v = 1
+print(byval(v), v)                    # expect: 2 1

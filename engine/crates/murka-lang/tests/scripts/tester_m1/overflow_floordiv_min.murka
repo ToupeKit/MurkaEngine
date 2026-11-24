@@ -1,0 +1,2 @@
+x = -9223372036854775807 - 1
+print(x // -1)  # expect-runtime-error: 2: integer overflow: -9223372036854775808 // -1 does not fit in an int

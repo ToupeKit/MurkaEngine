@@ -1,0 +1,2 @@
+x = nil
+if x < 1 then end               # expect-runtime-error: cannot compare nil and int with '<'

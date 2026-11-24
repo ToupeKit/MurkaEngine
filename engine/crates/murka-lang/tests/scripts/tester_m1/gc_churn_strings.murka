@@ -1,0 +1,20 @@
+func make(n)
+  s = ""
+  i = 0
+  while i < n do
+    s = s + "x"
+    i += 1
+  end
+  return s
+end
+total = 0
+j = 0
+while j < 200 do
+  total += len(make(50))
+  j += 1
+end
+print(total)  # expect: 10000
+t = "ab"
+k = 0
+while k < 10 do t = t + t; k += 1 end
+print(len(t))  # expect: 2048

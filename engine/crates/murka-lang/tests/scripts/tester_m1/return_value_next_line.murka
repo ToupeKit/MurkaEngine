@@ -1,0 +1,4 @@
+func k()
+  return
+  5  # expect-error: 3: this expression does nothing: only a call can be used as a statement
+end

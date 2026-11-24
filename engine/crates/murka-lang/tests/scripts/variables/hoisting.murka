@@ -1,0 +1,24 @@
+# Module-level declarations are collected before function bodies are compiled.
+func uses_later()
+    return later_var * 2
+end
+later_var = 21
+print(uses_later())             # expect: 42
+
+func calls_later()
+    return helper()
+end
+func helper()
+    return "helper"
+end
+print(calls_later())            # expect: helper
+
+# A module variable read before its assignment ran is nil.
+print(not_yet)                  # expect: nil
+not_yet = 1
+print(not_yet)                  # expect: 1
+
+if true then
+    from_block = "set in a top-level block"
+end
+print(from_block)               # expect: set in a top-level block

@@ -1,0 +1,54 @@
+# The rules of docs/murkapl.md section 4.1.
+score = 0
+func add_points(n)
+    score += n          # rule 3: updates the module variable
+    bonus = n * 2       # rule 4: new local of add_points
+    return bonus
+end
+print(add_points(5), score)     # expect: 10 5
+print(add_points(1), score)     # expect: 2 6
+
+func pick(flag)
+    if flag then
+        result = "yes"
+    else
+        result = "no"
+    end
+    return result       # locals have function scope
+end
+print(pick(true), pick(false))  # expect: yes no
+
+func skipped(flag)
+    if flag then
+        value = 1
+    end
+    return value        # nil when the assignment did not run
+end
+print(skipped(false), skipped(true))  # expect: nil 1
+
+i = 10
+func shadow()
+    var i = 0           # a new local; the module's i is not changed
+    i += 1
+    return i
+end
+print(shadow(), i)      # expect: 1 10
+
+func counter()
+    c = 0
+    c += 1
+    return c
+end
+print(counter(), counter())     # expect: 1 1
+
+func shadow_prelude()
+    len = 3             # a new local that hides the prelude's len
+    return len
+end
+print(shadow_prelude(), len("ab"))  # expect: 3 2
+
+func param_is_local(score)
+    score = score + 100 # the parameter, not the module variable
+    return score
+end
+print(param_is_local(1), score) # expect: 101 6
