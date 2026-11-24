@@ -657,9 +657,16 @@ class in the file that extends an engine node class. Zero or several candidates 
 
 Always available, can be shadowed by module or local names:
 
-`print(...)`, `len(x)`, `str(x)`, `int(x)`, `float(x)`, `type(x)`, `range(...)`,
-`assert(cond, msg)`, `Error`, and the core library modules `math` (with `pi`, `sqrt`, `sin`,
-`floor`, `clamp`, `lerp`, ...), `string` helpers, and `random` (seedable).
+`print(...)`, `input(prompt = "")`, `len(x)`, `str(x)`, `int(x)`, `float(x)`, `type(x)`,
+`range(...)`, `assert(cond, msg)`, `Error`, and the core library modules `math` (with `pi`,
+`sqrt`, `sin`, `floor`, `clamp`, `lerp`, ...), `string` helpers, and `random` (seedable).
+
+`math.min`/`math.max` return the first of equal arguments and NaN if any argument is NaN; `math.clamp` returns NaN for a NaN value and raises `clamp bounds must not be nan` for a NaN bound. `len(range(...))` raises `range is too long` if the count does not fit in an int (iteration still works).
+
+`input(prompt)` is console input: it prints the prompt (no newline), reads one line from the
+host's input source and returns it without the line ending, or `nil` at the end of the input or
+when the host has no input source. It works in `murka script` (standard input) and later in the
+editor console; games use on-screen input instead.
 
 Engine modules and engine classes are added to the prelude by the engine (section 24). Their names
 are not part of the language spec.
@@ -785,18 +792,22 @@ pub enum Value {
   their string constants are interned into the heap when a module is loaded.
 - **Collector**: precise, non-moving, stop-the-world **mark and sweep**.
   - Roots: every fiber's value stack and call frames, open upvalues, loaded modules, the prelude,
-    the string intern table, and **host roots** (`RootHandle`s: the engine roots every script
+    and **host roots** (`RootHandle`s: the engine roots every script
     instance attached to a node in the scene tree, pending callbacks, timers, ...).
   - Trigger: allocation debt. When bytes allocated since the last collection exceed
     `max(min_heap, live_bytes_after_last_gc × growth_factor)`, a flag is set.
   - **Safe points only**: collection runs at instruction boundaries inside the VM (calls, backward
     jumps, returns) when the flag is set, or when the engine calls `collect_garbage_if_needed()` at
     the end of a frame. It **never runs inside a native function**, so native code can allocate
-    temporaries without rooting them.
+    temporaries without rooting them. Exception: while a native calls back into the VM
+    (`vm.call`), collections can happen; the native's arguments stay rooted (they are on the
+    stack), anything else it still needs must be rooted (`list.sort(key)` does this).
 - Strings: immutable, store UTF-8 bytes, a cached hash, a cached character count and an "ASCII only"
   flag. Identifiers, field names and string constants are interned (`Symbol` = interned string),
   so field and method lookup compares integers. Strings made at runtime are interned only when used
-  as map keys or field names.
+  as map keys or field names. The intern table is **weak** (not a root): an interned string lives
+  while something references it (a module constant, a map key, the VM's method names), so games
+  that build many distinct keys over time do not leak them.
 - Expected heap sizes for 2D games are a few MB, so full mark-and-sweep pauses should stay well
   under a millisecond on phones. If profiling shows long pauses, the next step is incremental
   marking with a write barrier; the arena design allows it without changing the `Value` type.
@@ -1057,8 +1068,12 @@ end
   and the compiler fit in a 1 MiB thread stack (about 3 KB of stack per level measured). Long
   flat chains such as `1 + 1 + ... + 1` are not limited by this: they are compiled in a loop.
   Other left-leaning chains (`and`, `or`, `a.b.c...`, `f()()...`) count one level per link when
-  compiled. A native function that calls back into the VM costs about 1.2 KB of Rust stack per
-  nested call, so with the default call depth of 1000 such re-entry needs about 1.2 MB of stack.
+  compiled.
+- Native re-entry (a native function calling back into the VM, for example `list.sort(key)`
+  inside a key function) costs about 1.2–1.7 KB of Rust stack per nested call, so it has its own
+  limit: **200** nested `Vm::call`s (`VmConfig::max_native_depth`, configurable). Going deeper is
+  a normal "stack overflow" runtime error; 200 levels fit in a 1 MiB thread stack with about a 3×
+  margin (about 600 levels were measured).
 - Integer arithmetic uses checked operations; overflow is a runtime error.
 - All behavior is identical on 32-bit and 64-bit targets: `int` is always `i64`, indices are
   converted with checks, no `usize`-dependent semantics.

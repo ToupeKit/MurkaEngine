@@ -9,6 +9,18 @@ use crate::value::Value;
 /// Longest string a script can build (§25): 2^31 − 1 bytes.
 pub const MAX_STRING_BYTES: usize = i32::MAX as usize;
 
+/// Longest list a script can build (§25). Checked in `u64` so 32-bit targets agree.
+pub const MAX_LIST_LEN: u64 = u32::MAX as u64;
+
+/// Fails when a list would grow beyond [`MAX_LIST_LEN`].
+pub fn check_list_len(len: usize) -> Result<(), String> {
+    if len as u64 > MAX_LIST_LEN {
+        Err("list is too long".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArithOp {
     Add,
@@ -72,8 +84,14 @@ pub fn type_name(heap: &Heap, v: Value) -> &'static str {
         Value::Float(_) => "float",
         Value::Obj(r) => match heap.get(r) {
             Object::String(_) => "string",
-            Object::Closure(_) | Object::Native(_) => "func",
-            Object::Module(_) => "module",
+            Object::List(_) => "list",
+            Object::Map(_) => "map",
+            Object::Range(_) => "range",
+            Object::Closure(_) | Object::Native(_) | Object::BoundMethod(_) => "func",
+            Object::Module(_) | Object::BuiltinModule(_) => "module",
+            // Internal objects; scripts never hold them as values.
+            Object::Upvalue(_) => "upvalue",
+            Object::Iterator(_) => "iterator",
         },
     }
 }
@@ -243,6 +261,15 @@ fn string_arith(heap: &mut Heap, op: ArithOp, a: Value, b: Value) -> Result<Valu
         Some(Err(e)) => return Err(e),
         None => {}
     }
+    if let (ArithOp::Add, Value::Obj(x), Value::Obj(y)) = (op, a, b) {
+        if let (Some(xs), Some(ys)) = (heap.list(x), heap.list(y)) {
+            check_list_len(xs.len() + ys.len())?;
+            let mut items = Vec::with_capacity(xs.len() + ys.len());
+            items.extend_from_slice(xs);
+            items.extend_from_slice(ys);
+            return Ok(Value::Obj(heap.alloc(Object::List(items))));
+        }
+    }
     let (ta, tb) = (type_name(heap, a), type_name(heap, b));
     Err(match op {
         ArithOp::Add => format!("cannot add {ta} and {tb}"),
@@ -271,7 +298,7 @@ pub fn bit_not(heap: &Heap, v: Value) -> Result<Value, String> {
 }
 
 /// Compares an int with a float exactly (no rounding of large ints). `None` for NaN.
-fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
+pub(crate) fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
     if f.is_nan() {
         return None;
     }
@@ -313,6 +340,37 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> bool {
             }
         }
         _ => false,
+    }
+}
+
+/// `value in container` (§6.1): an element of a list, a key of a map, a substring of a
+/// string, a value of a range.
+pub fn contains(heap: &Heap, value: Value, container: Value) -> Result<bool, String> {
+    let Value::Obj(r) = container else {
+        return Err(format!(
+            "cannot use 'in' with {} (expected a list, map, string or range)",
+            type_name(heap, container)
+        ));
+    };
+    match heap.get(r) {
+        Object::List(items) => Ok(items.iter().any(|&x| values_equal(heap, x, value))),
+        Object::Map(m) => Ok(heap.lookup_key(value).is_some_and(|k| m.contains(k))),
+        Object::String(s) => match heap.as_string(value) {
+            Some(needle) => Ok(s.as_str().contains(needle.as_str())),
+            None => Err(format!(
+                "'in' with a string needs a string on the left, got {}",
+                type_name(heap, value)
+            )),
+        },
+        Object::Range(range) => Ok(match value {
+            Value::Int(i) => range.contains(i),
+            Value::Float(f) if f.trunc() == f && f.abs() < 9.2e18 => range.contains(f as i64),
+            _ => false,
+        }),
+        _ => Err(format!(
+            "cannot use 'in' with {} (expected a list, map, string or range)",
+            type_name(heap, container)
+        )),
     }
 }
 

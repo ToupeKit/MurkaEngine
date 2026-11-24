@@ -1,0 +1,4 @@
+func f(cfg)
+    cfg.speed = 5               # expect-runtime-error: map has no field 'speed'; use cfg["speed"]
+end
+f({})

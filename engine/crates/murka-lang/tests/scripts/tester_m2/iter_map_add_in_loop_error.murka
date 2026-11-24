@@ -1,0 +1,5 @@
+m = {a: 1}
+for k in m do
+    print(k)    # expect: a
+    m["b"] = 2
+end    # expect-runtime-error: 2: map changed during iteration (a key was added or removed)

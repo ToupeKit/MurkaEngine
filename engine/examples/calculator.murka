@@ -1,0 +1,115 @@
+# A console calculator: run it with `murka script examples/calculator.murka`.
+#
+# It reads a number, an operator (+ - * / // % **) and another number, prints the result
+# and starts again. An empty line (or the end of the input) quits.
+#
+# MurkaPL has no try/catch yet (planned for milestone M3), so the input is checked before it
+# is converted: float("abc") would stop the script with an error.
+
+OPERATORS = ["+", "-", "*", "/", "//", "%", "**"]
+
+# True if `text` is a plain decimal number such as 12, -3.5, +0.25 or 1e3.
+func is_number(text)
+    digits = 0
+    dot = false
+    exponent = false
+    for i, ch in text do
+        if ch >= "0" and ch <= "9" then
+            digits += 1
+        elif (ch == "-" or ch == "+") and (i == 0 or text[i - 1] == "e" or text[i - 1] == "E") then
+            # a sign at the start or right after the exponent mark
+        elif ch == "." and not dot and not exponent then
+            dot = true
+        elif (ch == "e" or ch == "E") and digits > 0 and not exponent and i + 1 < len(text) then
+            exponent = true
+        else
+            return false
+        end
+    end
+    return digits > 0
+end
+
+# Integers stay integers while that is safe; everything else is a float.
+func to_number(text)
+    if text.find(".") == nil and text.lower().find("e") == nil and len(text) <= 15 then
+        return int(text)
+    end
+    return float(text)
+end
+
+# Asks until the user types a number. Returns nil to quit.
+func read_number(prompt)
+    while true do
+        line = input(prompt)
+        if line == nil then return nil end
+        line = line.trim()
+        if line == "" then return nil end
+        if is_number(line) then return to_number(line) end
+        print(f"  '{line}' is not a number, try again")
+    end
+end
+
+func read_operator()
+    while true do
+        line = input("operator (+ - * / // % **): ")
+        if line == nil then return nil end
+        line = line.trim()
+        if line == "" then return nil end
+        if line in OPERATORS then return line end
+        print(f"  unknown operator '{line}'")
+    end
+end
+
+# Big ints would overflow (a runtime error): such results are computed with floats.
+func fits_int(x)
+    return math.abs(x) < 1e15
+end
+
+# Returns {value: result} or {error: message} (functions return one value).
+func calculate(a, op, b)
+    if (op == "/" or op == "//" or op == "%") and b == 0 then
+        return {error: "cannot divide by zero"}
+    end
+    both_int = type(a) == "int" and type(b) == "int"
+    if op == "+" then
+        if both_int and fits_int(float(a) + b) then return {value: a + b} end
+        return {value: float(a) + b}
+    elif op == "-" then
+        if both_int and fits_int(float(a) - b) then return {value: a - b} end
+        return {value: float(a) - b}
+    elif op == "*" then
+        if both_int and fits_int(float(a) * b) then return {value: a * b} end
+        return {value: float(a) * b}
+    elif op == "/" then
+        return {value: a / b}
+    elif op == "//" then
+        return {value: a // b}
+    elif op == "%" then
+        return {value: a % b}
+    end
+    # "**"
+    if a == 0 and b < 0 then
+        return {error: "cannot raise 0 to a negative power"}
+    end
+    if both_int and b >= 0 and fits_int(float(a) ** b) then return {value: a ** b} end
+    return {value: float(a) ** b}
+end
+
+print("MurkaPL calculator. Press Enter on an empty line to quit.")
+history = []
+while true do
+    a = read_number("first number: ")
+    if a == nil then break end
+    op = read_operator()
+    if op == nil then break end
+    b = read_number("second number: ")
+    if b == nil then break end
+    answer = calculate(a, op, b)
+    if "error" in answer then
+        print(f"  error: {answer["error"]}")
+    else
+        print(f"  {a} {op} {b} = {answer["value"]}")
+        history.push(answer["value"])
+    end
+end
+print(f"bye ({len(history)} results)")

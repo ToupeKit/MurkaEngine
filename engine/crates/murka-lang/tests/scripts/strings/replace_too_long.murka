@@ -1,0 +1,2 @@
+big = "x" * 10000000
+y = big.replace("x", "y" * 250)  # expect-runtime-error: string is too long

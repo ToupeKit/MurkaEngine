@@ -1,0 +1,1 @@
+math.pi = 3                     # expect-runtime-error: cannot assign to 'math.pi': modules are read-only

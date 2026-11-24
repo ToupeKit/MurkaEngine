@@ -1,0 +1,23 @@
+func outer(n)
+    func fact(k)
+        if k <= 1 then return 1 end
+        return k * fact(k - 1)
+    end
+    return fact(n)
+end
+print(outer(10))                # expect: 3628800
+
+# Mutually recursive nested functions declared before use at call time.
+func parity(n)
+    is_even = nil
+    func is_odd(k)
+        if k == 0 then return false end
+        return is_even(k - 1)
+    end
+    is_even = func(k)
+        if k == 0 then return true end
+        return is_odd(k - 1)
+    end
+    return is_even(n)
+end
+print(parity(10), parity(7))    # expect: true false

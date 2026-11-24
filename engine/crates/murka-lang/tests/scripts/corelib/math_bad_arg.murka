@@ -1,0 +1,1 @@
+x = math.sqrt("4")              # expect-runtime-error: math.sqrt() expects a number, got string

@@ -10,14 +10,15 @@
 
 use crate::ast::*;
 use crate::diagnostic::{Diagnostic, MAX_ERRORS, limit_errors};
-use crate::lexer::tokenize;
+use crate::lexer::tokenize_checked;
 use crate::source::{SourceId, Span};
 use crate::token::{FStringPiece, Token, TokenKind};
 
 /// Parses a whole source file. Returns all lexer and parser errors, sorted by position.
 pub fn parse(source: SourceId, text: &str) -> Result<Module, Vec<Diagnostic>> {
-    let (tokens, mut diagnostics) = tokenize(source, text);
+    let (tokens, mut diagnostics, lexer_aborted) = tokenize_checked(source, text);
     let mut parser = Parser::new(source, tokens);
+    parser.aborted = lexer_aborted;
     let body = parser.parse_module_body();
     diagnostics.append(&mut parser.diagnostics);
     if diagnostics.is_empty() {

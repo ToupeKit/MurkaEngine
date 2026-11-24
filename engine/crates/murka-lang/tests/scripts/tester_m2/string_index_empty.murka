@@ -1,0 +1,1 @@
+print(""[0])    # expect-runtime-error: string index 0 is out of range (length 0)

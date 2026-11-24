@@ -179,7 +179,7 @@ fn nesting_shapes() -> Vec<Shape> {
             format!("x = {}1{}", "[".repeat(n), "]".repeat(n))
         }),
         ("index", |n| {
-            format!("x = a{}", "[a".repeat(n) + &"]".repeat(n))
+            format!("a = [0]\nx = a{}", "[a".repeat(n) + &"]".repeat(n))
         }),
         ("maps", |n| {
             format!("x = {}1{}", "{a: ".repeat(n), "}".repeat(n))
@@ -224,8 +224,8 @@ fn nesting_shapes() -> Vec<Shape> {
 }
 
 /// Parses and compiles every shape at every nesting count up to 300: the outcome must be
-/// either success or the "nested too deeply" error (or, for constructs that M1 does not
-/// compile yet, some other ordinary error) and never a stack overflow or a panic.
+/// either success or the "nested too deeply" error (or, for constructs that are not compiled
+/// yet, some other ordinary error) and never a stack overflow or a panic.
 #[test]
 fn nesting_up_to_the_limit_on_a_1_mib_stack() {
     on_small_stack(|| {
@@ -245,11 +245,8 @@ fn nesting_up_to_the_limit_on_a_1_mib_stack() {
                     Err(other) => panic!("{name} {n}: {other:?}"),
                 }
             }
-            if matches!(
-                name,
-                "lists" | "index" | "maps" | "fstrings" | "for" | "try" | "classes"
-            ) {
-                // Not compiled in M1, but the parser must still stop cleanly.
+            if matches!(name, "try" | "classes") {
+                // Not compiled yet (M3), but the parser must still stop cleanly.
                 assert!(too_deep_at.is_some_and(|n| n <= 300), "{name}");
                 continue;
             }
@@ -303,34 +300,121 @@ fn call_depth_limit_on_a_1_mib_stack() {
 }
 
 /// A script function that calls a native that calls the function again: every level costs
-/// Rust stack (`run` -> native -> `Vm::call` -> `run`, about 1.2 KB), up to the call-depth
-/// limit of 1000. That needs more than 1 MiB (about 1.2 MB measured in the dev profile), so
-/// this runs on 2 MiB; hosts that re-enter the VM from natives on a 1 MiB thread must lower
-/// `VmConfig::max_call_depth` (reported, see the M1 fix notes).
+/// Rust stack (`run` -> native -> `Vm::call` -> `run`, about 1.2 KB). The separate native
+/// re-entry limit (`VmConfig::max_native_depth`, default 200) stops it with a normal runtime
+/// error long before a 1 MiB thread stack runs out.
 #[test]
-fn call_depth_limit_with_native_reentry_on_a_2_mib_stack() {
+fn native_reentry_limit_on_a_1_mib_stack() {
     use murka_lang::{RuntimeError, Value};
 
     fn apply(vm: &mut Vm<()>, host: &mut (), args: &[Value]) -> Result<Value, RuntimeError> {
-        vm.call(host, args[0], &[])
-            .map_err(|e| RuntimeError::new(e.message))
+        Ok(vm.call(host, args[0], &[])?)
     }
 
-    std::thread::Builder::new()
-        .stack_size(2 * SMALL_STACK)
-        .spawn(|| {
-            let mut vm: Vm<()> = Vm::new(VmConfig::default());
-            vm.set_output(Box::new(BufferSink::new()));
-            vm.register_native("apply", 1, Some(1), apply);
-            let src = "func g() return apply(g) end\ng()";
-            match vm.run_source(&mut (), "t.murka", src) {
-                Err(MurkaError::Runtime(e)) => {
-                    assert!(e.message.contains("stack overflow"), "{}", e.message)
-                }
-                other => panic!("{other:?}"),
+    on_small_stack(|| {
+        let mut vm: Vm<()> = Vm::new(VmConfig::default());
+        vm.set_output(Box::new(BufferSink::new()));
+        vm.register_native("apply", 1, Some(1), apply);
+        let src = "func g() return apply(g) end\ng()";
+        match vm.run_source(&mut (), "t.murka", src) {
+            Err(MurkaError::Runtime(e)) => {
+                assert_eq!(
+                    e.message,
+                    "stack overflow (more than 200 nested calls through native functions)"
+                );
+                // Every script frame of the nested calls is kept: 200 `g` frames plus `<module>`.
+                assert_eq!(e.trace.len(), 201, "{:?}", &e.trace[..3]);
+                assert_eq!(
+                    e.trace.last().map(|t| t.function.as_str()),
+                    Some("<module>")
+                );
             }
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+            other => panic!("{other:?}"),
+        }
+        // The VM is usable afterwards.
+        let (r, out, _) = run("print(1)");
+        assert!(r.is_ok());
+        assert_eq!(out, "1\n");
+    });
+}
+
+/// The same limit through the core library: `sort(key)` whose key function sorts again.
+#[test]
+fn sort_key_reentry_on_a_1_mib_stack() {
+    on_small_stack(|| {
+        let src = "func k(x)\n  [3, 1, 2].sort(k)\n  return x\nend\n[2, 1].sort(k)";
+        match run(src).0 {
+            Err(MurkaError::Runtime(e)) => {
+                assert!(e.message.starts_with("stack overflow"), "{}", e.message);
+                // The innermost frame is the key function, not the outer `sort` call.
+                assert_eq!(e.trace[0].loc.line, 2);
+            }
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
+/// The margin: a 1 MiB stack holds twice the default limit (about 600 levels of `apply` were
+/// measured in the test profile). Guards against the dispatch loop growing a large frame.
+#[test]
+fn native_reentry_margin_on_a_1_mib_stack() {
+    use murka_lang::{RuntimeError, Value};
+
+    fn apply(vm: &mut Vm<()>, host: &mut (), args: &[Value]) -> Result<Value, RuntimeError> {
+        Ok(vm.call(host, args[0], &[])?)
+    }
+
+    on_small_stack(|| {
+        let mut vm: Vm<()> = Vm::new(VmConfig {
+            max_native_depth: 400,
+            ..VmConfig::default()
+        });
+        vm.set_output(Box::new(BufferSink::new()));
+        vm.register_native("apply", 1, Some(1), apply);
+        match vm.run_source(&mut (), "t.murka", "func g() return apply(g) end\ng()") {
+            Err(MurkaError::Runtime(e)) => assert!(e.message.starts_with("stack overflow")),
+            other => panic!("{other:?}"),
+        }
+        // `sort(key)` re-enters through more Rust frames per level than `apply`.
+        let src = "func k(x)\n  [3, 1, 2].sort(k)\n  return x\nend\n[2, 1].sort(k)";
+        match vm.run_source(&mut (), "s.murka", src) {
+            Err(MurkaError::Runtime(e)) => assert!(e.message.starts_with("stack overflow")),
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
+/// `examples/calculator.murka` with scripted input: every operator, bad input, division by
+/// zero and quitting on an empty line.
+#[test]
+fn calculator_example_runs() {
+    use murka_lang::LineInput;
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/calculator.murka"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut vm: Vm<()> = Vm::new(VmConfig::default());
+    let out = BufferSink::new();
+    vm.set_output(Box::new(out.clone()));
+    vm.set_input(Box::new(LineInput::new([
+        "12", "+", "30", "7", "//", "2", "2", "**", "100", "1", "/", "0", "abc", "5", "%", "3",
+        "10", "?", "-", "2.5", "",
+    ])));
+    vm.run_source(&mut (), "calculator.murka", &text).unwrap();
+    let printed = out.contents();
+    for line in [
+        "12 + 30 = 42",
+        "7 // 2 = 3",
+        "2 ** 100 = 1.2676506002282294e30",
+        "error: cannot divide by zero",
+        "'abc' is not a number, try again",
+        "5 % 3 = 2",
+        "unknown operator '?'",
+        "10 - 2.5 = 7.5",
+        "bye (5 results)",
+    ] {
+        assert!(printed.contains(line), "missing {line:?} in:\n{printed}");
+    }
 }

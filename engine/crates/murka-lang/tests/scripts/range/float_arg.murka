@@ -1,0 +1,1 @@
+r = range(2.5)                  # expect-runtime-error: range() expects int arguments, got float

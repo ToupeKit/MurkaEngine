@@ -1,0 +1,14 @@
+hp = 7
+name = "Murka"
+print(f"HP: {hp}/{hp + 3}")     # expect: HP: 7/10
+print(f"{name} has {len(name)} letters")   # expect: Murka has 5 letters
+print(f"{{not interpolated}} {{{hp}}}")    # expect: {not interpolated} {7}
+print(f"{[1, "a"]} {nil} {1.0} {true}")    # expect: [1, "a"] nil 1.0 true
+print(f"" == "", f"plain" == "plain")       # expect: true true
+xs = [1, 2]
+print(f"{xs[0] + xs[1]}{f"-{xs[1]}-"}")    # expect: 3-2-
+print(f'single {hp}', f"""multi
+{hp}""")
+# expect: single 7 multi
+# expect: 7
+print(type(f"{hp}"))            # expect: string

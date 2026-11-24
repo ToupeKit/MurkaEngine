@@ -1,0 +1,5 @@
+s = "hello"
+print(s[0], s[4], s[-1], s[-5])     # expect: h o o h
+r = "кот и 🐱"
+print(len(r), r[0], r[2], r[-1], r[-3])  # expect: 7 к т 🐱 и
+print("abc"[1] == "b", type("abc"[0]))  # expect: true string

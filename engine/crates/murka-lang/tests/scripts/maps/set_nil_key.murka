@@ -1,0 +1,1 @@
+{}.set(nil, 1)                  # expect-runtime-error: map keys cannot be nil

@@ -1,0 +1,1 @@
+x = random.int(3, 1)            # expect-runtime-error: random.int() needs a <= b, got a = 3 and b = 1

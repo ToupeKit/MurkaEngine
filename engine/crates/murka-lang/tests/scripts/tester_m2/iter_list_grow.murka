@@ -1,0 +1,31 @@
+l = [1, 2, 3]
+for x in l do
+    if x == 1 then l.push(9) end
+    print(x)
+end
+# expect: 1
+# expect: 2
+# expect: 3
+# expect: 9
+l2 = [1, 2, 3, 4]
+for x in l2 do
+    l2.pop()
+    print(x)
+end
+# expect: 1
+# expect: 2
+print(l2)    # expect: [1, 2]
+l3 = [1, 2, 3]
+for i, x in l3 do
+    l3.clear()
+    print(i, x)
+end
+# expect: 0 1
+print(len(l3))    # expect: 0
+l4 = [1, 2, 3]
+for x in l4 do
+    l4.remove_at(0)
+    print(x)
+end
+# expect: 1
+# expect: 3

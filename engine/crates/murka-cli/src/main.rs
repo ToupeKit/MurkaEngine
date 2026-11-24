@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use murka_lang::{SourceLoader, Vm, VmConfig};
+use murka_lang::{SourceLoader, StdinInput, Vm, VmConfig};
 
 // Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
 use murka_audio as _;
@@ -86,7 +86,8 @@ impl SourceLoader for FileLoader {
 }
 
 /// `murka script <file>`: runs a standalone MurkaPL file with only the core library. Output of
-/// `print` goes to stdout, diagnostics and runtime errors to stderr (exit code 1).
+/// `print` goes to stdout, `input()` reads stdin, diagnostics and runtime errors go to stderr
+/// (exit code 1).
 fn run_script(path: &Path) -> ExitCode {
     let Some(path) = path.to_str() else {
         eprintln!("murka: script path is not valid UTF-8: {path:?}");
@@ -97,6 +98,7 @@ fn run_script(path: &Path) -> ExitCode {
     vm.set_loader(Box::new(FileLoader {
         max_bytes: u64::try_from(config.max_source_bytes).unwrap_or(u64::MAX),
     }));
+    vm.set_input(Box::new(StdinInput));
     match vm.load_module(&mut (), path) {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {

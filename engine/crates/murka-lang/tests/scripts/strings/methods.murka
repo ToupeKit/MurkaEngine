@@ -1,0 +1,14 @@
+s = "Hello, World"
+print(s.find("o"), s.find("o", 5), s.find("xyz"), s.find(""))   # expect: 4 8 nil 0
+print("кот кот".find("от", 2))  # expect: 5
+print("a,b,,c".split(","), "  many   spaces here ".split())
+# expect: ["a", "b", "", "c"] ["many", "spaces", "here"]
+print("".split(","), "".split())    # expect: [""] []
+print("a-b-c".replace("-", "+"), "aaa".replace("a", "bb"))  # expect: a+b+c bbbbbb
+print("[" + "  \t padded \n ".trim() + "]")     # expect: [padded]
+print("MiXeD Кот".upper(), "MiXeD Кот".lower())  # expect: MIXED КОТ mixed кот
+print(s.starts_with("Hell"), s.starts_with("hell"), s.ends_with("World"), s.ends_with(""))
+# expect: true false true true
+print("cat" in "concatenate", "dog" in "cat", "" in "x", "кот" in "мой кот")   # expect: true false true true
+up = "abc".upper
+print(up(), str(up))            # expect: ABC <func string.upper>

@@ -1,0 +1,8 @@
+# A closure that outlives a failed call still works (its upvalue was closed on unwind).
+saved = []
+func fail_later()
+    secret = "kept"
+    saved.push(func() return secret end)
+    return 1 + nil
+end
+fail_later()                    # expect-runtime-error: 6: cannot add int and nil

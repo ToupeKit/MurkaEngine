@@ -1,0 +1,9 @@
+m = {}
+for i in range(20) do
+    m[str(19 - i)] = i
+end
+m.remove("10")
+m.remove("5")
+m["5"] = "back"                 # a removed key comes back at the end
+keys = m.keys()
+print(keys[0], keys[1], keys[-1], len(keys))  # expect: 19 18 5 19

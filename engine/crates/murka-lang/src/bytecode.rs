@@ -4,7 +4,8 @@
 //! versioned format: nothing outside this crate depends on the instruction set.
 //!
 //! Stack layout of a call frame: slot 0 holds the callee (later: `self` for methods), the
-//! parameters follow in slots `1..=arity`, then the other locals, then temporaries.
+//! parameters follow in slots `1..=arity`, then the other locals (including hidden ones such
+//! as `for` loop iterators), then temporaries.
 
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -31,6 +32,25 @@ pub enum Instr {
     GetModule(u32),
     SetModule(u32),
     GetPrelude(u32),
+    /// Captured variable number `.0` of the running closure (§21.2).
+    GetUpvalue(u16),
+    SetUpvalue(u16),
+    /// Closes the open upvalue of local slot `.0`, if any: the end of a `for` iteration, so
+    /// closures made in the body keep that iteration's variable.
+    CloseUpvalue(u16),
+
+    // Fields, methods and indexing. `.0` of the name operands is a string constant.
+    /// `obj.name` (pops obj).
+    GetField(u32),
+    /// `obj.name = value`: pops obj, then the value below it.
+    SetField(u32),
+    /// `obj.name(args)`: the receiver is below the `.1` arguments. Calls a built-in method
+    /// without creating a bound method value.
+    Invoke(u32, u8),
+    /// `obj[index]` (pops index, then obj).
+    GetIndex,
+    /// `obj[index] = value`: pops index, obj, then the value below them.
+    SetIndex,
 
     // Arithmetic.
     Add,
@@ -56,6 +76,8 @@ pub enum Instr {
     Gt,
     Ge,
     Not,
+    /// `value in container` (pops container, then value).
+    In,
 
     // Control flow.
     Jump(i32),
@@ -75,8 +97,24 @@ pub enum Instr {
     /// `.1` instructions that compute its default value.
     DefaultArg(u16, i32),
 
-    /// Pushes a new function value for the module's function prototype number `.0`.
+    /// Pushes a new function value for the module's function prototype number `.0`,
+    /// capturing the variables listed in its `upvalues`.
     Closure(u32),
+
+    // Containers.
+    /// Pops `.0` values (the first one deepest) into a new list.
+    NewList(u32),
+    /// Pops `.0` key/value pairs (key below value, first pair deepest) into a new map.
+    NewMap(u32),
+    /// f-strings: pops `.0` values and pushes the concatenation of their `str()` forms.
+    BuildString(u32),
+
+    // Iteration (§7.4).
+    /// Replaces the iterable on top with an iterator; `.0` is the number of loop variables.
+    IterInit(u8),
+    /// Advances the iterator in local slot `.0`: pushes the loop variables (one or two), or
+    /// jumps by `.1` when the loop is done.
+    IterNext(u16, i32),
 }
 
 // Keeps dispatch cache-friendly (§20.2).
@@ -123,6 +161,15 @@ impl LineTable {
     }
 }
 
+/// Where a closure gets one captured variable when it is created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpvalueDesc {
+    /// `true`: local slot `index` of the enclosing function; `false`: upvalue `index` of the
+    /// enclosing closure.
+    pub is_local: bool,
+    pub index: u16,
+}
+
 /// Compiled code of one function (or of a module's top-level code).
 #[derive(Debug)]
 pub struct FunctionProto {
@@ -139,6 +186,25 @@ pub struct FunctionProto {
     pub lines: LineTable,
     /// Debug names of the local slots (slot 0 is the callee).
     pub local_names: Vec<String>,
+    /// Variables captured from enclosing functions, in `GetUpvalue` order.
+    pub upvalues: Vec<UpvalueDesc>,
+}
+
+impl FunctionProto {
+    /// A function with no code (for tests and placeholders).
+    pub fn empty(name: &str, source: SourceId) -> Self {
+        FunctionProto {
+            name: name.to_owned(),
+            source,
+            arity: 0,
+            required: 0,
+            local_count: 1,
+            code: Vec::new(),
+            lines: LineTable::default(),
+            local_names: vec![String::new()],
+            upvalues: Vec::new(),
+        }
+    }
 }
 
 /// The compiled form of one module.
@@ -170,14 +236,18 @@ impl ModuleProto {
 fn disassemble_function(out: &mut String, f: &FunctionProto, module: &ModuleProto) {
     let _ = writeln!(
         out,
-        "== {} (arity {}, required {}, locals {}) ==",
-        f.name, f.arity, f.required, f.local_count
+        "== {} (arity {}, required {}, locals {}, upvalues {}) ==",
+        f.name,
+        f.arity,
+        f.required,
+        f.local_count,
+        f.upvalues.len()
     );
     for (i, instr) in f.code.iter().enumerate() {
         let line = f.lines.span_at(i as u32).line;
         let _ = write!(out, "{i:4} {line:4}  {instr:?}");
         match *instr {
-            Instr::Const(c) => {
+            Instr::Const(c) | Instr::GetField(c) | Instr::SetField(c) | Instr::Invoke(c, _) => {
                 if let Some(k) = module.constants.get(c as usize) {
                     let _ = write!(out, "  ; {k:?}");
                 }
@@ -187,7 +257,7 @@ fn disassemble_function(out: &mut String, f: &FunctionProto, module: &ModuleProt
                     let _ = write!(out, "  ; {name}");
                 }
             }
-            Instr::GetLocal(l) | Instr::SetLocal(l) => {
+            Instr::GetLocal(l) | Instr::SetLocal(l) | Instr::CloseUpvalue(l) => {
                 if let Some(name) = f.local_names.get(usize::from(l)) {
                     let _ = write!(out, "  ; {name}");
                 }
@@ -197,6 +267,9 @@ fn disassemble_function(out: &mut String, f: &FunctionProto, module: &ModuleProt
             | Instr::JumpIfFalseKeep(o)
             | Instr::JumpIfTrueKeep(o) => {
                 let _ = write!(out, "  ; -> {}", i as i64 + 1 + i64::from(o));
+            }
+            Instr::IterNext(_, o) => {
+                let _ = write!(out, "  ; done -> {}", i as i64 + 1 + i64::from(o));
             }
             _ => {}
         }

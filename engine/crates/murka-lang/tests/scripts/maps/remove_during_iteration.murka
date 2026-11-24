@@ -1,0 +1,4 @@
+m = {a: 1, b: 2}
+for k in m do                   # expect-runtime-error: map changed during iteration (a key was added or removed)
+    m.remove(k)
+end

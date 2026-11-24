@@ -1,0 +1,4 @@
+func greet(who)
+    return func() return f"hi {who}" end
+end
+print(greet("cat")())           # expect: hi cat

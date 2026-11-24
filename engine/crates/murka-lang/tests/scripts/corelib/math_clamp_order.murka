@@ -1,0 +1,1 @@
+x = math.clamp(1, 5, 2)         # expect-runtime-error: math.clamp() needs lo <= hi, got lo = 5 and hi = 2

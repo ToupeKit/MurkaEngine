@@ -1,0 +1,1 @@
+for a, a in [1] do end          # expect-error: duplicate loop variable 'a'

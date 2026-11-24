@@ -1,0 +1,12 @@
+# Same, but the list keeps its content and is replaced by a different object afterwards.
+xs = []
+for i in range(30) do
+    xs.push("v" + str((i * 11) % 30))
+end
+ys = xs
+xs.sort(func(s)
+    t = [s + "!", s + "?"]
+    xs = nil
+    return s + "x"
+end)
+print(ys[0], ys[1], ys[29], len(ys))    # expect: v0 v10 v9 30

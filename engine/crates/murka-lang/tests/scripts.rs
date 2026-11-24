@@ -14,6 +14,11 @@
 //! - `# expect-runtime-error: [<line>:] <message>`: the script must stop with this runtime
 //!   error, raised at this line (the innermost frame of the trace). Output printed before the
 //!   error is still checked against the `expect` lines.
+//! - `# input: <text>`: one line of scripted input for `input()`. All `input` lines, in file
+//!   order, form the input; after the last one `input()` returns `nil` (end of input). The
+//!   text after `# input:` and one space is taken as is (including trailing spaces). The
+//!   prompt that `input()` prints has no newline, so it starts the next output line
+//!   (`# expect: name? hello`).
 //!
 //! Run one file only with `MURKA_SCRIPT=<substring> cargo test -p murka-lang --test scripts`.
 
@@ -21,7 +26,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use murka_lang::{BufferSink, GcConfig, MemoryLoader, MurkaError, Vm, VmConfig};
+use murka_lang::{BufferSink, GcConfig, LineInput, MemoryLoader, MurkaError, Vm, VmConfig};
 
 #[derive(Debug, Default)]
 struct Expectations {
@@ -29,6 +34,7 @@ struct Expectations {
     /// (line, message), sorted by line.
     compile_errors: Vec<(u32, String)>,
     runtime_error: Option<(u32, String)>,
+    input: Vec<String>,
 }
 
 /// Splits `"12: message"` into an explicit line and the message; otherwise uses `default_line`.
@@ -48,7 +54,11 @@ fn parse_expectations(text: &str) -> Expectations {
     let mut exp = Expectations::default();
     for (i, line) in text.lines().enumerate() {
         let line_no = (i + 1) as u32;
-        if let Some(pos) = line.find("# expect-runtime-error:") {
+        if let Some(pos) = line.find("# input:") {
+            let rest = &line[pos + "# input:".len()..];
+            exp.input
+                .push(rest.strip_prefix(' ').unwrap_or(rest).to_owned());
+        } else if let Some(pos) = line.find("# expect-runtime-error:") {
             let rest = &line[pos + "# expect-runtime-error:".len()..];
             exp.runtime_error = Some(line_and_message(rest, line_no));
         } else if let Some(pos) = line.find("# expect-error:") {
@@ -93,6 +103,7 @@ fn run_script(name: &str, text: &str, exp: &Expectations, stress: bool) -> Vec<S
     });
     let out = BufferSink::new();
     vm.set_output(Box::new(out.clone()));
+    vm.set_input(Box::new(LineInput::new(exp.input.iter().cloned())));
     let mut loader = MemoryLoader::new();
     loader.insert(name, text);
     vm.set_loader(Box::new(loader));
@@ -220,8 +231,10 @@ fn script_suite() {
 fn expectation_parsing() {
     let exp = parse_expectations(
         "print(1)  # expect: 1\nx = y  # expect-error: undefined name 'y'\n\
-         # expect-error: 7: boom: with colon\n# expect-runtime-error: 3: bad\n# expect:\n",
+         # expect-error: 7: boom: with colon\n# expect-runtime-error: 3: bad\n# expect:\n\
+         # input: first\n# input:  two spaces \n# input:\n",
     );
+    assert_eq!(exp.input, vec!["first", " two spaces ", ""]);
     assert_eq!(exp.output, vec!["1", ""]);
     assert_eq!(
         exp.compile_errors,

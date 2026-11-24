@@ -1,0 +1,23 @@
+func total(xs)
+    sum = 0
+    for i, x in xs do
+        sum += x * i
+    end
+    return sum
+end
+print(total([5, 6, 7]))         # expect: 20
+func find_first(xs, wanted)
+    for i, x in xs do
+        if x == wanted then return i end
+    end
+    return nil
+end
+print(find_first(["a", "b"], "b"), find_first([], 1))   # expect: 1 nil
+# Two loops in a row may reuse the variable name.
+func two_loops()
+    s = ""
+    for i in range(2) do s += str(i) end
+    for i in "xy" do s += i end
+    return s
+end
+print(two_loops())              # expect: 01xy

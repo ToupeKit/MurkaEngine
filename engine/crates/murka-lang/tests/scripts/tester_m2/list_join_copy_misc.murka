@@ -1,0 +1,14 @@
+print([1, 2, 3].join(","), [1, "a", nil, [2]].join("-"), [].join(","), ["a"].join(""))
+# expect: 1,2,3 1-a-nil-[2]  a
+l = [1, 2]
+c = l.copy()
+c.push(3)
+print(l, c)    # expect: [1, 2] [1, 2, 3]
+n = [[1]]
+d = n.copy()
+d[0].push(2)
+print(n)    # expect: [[1, 2]]
+x = [1]
+x.clear()
+print(x, x.clear(), [1].push(2))    # expect: [] nil nil
+print(len([]), "".split(","), "a,,b".split(","))    # expect: 0 [""] ["a", "", "b"]

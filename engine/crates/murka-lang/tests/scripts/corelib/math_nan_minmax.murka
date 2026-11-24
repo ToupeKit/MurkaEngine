@@ -1,0 +1,9 @@
+nan = math.nan
+print(math.min(1, nan, 0))         # expect: nan
+print(math.min(nan, 1, 0))         # expect: nan
+print(math.max(1, 2, nan))         # expect: nan
+print(math.max(nan, 5))            # expect: nan
+print(math.min(2, 2.0))            # expect: 2
+print(math.max(2.0, 2))            # expect: 2.0
+print(math.clamp(nan, 0, 1))       # expect: nan
+print(math.clamp(5, 0, 1))         # expect: 1

@@ -1,8 +1,9 @@
-//! Host-provided I/O: where module sources come from and where `print` writes
-//! (`docs/murkapl.md` §17, §23). `murka-lang` never touches the file system itself.
+//! Host-provided I/O: where module sources come from, where `print` writes and where
+//! `input` reads (`docs/murkapl.md` §14, §17, §23). `murka-lang` never touches the file
+//! system itself.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
 use std::rc::Rc;
 
@@ -38,9 +39,13 @@ impl SourceLoader for MemoryLoader {
     }
 }
 
-/// Receives the text written by `print` (each call ends with a newline).
+/// Receives the text written by `print` (each call ends with a newline) and by the prompt of
+/// `input` (no newline; followed by [`OutputSink::flush`]).
 pub trait OutputSink {
     fn write(&mut self, text: &str);
+
+    /// Makes everything written so far visible (for example before waiting for input).
+    fn flush(&mut self) {}
 }
 
 /// Writes to the process's standard output.
@@ -51,6 +56,10 @@ impl OutputSink for StdoutSink {
     fn write(&mut self, text: &str) {
         // A closed stdout (for example a broken pipe) must not crash the VM.
         let _ = std::io::stdout().write_all(text.as_bytes());
+    }
+
+    fn flush(&mut self) {
+        let _ = std::io::stdout().flush();
     }
 }
 
@@ -77,5 +86,96 @@ impl BufferSink {
 impl OutputSink for BufferSink {
     fn write(&mut self, text: &str) {
         self.0.borrow_mut().push_str(text);
+    }
+}
+
+/// Supplies the lines read by `input()`. The CLI reads standard input; the editor console
+/// will provide its own; tests use [`LineInput`].
+pub trait InputSource {
+    /// The next line without its line ending (`\n` or `\r\n`), or `None` at the end of
+    /// the input.
+    fn read_line(&mut self) -> Option<String>;
+}
+
+/// Reads lines from the process's standard input.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StdinInput;
+
+impl InputSource for StdinInput {
+    fn read_line(&mut self) -> Option<String> {
+        read_line_lossy(&mut std::io::stdin().lock())
+    }
+}
+
+/// Reads one line as bytes and decodes it lossily (invalid UTF-8 becomes U+FFFD), so a bad
+/// line does not end the input. `None` only at the end of the input or on an I/O error.
+fn read_line_lossy<R: std::io::BufRead>(reader: &mut R) -> Option<String> {
+    let mut bytes = Vec::new();
+    match reader.read_until(b'\n', &mut bytes) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(strip_line_ending(
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )),
+    }
+}
+
+/// Lines given up front (scripted input for tests and tools).
+#[derive(Clone, Debug, Default)]
+pub struct LineInput {
+    lines: VecDeque<String>,
+}
+
+impl LineInput {
+    pub fn new<I, S>(lines: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        LineInput {
+            lines: lines.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl InputSource for LineInput {
+    fn read_line(&mut self) -> Option<String> {
+        self.lines.pop_front().map(strip_line_ending)
+    }
+}
+
+fn strip_line_ending(mut line: String) -> String {
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_input_strips_line_endings_and_ends() {
+        let mut input = LineInput::new(["a", "b\r\n", "c\n", ""]);
+        assert_eq!(input.read_line().as_deref(), Some("a"));
+        assert_eq!(input.read_line().as_deref(), Some("b"));
+        assert_eq!(input.read_line().as_deref(), Some("c"));
+        assert_eq!(input.read_line().as_deref(), Some(""));
+        assert_eq!(input.read_line(), None);
+    }
+
+    #[test]
+    fn invalid_utf8_is_decoded_lossily_and_input_continues() {
+        let mut reader: &[u8] = b"ab\xFF\xFEc\r\nnext\n\xC3";
+        assert_eq!(
+            read_line_lossy(&mut reader).as_deref(),
+            Some("ab\u{FFFD}\u{FFFD}c")
+        );
+        assert_eq!(read_line_lossy(&mut reader).as_deref(), Some("next"));
+        assert_eq!(read_line_lossy(&mut reader).as_deref(), Some("\u{FFFD}"));
+        assert_eq!(read_line_lossy(&mut reader), None);
     }
 }

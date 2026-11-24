@@ -1,0 +1,4 @@
+func f()
+    for item in [1] do end
+    return item                 # expect-error: undefined name 'item'
+end

@@ -1,0 +1,1 @@
+x = random.choice("abc")        # expect-runtime-error: random.choice() expects a list, got string

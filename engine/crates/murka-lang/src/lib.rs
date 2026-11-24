@@ -1,7 +1,8 @@
 //! MurkaPL: lexer, parser, AST, resolver, bytecode compiler, VM, GC and core library.
 //!
 //! Knows nothing about the engine (nodes, files on disk, GL); sources are loaded through the
-//! [`SourceLoader`] trait and `print` writes to an [`OutputSink`]. See `docs/murkapl.md`.
+//! [`SourceLoader`] trait, `print` writes to an [`OutputSink`] and `input` reads from an
+//! [`InputSource`]. See `docs/murkapl.md`.
 //!
 //! Pipeline: [`lexer::tokenize`] → [`parse`] → [`ast::Module`] → [`compile`] (driving the
 //! resolver) → [`bytecode::ModuleProto`] → [`Vm`].
@@ -16,18 +17,23 @@
 //! assert_eq!(out.contents(), "hello 42\n");
 //! ```
 //!
-//! Milestone M1 implements expressions, variables, `if`/`while`, functions and the core
-//! natives; later constructs parse but are reported as "not supported yet".
+//! Milestones M1 and M2 implement expressions, variables, `if`/`while`/`for`, functions and
+//! closures, lists, maps, strings, f-strings, ranges and the core library (`math`, `random`,
+//! built-in methods); later constructs (classes, `try`, imports, type locks) parse but are
+//! reported as "not supported yet".
 
 #![forbid(unsafe_code)]
 
 pub mod ast;
 pub mod bytecode;
 pub mod compiler;
+mod corelib;
 pub mod diagnostic;
 pub mod heap;
 pub mod io;
 pub mod lexer;
+pub mod map;
+mod methods;
 pub mod ops;
 pub mod parser;
 mod resolver;
@@ -42,7 +48,10 @@ pub use diagnostic::{
     Diagnostic, MurkaError, ScriptError, Severity, TraceEntry, render_diagnostics,
 };
 pub use heap::{GcConfig, HeapStats};
-pub use io::{BufferSink, MemoryLoader, OutputSink, SourceLoader, StdoutSink};
+pub use io::{
+    BufferSink, InputSource, LineInput, MemoryLoader, OutputSink, SourceLoader, StdinInput,
+    StdoutSink,
+};
 pub use parser::parse;
 pub use resolver::CompileEnv;
 pub use source::{SourceFile, SourceId, SourceLoc, SourceMap, Span};

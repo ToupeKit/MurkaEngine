@@ -1,0 +1,15 @@
+big = []
+for i in range(40) do
+    row = []
+    for j in range(10) do
+        row.push({id: i * 100 + j, tags: [str(i), str(j)], s: "item" + str(i)})
+    end
+    big.push(row)
+end
+total = 0
+for row in big do
+    for cell in row do
+        total += cell["id"] + len(cell["tags"][0]) + len(cell["s"])
+    end
+end
+print(total, len(big), len(big[39]))    # expect: 784800 40 10

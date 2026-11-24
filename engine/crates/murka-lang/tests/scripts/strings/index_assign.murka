@@ -1,0 +1,2 @@
+s = "abc"
+s[0] = "x"                      # expect-runtime-error: cannot assign to an index of a string (strings are immutable)

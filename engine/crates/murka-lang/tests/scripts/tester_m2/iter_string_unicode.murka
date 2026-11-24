@@ -1,0 +1,9 @@
+for i, ch in "aé😀" do
+    print(i, ch, len(ch))
+end
+# expect: 0 a 1
+# expect: 1 é 1
+# expect: 2 😀 1
+n = 0
+for ch in "e\u{301}" do n += 1 end
+print(n)    # expect: 2

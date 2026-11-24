@@ -1,0 +1,2 @@
+xs = [1]
+xs.push()                       # expect-runtime-error: list.push() takes 1 argument but 0 were given

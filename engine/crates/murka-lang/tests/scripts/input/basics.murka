@@ -1,0 +1,11 @@
+# input: Murka
+# input:   spaced  
+# input:
+name = input("name? ")
+print(f"hello {name}")          # expect: name? hello Murka
+raw = input()
+print("[" + raw + "]")          # expect: [  spaced  ]
+empty = input("> ")
+print(empty == "", len(empty))  # expect: > true 0
+print(input("end? "))           # expect: end? nil
+print(input())                  # expect: nil

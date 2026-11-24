@@ -1,0 +1,1 @@
+x = random.choice([])           # expect-runtime-error: random.choice() on an empty list

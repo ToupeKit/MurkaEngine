@@ -1,0 +1,38 @@
+long = "x" * 5000
+m = {}
+m[long] = 1
+m["x" * 5000] = 2
+m[f"{'x' * 4999}x"] = 3
+m["xx".replace("x", "x" * 2500)] = 4
+print(len(m), m[long])    # expect: 1 4
+m2 = {}
+m2["abc"] = 1
+m2["ABC".lower()] = 2
+m2["a,b,c".split(",")[0] + "bc"] = 3
+m2[["abc"].join("")] = 4
+m2["xabc".sub(1)] = 5
+m2[f"a{'b'}c"] = 6
+m2["é".upper().lower()] = 7
+m2[str(123)] = 8
+m2["123"] = 9
+print(m2, len(m2))    # expect: {"abc": 6, "é": 7, "123": 9} 3
+e = {}
+e[""] = 1
+e["" + ""] = 2
+e["a".sub(1)] = 3
+e["abc".sub(1, 1)] = 4
+print(e)    # expect: {"": 4}
+u = {}
+u["é"] = 1
+u["e\u{301}"] = 2
+u["\u{e9}"] = 3
+print(len(u), u["é"])    # expect: 2 3
+for i in range(300) do
+    tmp = "k" + str(i)
+    u[tmp] = i
+end
+bad = 0
+for i in range(300) do
+    if u["k" + str(i)] != i then bad += 1 end
+end
+print(bad, len(u))    # expect: 0 302

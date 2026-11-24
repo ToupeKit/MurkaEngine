@@ -1,0 +1,24 @@
+m = {a: 1, b: 2}
+for k in m do
+    for j in m do
+        print(k, j)
+    end
+end
+# expect: a a
+# expect: a b
+# expect: b a
+# expect: b b
+for k in m do
+    m[k] = m[k] * 10        # updating an existing key is allowed
+end
+print(m)    # expect: {"a": 10, "b": 20}
+for k, v in m do
+    print(k, v)
+    break
+end
+# expect: a 10
+m["z"] = 1                  # after break the map is free again
+print(len(m))    # expect: 3
+for k in m do
+    m.remove("nokey")       # removing a missing key changes nothing
+end

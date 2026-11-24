@@ -1,0 +1,13 @@
+scores = {cat: 3, dog: 1, owl: 2}
+for key in scores do
+    print(key)
+end
+# expect: cat
+# expect: dog
+# expect: owl
+for key, value in scores do
+    print(f"{key}={value}")
+end
+# expect: cat=3
+# expect: dog=1
+# expect: owl=2

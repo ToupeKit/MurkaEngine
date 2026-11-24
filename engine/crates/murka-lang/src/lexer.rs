@@ -31,6 +31,13 @@ fn is_foreign_word_char(c: char) -> bool {
 /// Splits `text` into tokens. Always returns a token list ending with `Eof`; lexical errors are
 /// returned alongside (the parser still runs so it can report more errors).
 pub fn tokenize(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    let (tokens, diagnostics, _) = tokenize_checked(source, text);
+    (tokens, diagnostics)
+}
+
+/// Like [`tokenize`]; the flag is true when the nesting limit stopped the lexer. The rest of
+/// the input was skipped then, so the parser must not report follow-up errors.
+pub fn tokenize_checked(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagnostic>, bool) {
     let mut lexer = Lexer::new(source, text);
     let mut tokens: Vec<Token> = Vec::new();
     while let Some(token) = lexer.scan() {
@@ -50,7 +57,7 @@ pub fn tokenize(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
         kind: TokenKind::Eof,
         span: Span::new(line, col, line, col),
     });
-    (tokens, lexer.diagnostics)
+    (tokens, lexer.diagnostics, lexer.fstring_aborted)
 }
 
 struct Lexer {
@@ -62,6 +69,9 @@ struct Lexer {
     diagnostics: Vec<Diagnostic>,
     /// How many f-string expressions we are inside (they nest: `f"{f"{...}"}"`).
     fstring_depth: u32,
+    /// Set when the nesting limit was hit inside an f-string: the rest of the input is skipped
+    /// and every enclosing f-string gives up silently, so only the limit error is reported.
+    fstring_aborted: bool,
 }
 
 impl Lexer {
@@ -78,6 +88,7 @@ impl Lexer {
             col: 1,
             diagnostics: Vec::new(),
             fstring_depth: 0,
+            fstring_aborted: false,
         }
     }
 
@@ -507,6 +518,12 @@ impl Lexer {
                 span,
                 format!("expression or block is nested too deeply (limit {MAX_NESTING})"),
             );
+            // Skip the rest of the input so the enclosing f-strings do not report follow-up
+            // errors about the text that is left.
+            while self.peek().is_some() {
+                self.advance();
+            }
+            self.fstring_aborted = true;
             return false;
         }
         self.fstring_depth += 1;
@@ -535,8 +552,14 @@ impl Lexer {
                 return false;
             }
             let Some(token) = self.scan() else {
+                if self.fstring_aborted {
+                    return false;
+                }
                 continue;
             };
+            if self.fstring_aborted {
+                return false;
+            }
             match token.kind {
                 TokenKind::Newline => continue,
                 TokenKind::LBrace => depth += 1,

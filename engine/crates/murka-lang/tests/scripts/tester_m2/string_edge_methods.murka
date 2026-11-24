@@ -1,0 +1,6 @@
+print(len(""), "".upper() == "", "".trim() == "", "".split(","), "".find(""), "".replace("a", "b") == "")
+# expect: 0 true true [""] 0 true
+print("a b  c".split(" "), "abc".split("abc"), "abc".split("c"))    # expect: ["a", "b", "", "c"] ["", ""] ["ab", ""]
+print("abcabc".find("c"), "abcabc".find("c", 3), "abc".find("c", -1))    # expect: 2 5 2
+print("x".replace("x", "xx"), "aaa".replace("aa", "b"))    # expect: xx ba
+print("abc".sub(1), "abc".sub(-2, 100), "abc".sub(5) == "", "abc".sub(2, 1) == "")    # expect: bc bc true true

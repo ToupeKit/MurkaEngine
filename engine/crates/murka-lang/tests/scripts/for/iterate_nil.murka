@@ -1,0 +1,2 @@
+x = nil
+for a, b in x do end            # expect-runtime-error: cannot iterate over nil (expected a list, map, range or string)

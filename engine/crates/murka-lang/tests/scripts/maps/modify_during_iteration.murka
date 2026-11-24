@@ -1,0 +1,8 @@
+m = {a: 1, b: 2}
+for k in m do
+    m[k] = 0                    # changing values is fine
+end
+print(m)                        # expect: {"a": 0, "b": 0}
+for k, v in m do
+    m["new"] = 1                # expect-runtime-error: 6: map changed during iteration (a key was added or removed)
+end

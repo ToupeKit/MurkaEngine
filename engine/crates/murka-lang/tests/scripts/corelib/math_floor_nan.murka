@@ -1,0 +1,1 @@
+x = math.floor(math.nan)        # expect-runtime-error: math.floor() cannot convert nan to int

@@ -1,0 +1,2 @@
+for i in 10 do                  # expect-runtime-error: cannot iterate over int (expected a list, map, range or string)
+end

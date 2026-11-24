@@ -1,0 +1,2 @@
+scores = {name: "Murka"}
+print(scores.name)              # expect-runtime-error: map has no field 'name'; use scores["name"]

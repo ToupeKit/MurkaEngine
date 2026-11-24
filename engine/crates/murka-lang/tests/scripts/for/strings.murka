@@ -1,0 +1,12 @@
+for ch in "кот" do
+    print(ch)
+end
+# expect: к
+# expect: о
+# expect: т
+for i, ch in "ab" do
+    print(i, ch)
+end
+# expect: 0 a
+# expect: 1 b
+for ch in "" do print("never") end

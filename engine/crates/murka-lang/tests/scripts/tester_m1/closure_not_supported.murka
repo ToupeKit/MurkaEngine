@@ -1,6 +1,0 @@
-func mk()
-  c = 0
-  return func() c += 1; return c end
-# expect-error: 3: 'c' belongs to an enclosing function; using it here needs closures, which are not supported yet (planned for milestone M2)
-# expect-error: 3: 'c' belongs to an enclosing function; using it here needs closures, which are not supported yet (planned for milestone M2)
-end

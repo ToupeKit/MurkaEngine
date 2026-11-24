@@ -3,8 +3,10 @@
 //! One pass over the AST in source order, driving the [`Resolver`] for names. Errors are
 //! collected (not fatal), so one compile reports as many problems as possible.
 //!
-//! Milestone M1 compiles expressions, variables, `if`/`while`, functions and calls. Constructs
-//! that parse but belong to later milestones produce a "not supported yet" diagnostic.
+//! Milestones M1 and M2 compile expressions, variables, `if`/`while`/`for`, functions and
+//! closures, calls, lists, maps, f-strings, indexing and built-in methods. Constructs that
+//! parse but belong to later milestones (classes, `try`, imports, type locks) produce a
+//! "not supported yet" diagnostic.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -12,6 +14,7 @@ use std::rc::Rc;
 use crate::ast::*;
 use crate::bytecode::{Constant, FunctionProto, Instr, LineTable, ModuleProto};
 use crate::diagnostic::{Diagnostic, MAX_ERRORS, limit_errors};
+use crate::resolver::LocalVar;
 use crate::resolver::{Binding, CompileEnv, ModuleScope, Resolver};
 use crate::source::{SourceId, Span};
 
@@ -46,15 +49,18 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
         .states
         .pop()
         .unwrap_or_else(|| FnState::new(String::new()));
+    // Top-level code has locals too: `for` variables and hidden slots.
+    let local_names = compiler.resolver.main_scope().slot_names.clone();
     let main = FunctionProto {
         name: main_state.name,
         source: module.source,
         arity: 0,
         required: 0,
-        local_count: 1,
+        local_count: u16::try_from(local_names.len()).unwrap_or(u16::MAX),
         code: main_state.code,
         lines: main_state.lines,
-        local_names: vec![String::new()],
+        local_names,
+        upvalues: Vec::new(),
     };
     Ok(ModuleProto {
         source: module.source,
@@ -79,8 +85,12 @@ enum ConstantKey {
 }
 
 struct LoopCtx {
+    /// Where `continue` jumps (backward).
     start: usize,
     breaks: Vec<usize>,
+    /// `for` variables whose upvalues must be closed when an iteration ends, also through
+    /// `break` and `continue` (§21.2).
+    close_slots: Vec<u16>,
 }
 
 /// Code being generated for one function.
@@ -175,6 +185,7 @@ impl Compiler<'_> {
             Instr::JumpIfFalseKeep(_) => Instr::JumpIfFalseKeep(offset),
             Instr::JumpIfTrueKeep(_) => Instr::JumpIfTrueKeep(offset),
             Instr::DefaultArg(param, _) => Instr::DefaultArg(param, offset),
+            Instr::IterNext(slot, _) => Instr::IterNext(slot, offset),
             other => other,
         };
     }
@@ -193,6 +204,38 @@ impl Compiler<'_> {
         self.constants.push(value);
         self.constant_index.insert(key, i);
         i
+    }
+
+    fn string_constant(&mut self, text: &str) -> u32 {
+        self.constant(
+            ConstantKey::Str(text.to_owned()),
+            Constant::Str(text.to_owned()),
+        )
+    }
+
+    /// A count operand (`NewList`, `BuildString`, ...); reports absurdly large literals.
+    fn count_operand(&mut self, n: usize, span: Span) -> u32 {
+        u32::try_from(n).unwrap_or_else(|_| {
+            self.error(span, "literal has too many elements");
+            0
+        })
+    }
+
+    /// Temporary slot `i` of the current statement (see `Resolver::temp_slot`).
+    fn temp(&mut self, i: usize, span: Span) -> Option<u16> {
+        let result = self.resolver.temp_slot(i);
+        self.check(result, span)
+    }
+
+    /// Reports a resolver error at `span`; returns the value if there was none.
+    fn check<T>(&mut self, result: Result<T, String>, span: Span) -> Option<T> {
+        match result {
+            Ok(v) => Some(v),
+            Err(message) => {
+                self.error(span, message);
+                None
+            }
+        }
     }
 
     // ---- statements -------------------------------------------------------------------------
@@ -305,6 +348,7 @@ impl Compiler<'_> {
                 self.state().loops.push(LoopCtx {
                     start,
                     breaks: Vec::new(),
+                    close_slots: Vec::new(),
                 });
                 self.compile_block(body);
                 self.emit_loop(start, span);
@@ -315,7 +359,11 @@ impl Compiler<'_> {
                     }
                 }
             }
-            StmtKind::For { .. } => self.unsupported(span, "'for' loops are", "M2"),
+            StmtKind::For {
+                vars,
+                iterable,
+                body,
+            } => self.compile_for(vars, iterable, body, span),
             StmtKind::Try { .. } => self.unsupported(span, "'try' blocks are", "M3"),
             StmtKind::Throw(_) => self.unsupported(span, "'throw' is", "M3"),
             StmtKind::Return(value) => {
@@ -334,19 +382,33 @@ impl Compiler<'_> {
                 }
             }
             StmtKind::Break => {
-                if self.state().loops.is_empty() {
+                let Some(close) = self.state().loops.last().map(|l| l.close_slots.clone()) else {
                     self.error(span, "'break' outside a loop");
                     return;
+                };
+                for slot in close {
+                    self.emit(Instr::CloseUpvalue(slot), span);
                 }
                 let at = self.emit(Instr::Jump(0), span);
                 if let Some(ctx) = self.state().loops.last_mut() {
                     ctx.breaks.push(at);
                 }
             }
-            StmtKind::Continue => match self.state().loops.last().map(|l| l.start) {
-                Some(start) => self.emit_loop(start, span),
-                None => self.error(span, "'continue' outside a loop"),
-            },
+            StmtKind::Continue => {
+                let Some((start, close)) = self
+                    .state()
+                    .loops
+                    .last()
+                    .map(|l| (l.start, l.close_slots.clone()))
+                else {
+                    self.error(span, "'continue' outside a loop");
+                    return;
+                };
+                for slot in close {
+                    self.emit(Instr::CloseUpvalue(slot), span);
+                }
+                self.emit_loop(start, span);
+            }
         }
     }
 
@@ -402,14 +464,96 @@ impl Compiler<'_> {
         }
     }
 
-    fn compile_assign(&mut self, targets: &[Expr], values: &[Expr]) {
-        for target in targets {
-            if !matches!(target.kind, ExprKind::Name(_)) {
-                self.unsupported_target(target);
-                return;
+    /// `for a[, b] in iterable do body end` (§7.4). The loop variables are block-scoped and
+    /// fresh for every iteration: their upvalues are closed when an iteration ends.
+    fn compile_for(&mut self, vars: &[Ident], iterable: &Expr, body: &[Stmt], span: Span) {
+        if vars.len() == 2 && vars[0].name == vars[1].name {
+            self.error(
+                vars[1].span,
+                format!("duplicate loop variable '{}'", vars[1].name),
+            );
+            return;
+        }
+        // The iterable is evaluated before the loop variables exist (`for i in i` reads the
+        // outer `i`).
+        self.compile_expr(iterable);
+        self.emit(Instr::IterInit(vars.len() as u8), iterable.span);
+        let result = self.resolver.hidden_slot("(for)");
+        let Some(iter_slot) = self.check(result, span) else {
+            return;
+        };
+        self.emit(Instr::SetLocal(iter_slot), span);
+        let mut declared: Vec<(String, u16, Option<LocalVar>)> = Vec::new();
+        for var in vars {
+            let result = self.resolver.declare_block_local(&var.name);
+            if let Some((slot, previous)) = self.check(result, var.span) {
+                declared.push((var.name.clone(), slot, previous));
             }
         }
-        // All right-hand values are evaluated before any store (§7.1).
+        let close_slots: Vec<u16> = declared.iter().map(|d| d.1).collect();
+        let start = self.state().code.len();
+        // Errors while advancing (a map changed) point at the iterable in the header.
+        let next = self.emit(Instr::IterNext(iter_slot, 0), iterable.span);
+        for &slot in close_slots.iter().rev() {
+            self.emit(Instr::SetLocal(slot), span);
+        }
+        self.state().loops.push(LoopCtx {
+            start,
+            breaks: Vec::new(),
+            close_slots: close_slots.clone(),
+        });
+        self.compile_block(body);
+        for &slot in &close_slots {
+            self.emit(Instr::CloseUpvalue(slot), span);
+        }
+        self.emit_loop(start, span);
+        self.patch_jump(next, span);
+        if let Some(ctx) = self.state().loops.pop() {
+            for at in ctx.breaks {
+                self.patch_jump(at, span);
+            }
+        }
+        // Release the iterator, and with it the container, once the loop is over.
+        self.emit(Instr::Nil, span);
+        self.emit(Instr::SetLocal(iter_slot), span);
+        for (name, _, previous) in declared.into_iter().rev() {
+            self.resolver.end_block_local(&name, previous);
+        }
+    }
+
+    fn compile_assign(&mut self, targets: &[Expr], values: &[Expr]) {
+        if targets.len() == 1 && values.len() == 1 {
+            // The right-hand side is evaluated first, then the target's object and index.
+            self.compile_expr(&values[0]);
+            self.store_target(&targets[0]);
+            return;
+        }
+        if targets.iter().all(|t| matches!(t.kind, ExprKind::Name(_))) {
+            self.compile_parallel_names(targets, values);
+            return;
+        }
+        // All right-hand values are evaluated before any store (§7.1). They go to temporary
+        // slots, then the stores run left to right, evaluating each target as they go.
+        for value in values {
+            self.compile_expr(value);
+        }
+        let mut temps = Vec::with_capacity(values.len());
+        for (i, value) in values.iter().enumerate() {
+            match self.temp(i, value.span) {
+                Some(slot) => temps.push(slot),
+                None => return,
+            }
+        }
+        for (&slot, value) in temps.iter().zip(values).rev() {
+            self.emit(Instr::SetLocal(slot), value.span);
+        }
+        for (&slot, target) in temps.iter().zip(targets) {
+            self.emit(Instr::GetLocal(slot), target.span);
+            self.store_target(target);
+        }
+    }
+
+    fn compile_parallel_names(&mut self, targets: &[Expr], values: &[Expr]) {
         for value in values {
             self.compile_expr(value);
         }
@@ -430,10 +574,22 @@ impl Compiler<'_> {
         }
     }
 
-    fn unsupported_target(&mut self, target: &Expr) {
-        match target.kind {
-            ExprKind::Field { .. } => self.unsupported(target.span, "assigning to fields is", "M3"),
-            _ => self.unsupported(target.span, "assigning to an index is", "M2"),
+    /// Stores the value on top of the stack into `target`.
+    fn store_target(&mut self, target: &Expr) {
+        match &target.kind {
+            ExprKind::Name(name) => self.store_name(name, target.span),
+            ExprKind::Index { object, index } => {
+                self.compile_expr(object);
+                self.compile_expr(index);
+                self.emit(Instr::SetIndex, target.span);
+            }
+            ExprKind::Field { object, name } => {
+                self.compile_expr(object);
+                let k = self.string_constant(&name.name);
+                self.emit(Instr::SetField(k), target.span);
+            }
+            // The parser only accepts the forms above.
+            _ => self.error(target.span, "internal error: invalid assignment target"),
         }
     }
 
@@ -442,10 +598,12 @@ impl Compiler<'_> {
             Ok(Binding::Local(slot)) => {
                 self.emit(Instr::SetLocal(slot), span);
             }
+            Ok(Binding::Upvalue(index)) => {
+                self.emit(Instr::SetUpvalue(index), span);
+            }
             Ok(Binding::Module(index)) => {
                 self.emit(Instr::SetModule(index), span);
             }
-            Ok(Binding::Enclosing) => self.enclosing_error(name, span),
             Ok(Binding::Prelude(_)) => self.error(
                 span,
                 format!("internal error: cannot store to prelude '{name}'"),
@@ -454,27 +612,50 @@ impl Compiler<'_> {
         }
     }
 
-    fn enclosing_error(&mut self, name: &str, span: Span) {
-        self.error(
-            span,
-            format!(
-                "'{name}' belongs to an enclosing function; using it here needs closures, \
-                 which are not supported yet (planned for milestone M2)"
-            ),
-        );
-    }
-
     fn compile_compound_assign(&mut self, target: &Expr, op: BinaryOp, value: &Expr, span: Span) {
-        let ExprKind::Name(name) = &target.kind else {
-            self.unsupported_target(target);
-            return;
-        };
-        if !self.compile_name(name, target.span) {
-            return;
+        match &target.kind {
+            ExprKind::Name(name) => {
+                if !self.compile_name(name, target.span) {
+                    return;
+                }
+                self.compile_expr(value);
+                self.emit(binary_instr(op), span);
+                self.store_name(name, target.span);
+            }
+            // The object and the index are evaluated once (§7.1) and kept in temporaries.
+            ExprKind::Index { object, index } => {
+                let (Some(t_obj), Some(t_idx)) = (self.temp(0, span), self.temp(1, span)) else {
+                    return;
+                };
+                self.compile_expr(object);
+                self.emit(Instr::SetLocal(t_obj), object.span);
+                self.compile_expr(index);
+                self.emit(Instr::SetLocal(t_idx), index.span);
+                self.emit(Instr::GetLocal(t_obj), target.span);
+                self.emit(Instr::GetLocal(t_idx), target.span);
+                self.emit(Instr::GetIndex, target.span);
+                self.compile_expr(value);
+                self.emit(binary_instr(op), span);
+                self.emit(Instr::GetLocal(t_obj), target.span);
+                self.emit(Instr::GetLocal(t_idx), target.span);
+                self.emit(Instr::SetIndex, target.span);
+            }
+            ExprKind::Field { object, name } => {
+                let Some(t_obj) = self.temp(0, span) else {
+                    return;
+                };
+                let k = self.string_constant(&name.name);
+                self.compile_expr(object);
+                self.emit(Instr::SetLocal(t_obj), object.span);
+                self.emit(Instr::GetLocal(t_obj), target.span);
+                self.emit(Instr::GetField(k), target.span);
+                self.compile_expr(value);
+                self.emit(binary_instr(op), span);
+                self.emit(Instr::GetLocal(t_obj), target.span);
+                self.emit(Instr::SetField(k), target.span);
+            }
+            _ => self.error(target.span, "internal error: invalid assignment target"),
         }
-        self.compile_expr(value);
-        self.emit(binary_instr(op), span);
-        self.store_name(name, target.span);
     }
 
     // ---- functions --------------------------------------------------------------------------
@@ -543,8 +724,10 @@ impl Compiler<'_> {
             .states
             .pop()
             .unwrap_or_else(|| FnState::new(String::new()));
-        let scope = self.resolver.end_function();
-        let local_names = scope.map(|s| s.slot_names).unwrap_or_default();
+        let (local_names, upvalues) = match self.resolver.end_function() {
+            Some(scope) => (scope.slot_names, scope.upvalues),
+            None => (Vec::new(), Vec::new()),
+        };
         let proto = FunctionProto {
             name: state.name,
             source: self.source,
@@ -554,6 +737,7 @@ impl Compiler<'_> {
             code: state.code,
             lines: state.lines,
             local_names,
+            upvalues,
         };
         let index = u32::try_from(self.functions.len()).unwrap_or(u32::MAX);
         self.functions.push(Rc::new(proto));
@@ -564,9 +748,17 @@ impl Compiler<'_> {
 
     /// Emits a read of `name`. Returns false (after reporting) if it cannot be resolved.
     fn compile_name(&mut self, name: &str, span: Span) -> bool {
-        match self.resolver.resolve_read(name) {
+        let result = self.resolver.resolve_read(name);
+        let Some(binding) = self.check(result, span) else {
+            return false;
+        };
+        match binding {
             Some(Binding::Local(slot)) => {
                 self.emit(Instr::GetLocal(slot), span);
+                true
+            }
+            Some(Binding::Upvalue(index)) => {
+                self.emit(Instr::GetUpvalue(index), span);
                 true
             }
             Some(Binding::Module(index)) => {
@@ -576,10 +768,6 @@ impl Compiler<'_> {
             Some(Binding::Prelude(index)) => {
                 self.emit(Instr::GetPrelude(index), span);
                 true
-            }
-            Some(Binding::Enclosing) => {
-                self.enclosing_error(name, span);
-                false
             }
             None => {
                 let message = match self.resolver.suggest(name) {
@@ -668,19 +856,77 @@ impl Compiler<'_> {
                     );
                     return;
                 }
+                // `obj.name(args)` calls the method directly, without a bound method value.
+                if let ExprKind::Field { object, name } = &callee.kind {
+                    self.compile_expr(object);
+                    for arg in args {
+                        self.compile_expr(arg);
+                    }
+                    let k = self.string_constant(&name.name);
+                    self.emit(Instr::Invoke(k, args.len() as u8), span);
+                    return;
+                }
                 self.compile_expr(callee);
                 for arg in args {
                     self.compile_expr(arg);
                 }
                 self.emit(Instr::Call(args.len() as u8), span);
             }
-            ExprKind::FString(_) => self.unsupported(span, "f-strings are", "M2"),
-            ExprKind::List(_) => self.unsupported(span, "lists are", "M2"),
-            ExprKind::Map(_) => self.unsupported(span, "maps are", "M2"),
-            ExprKind::Index { .. } => self.unsupported(span, "indexing is", "M2"),
-            ExprKind::In { .. } => self.unsupported(span, "'in' is", "M2"),
-            ExprKind::Field { .. } => {
-                self.unsupported(span, "fields and methods ('.') are", "M2-M4")
+            ExprKind::FString(parts) => {
+                for part in parts {
+                    match part {
+                        FStringPart::Text(text) => {
+                            let k = self.string_constant(text);
+                            self.emit(Instr::Const(k), span);
+                        }
+                        FStringPart::Expr(e) => self.compile_expr(e),
+                    }
+                }
+                let n = self.count_operand(parts.len(), span);
+                self.emit(Instr::BuildString(n), span);
+            }
+            ExprKind::List(items) => {
+                for item in items {
+                    self.compile_expr(item);
+                }
+                let n = self.count_operand(items.len(), span);
+                self.emit(Instr::NewList(n), span);
+            }
+            ExprKind::Map(entries) => {
+                for entry in entries {
+                    match &entry.key {
+                        MapKey::Str(text, key_span) => {
+                            let k = self.string_constant(text);
+                            self.emit(Instr::Const(k), *key_span);
+                        }
+                        MapKey::Expr(e) => self.compile_expr(e),
+                    }
+                    self.compile_expr(&entry.value);
+                }
+                let n = self.count_operand(entries.len(), span);
+                self.emit(Instr::NewMap(n), span);
+            }
+            ExprKind::Index { object, index } => {
+                self.compile_expr(object);
+                self.compile_expr(index);
+                self.emit(Instr::GetIndex, span);
+            }
+            ExprKind::In {
+                value,
+                container,
+                negated,
+            } => {
+                self.compile_expr(value);
+                self.compile_expr(container);
+                self.emit(Instr::In, span);
+                if *negated {
+                    self.emit(Instr::Not, span);
+                }
+            }
+            ExprKind::Field { object, name } => {
+                self.compile_expr(object);
+                let k = self.string_constant(&name.name);
+                self.emit(Instr::GetField(k), span);
             }
             ExprKind::SelfRef => self.unsupported(span, "'self' (classes) is", "M3"),
             ExprKind::Super(_) => self.unsupported(span, "'super' (classes) is", "M3"),
@@ -715,6 +961,7 @@ fn binary_instr(op: BinaryOp) -> Instr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bytecode::UpvalueDesc;
     use crate::parser::parse;
 
     fn env() -> CompileEnv {
@@ -859,18 +1106,10 @@ mod tests {
 
     #[test]
     fn later_milestones_are_reported() {
-        let errs = errors("x = [1]\nfor i in x do end\nclass A end\nimport \"m\"");
+        let errs = errors("x = [1]\nfor i in x do end\nclass A end\nimport \"m\"\nq = 1 is int");
         assert_eq!(
             errs,
             vec![
-                (
-                    1,
-                    "lists are not supported yet (planned for milestone M2)".to_owned()
-                ),
-                (
-                    2,
-                    "'for' loops are not supported yet (planned for milestone M2)".to_owned()
-                ),
                 (
                     3,
                     "classes are not supported yet (planned for milestone M3)".to_owned()
@@ -879,16 +1118,85 @@ mod tests {
                     4,
                     "imports are not supported yet (planned for milestone M4)".to_owned()
                 ),
+                (
+                    5,
+                    "'is' is not supported yet (planned for milestone M3)".to_owned()
+                ),
             ]
         );
-        assert_eq!(
-            errors("func outer()\n  n = 1\n  func inner() return n end\nend"),
-            vec![(
-                3,
-                "'n' belongs to an enclosing function; using it here needs closures, which are \
-                 not supported yet (planned for milestone M2)"
-                    .to_owned()
-            )]
+    }
+
+    #[test]
+    fn closures_capture_through_upvalues() {
+        let m = compile_ok(
+            "func outer()\n  n = 1\n  func mid()\n    return func() n += 1; return n end\n  end\n  return mid\nend",
         );
+        // Functions are stored innermost first.
+        let (inner, mid, outer) = (&m.functions[0], &m.functions[1], &m.functions[2]);
+        assert_eq!(
+            inner.upvalues,
+            vec![UpvalueDesc {
+                is_local: false,
+                index: 0
+            }]
+        );
+        assert_eq!(
+            mid.upvalues,
+            vec![UpvalueDesc {
+                is_local: true,
+                index: 1
+            }]
+        );
+        assert!(outer.upvalues.is_empty());
+        assert_eq!(
+            inner.code[..4],
+            [
+                Instr::GetUpvalue(0),
+                Instr::SmallInt(1),
+                Instr::Add,
+                Instr::SetUpvalue(0)
+            ]
+        );
+    }
+
+    #[test]
+    fn for_loops_close_their_variables() {
+        let m = compile_ok(
+            "for i in [1] do\n  if i then continue end\n  break\nend\nprint(i2)\ni2 = 0",
+        );
+        let code = &m.main.code;
+        // Slot 1 is the hidden iterator, slot 2 the loop variable.
+        assert_eq!(m.main.local_names, vec!["", "(for)", "i"]);
+        assert!(code.contains(&Instr::IterInit(1)));
+        assert_eq!(
+            code.iter()
+                .filter(|&&i| i == Instr::CloseUpvalue(2))
+                .count(),
+            3,
+            "continue, break and the end of the body close the variable\n{}",
+            m.disassemble()
+        );
+        // The loop variable is not visible after the loop.
+        assert_eq!(
+            errors("for i in [1] do end\nfunc f() return i end"),
+            vec![(2, "undefined name 'i'".to_owned())]
+        );
+        assert_eq!(
+            errors("for a, a in [1] do end"),
+            vec![(1, "duplicate loop variable 'a'".to_owned())]
+        );
+    }
+
+    #[test]
+    fn index_and_field_targets() {
+        let m = compile_ok("xs = [1, 2]\nxs[0] += 5\nxs[0], xs[1] = xs[1], xs[0]\ny = xs.copy()");
+        let listing = m.disassemble();
+        assert!(listing.contains("SetIndex"), "{listing}");
+        assert!(
+            listing.contains("Invoke(") && listing.contains("\"copy\""),
+            "{listing}"
+        );
+        // Two temporaries are shared by the compound and the parallel assignment.
+        assert_eq!(m.main.local_names, vec!["", "(temp)", "(temp)"]);
     }
 }

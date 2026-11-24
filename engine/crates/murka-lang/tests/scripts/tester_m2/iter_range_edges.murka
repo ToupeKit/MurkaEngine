@@ -1,0 +1,38 @@
+for i in range(9223372036854775800, 9223372036854775807, 3) do print(i) end
+# expect: 9223372036854775800
+# expect: 9223372036854775803
+# expect: 9223372036854775806
+for i in range(9223372036854775806, 9223372036854775807, 5) do print(i) end
+# expect: 9223372036854775806
+for i in range(-9223372036854775807, -9223372036854775808, -1) do print(i) end
+# expect: -9223372036854775807
+for i in range(0, -9223372036854775807 - 1, -9223372036854775807) do print(i) end
+# expect: 0
+# expect: -9223372036854775807
+for i in range(5, 0, -2) do print(i) end
+# expect: 5
+# expect: 3
+# expect: 1
+for i in range(0, 5, -1) do print("never") end
+for i in range(5, 5) do print("never") end
+for i in range(3, 0) do print("never") end
+for i in range(-2, 2) do print(i) end
+# expect: -2
+# expect: -1
+# expect: 0
+# expect: 1
+r = range(1, 4)
+for a in r do print(a) end
+for a in r do print(a) end
+# expect: 1
+# expect: 2
+# expect: 3
+# expect: 1
+# expect: 2
+# expect: 3
+print(len(range(10)), len(range(0, 10, 3)), len(range(10, 0, -3)), len(range(5, 0)))    # expect: 10 4 4 0
+for i in range(9223372036854775806, 9223372036854775807, 9223372036854775807) do print(i) end
+# expect: 9223372036854775806
+big = 0
+for i in range(0, 9223372036854775807, 4611686018427387904) do big += 1 end
+print(big)    # expect: 2

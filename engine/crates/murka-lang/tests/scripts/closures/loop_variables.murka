@@ -1,0 +1,35 @@
+# `for` variables are fresh per iteration (spec §8 example).
+callbacks = []
+for i in range(3) do
+    callbacks.push(func() return i end)
+end
+print(callbacks[0](), callbacks[1](), callbacks[2]())   # expect: 0 1 2
+
+# Locals declared by assignment in the loop body have function scope and are shared.
+func shared()
+    fs = []
+    for i in range(3) do
+        last = i
+        fs.push(func() return last end)
+    end
+    return fs
+end
+fs = shared()
+print(fs[0](), fs[2]())         # expect: 2 2
+
+# continue and break also end the iteration's variable.
+gs = []
+for i in range(5) do
+    gs.push(func() return i * 10 end)
+    if i == 1 then continue end
+    if i == 3 then break end
+end
+print(gs[0](), gs[1](), gs[2](), gs[3]())   # expect: 0 10 20 30
+
+# Changes to the loop variable inside the iteration are seen by its closures.
+hs = []
+for i, x in ["a", "b"] do
+    hs.push(func() return f"{i}{x}" end)
+    x = x + "!"
+end
+print(hs[0](), hs[1]())         # expect: 0a! 1b!

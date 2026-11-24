@@ -1,0 +1,31 @@
+m = {}
+for i in range(200) do
+    m["key" + str(i)] = i
+end
+# churn: allocate and drop many equal-content strings
+for i in range(500) do
+    s = "key" + str(i % 200)
+    t = s + "!"
+end
+ok = true
+for i in range(200) do
+    if m["key" + str(i)] != i then ok = false end
+end
+print(ok, len(m))    # expect: true 200
+print(m.get("key" + "7"), "key199" in m, m.contains("key" + str(5)))    # expect: 7 true true
+# keys created from a dropped temporary
+n = {}
+for i in range(100) do
+    k = str(i) + "-" + str(i)
+    n[k] = i
+    k = nil
+end
+for i in range(100) do
+    k2 = str(i) + "-" + str(i)
+    if n[k2] != i then print("MISSING", i) end
+end
+print(len(n))    # expect: 100
+n2 = {}
+n2["a" + "b"] = 1
+n2["ab"] = 2
+print(len(n2), n2["a" + "b"])    # expect: 1 2

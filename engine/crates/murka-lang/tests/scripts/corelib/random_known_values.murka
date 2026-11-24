@@ -1,0 +1,3 @@
+# Fixed values: the generator must not change between builds and platforms.
+random.seed(42)
+print(random.int(1, 100), random.int(1, 100), random.int(1, 100))   # expect: 75 16 28

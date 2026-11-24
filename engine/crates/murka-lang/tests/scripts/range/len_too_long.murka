@@ -1,0 +1,11 @@
+r = range(-9223372036854775807 - 1, 9223372036854775807)
+n = 0
+for i in r do
+  n = n + 1
+  if n == 3 then
+    break
+  end
+end
+print(n)                           # expect: 3
+print(len(range(0, 10, 3)))        # expect: 4
+print(len(r))                      # expect-runtime-error: 11: range is too long

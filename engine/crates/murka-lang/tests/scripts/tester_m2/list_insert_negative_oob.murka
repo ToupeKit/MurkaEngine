@@ -1,0 +1,2 @@
+l = [1, 2, 3]
+l.insert(-4, 0)    # expect-runtime-error: list.insert() index -4 is out of range (length 3)

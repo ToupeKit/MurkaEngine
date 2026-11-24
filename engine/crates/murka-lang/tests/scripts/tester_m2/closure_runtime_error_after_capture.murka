@@ -1,0 +1,8 @@
+func f()
+    v = 5
+    g = func() return v end
+    h = nil + 1    # expect-runtime-error: 4: cannot add nil and int
+    return g
+end
+print("before")    # expect: before
+f()

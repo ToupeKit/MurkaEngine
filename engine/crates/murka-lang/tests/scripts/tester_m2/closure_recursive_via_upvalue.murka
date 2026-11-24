@@ -1,0 +1,9 @@
+func outer(n)
+    fib = nil
+    fib = func(k)
+        if k < 2 then return k end
+        return fib(k - 1) + fib(k - 2)
+    end
+    return fib(n)
+end
+print(outer(15))    # expect: 610

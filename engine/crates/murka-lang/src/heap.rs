@@ -3,12 +3,20 @@
 //! An arena `Vec<Slot>` with a free list; [`GcRef`] is a slot index. The collector is a
 //! precise, non-moving, stop-the-world mark and sweep. The VM marks the roots and then calls
 //! [`Heap::trace`] and [`Heap::sweep`]; collection only happens at VM safe points, never
-//! inside a native function, so native code can hold unrooted references to fresh objects.
+//! inside a native function (unless the native calls back into the VM, see `Vm::call`), so
+//! native code can hold unrooted references to fresh objects.
+//!
+//! The string intern table is **weak**: an interned string lives as long as something else
+//! references it (a module constant, a map key, a VM root). Runtime strings become interned
+//! when they are used as map keys, so a game that builds many distinct keys over time does
+//! not leak them.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::bytecode::{FunctionProto, ModuleProto};
+use crate::map::{Key, MapObj};
 use crate::value::{GcRef, Value};
 
 /// An immutable string with cached metadata.
@@ -18,7 +26,18 @@ pub struct StrObj {
     hash: u32,
     char_count: u32,
     ascii: bool,
+    /// This object is the canonical copy in the intern table.
+    interned: bool,
+    /// Byte offsets of every [`CHAR_INDEX_STRIDE`]-th character, built on the first indexed
+    /// access to a long non-ASCII string (never for ASCII strings).
+    char_index: OnceCell<Box<[u32]>>,
 }
+
+/// Distance in characters between two entries of [`StrObj::char_index`]: a 4-byte entry per
+/// 32 characters is under 7% of the text for Cyrillic.
+const CHAR_INDEX_STRIDE: usize = 32;
+/// Non-ASCII strings with fewer characters are scanned from the start (no index).
+const CHAR_INDEX_MIN_CHARS: usize = 4 * CHAR_INDEX_STRIDE;
 
 impl StrObj {
     /// Wraps `text`. Callers check the length limit first; longer text is clamped in the
@@ -35,6 +54,8 @@ impl StrObj {
             hash: fnv1a(text.as_bytes()),
             char_count: u32::try_from(char_count).unwrap_or(u32::MAX),
             ascii,
+            interned: false,
+            char_index: OnceCell::new(),
             text,
         }
     }
@@ -48,12 +69,52 @@ impl StrObj {
         self.char_count
     }
 
+    /// Only ASCII characters: character positions are byte positions (the O(1) fast path).
     pub fn is_ascii(&self) -> bool {
         self.ascii
     }
 
     pub fn hash(&self) -> u32 {
         self.hash
+    }
+
+    /// Byte offset of character number `index` (`index >= char_count` gives the length).
+    /// O(1) for ASCII; for other strings a short scan from the nearest indexed character.
+    pub fn byte_offset(&self, index: usize) -> usize {
+        if self.ascii {
+            return index.min(self.text.len());
+        }
+        if index >= self.char_count as usize {
+            return self.text.len();
+        }
+        let (from, skip) = if self.char_count as usize >= CHAR_INDEX_MIN_CHARS {
+            let table = self.char_index.get_or_init(|| self.build_char_index());
+            let entry = index / CHAR_INDEX_STRIDE;
+            (table[entry] as usize, index % CHAR_INDEX_STRIDE)
+        } else {
+            (0, index)
+        };
+        self.text[from..]
+            .char_indices()
+            .nth(skip)
+            .map_or(self.text.len(), |(b, _)| from + b)
+    }
+
+    /// The character number `index`, or `None` past the end.
+    pub fn char_at(&self, index: usize) -> Option<char> {
+        if self.ascii {
+            return self.text.as_bytes().get(index).map(|&b| char::from(b));
+        }
+        self.text.get(self.byte_offset(index)..)?.chars().next()
+    }
+
+    fn build_char_index(&self) -> Box<[u32]> {
+        self.text
+            .char_indices()
+            .step_by(CHAR_INDEX_STRIDE)
+            // Strings are limited to `i32::MAX` bytes, so offsets fit in a u32.
+            .map(|(b, _)| u32::try_from(b).unwrap_or(u32::MAX))
+            .collect()
     }
 }
 
@@ -67,11 +128,23 @@ fn fnv1a(bytes: &[u8]) -> u32 {
     h
 }
 
-/// A script function value: a prototype plus the module whose variables it uses.
+/// How a closure finds one captured variable (`docs/murkapl.md` §21.2).
+#[derive(Clone, Copy, Debug)]
+pub enum Upvalue {
+    /// The variable still lives on the fiber stack at this absolute index.
+    Open(usize),
+    /// The variable's frame (or `for` iteration) ended; the value moved here.
+    Closed(Value),
+}
+
+/// A script function value: a prototype, the module whose variables it uses and the
+/// captured variables of enclosing functions.
 #[derive(Debug)]
 pub struct Closure {
     pub proto: Rc<FunctionProto>,
     pub module: GcRef,
+    /// `Object::Upvalue` references, in the order of `proto.upvalues`.
+    pub upvalues: Box<[GcRef]>,
 }
 
 /// A loaded module.
@@ -85,27 +158,126 @@ pub struct ModuleObj {
     pub constants: Vec<Value>,
 }
 
+/// A core-library module such as `math` (a fixed set of named members). The general native
+/// module mechanism comes with the engine bindings (§24.1).
+#[derive(Debug)]
+pub struct BuiltinModule {
+    pub name: String,
+    pub members: HashMap<String, Value>,
+}
+
 /// A native function value; the id indexes the VM's native function table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeId(pub u32);
 
+/// A built-in method taken as a value (`f = xs.push`): the receiver plus the method.
+#[derive(Clone, Copy, Debug)]
+pub struct BoundMethod {
+    pub receiver: Value,
+    pub method: NativeId,
+}
+
+/// `range(start, stop, step)`: immutable, `step != 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangeObj {
+    pub start: i64,
+    pub stop: i64,
+    pub step: i64,
+}
+
+impl RangeObj {
+    /// Number of values (computed without overflow), or `None` if it does not fit in an int.
+    pub fn len(&self) -> Option<i64> {
+        let (start, stop, step) = (
+            i128::from(self.start),
+            i128::from(self.stop),
+            i128::from(self.step),
+        );
+        let n = if step > 0 {
+            (stop - start + step - 1) / step
+        } else {
+            (start - stop - step - 1) / -step
+        };
+        // At most 2^64 values.
+        i64::try_from(n.max(0)).ok()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == Some(0)
+    }
+
+    pub fn contains(&self, v: i64) -> bool {
+        let in_bounds = if self.step > 0 {
+            self.start <= v && v < self.stop
+        } else {
+            self.stop < v && v <= self.start
+        };
+        in_bounds && (i128::from(v) - i128::from(self.start)) % i128::from(self.step) == 0
+    }
+}
+
+/// The state of one `for` loop (`IterInit` / `IterNext`).
+#[derive(Clone, Copy, Debug)]
+pub enum IterState {
+    /// Reads the list's current length on every step (§7.4).
+    List { list: GcRef, index: usize },
+    /// `pos` is an entry position; `version` the map's version when the loop started.
+    Map {
+        map: GcRef,
+        pos: usize,
+        version: u32,
+    },
+    Range {
+        next: i64,
+        stop: i64,
+        step: i64,
+        index: i64,
+    },
+    Str {
+        string: GcRef,
+        byte: usize,
+        index: i64,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct IterObj {
+    pub state: IterState,
+    /// Two loop variables: (index, value) for sequences, (key, value) for maps.
+    pub pairs: bool,
+}
+
 #[derive(Debug)]
 pub enum Object {
     String(StrObj),
+    List(Vec<Value>),
+    Map(MapObj),
     Closure(Closure),
+    Upvalue(Upvalue),
     Module(ModuleObj),
+    BuiltinModule(BuiltinModule),
     Native(NativeId),
+    BoundMethod(BoundMethod),
+    Range(RangeObj),
+    Iterator(IterObj),
 }
 
 impl Object {
     /// Approximate heap bytes owned by the object, for the allocation-debt trigger.
     fn extra_bytes(&self) -> usize {
+        const VALUE: usize = std::mem::size_of::<Value>();
         match self {
             Object::String(s) => s.text.len(),
-            Object::Module(m) => {
-                (m.vars.len() + m.constants.len()) * std::mem::size_of::<Value>() + m.path.len()
-            }
-            Object::Closure(_) | Object::Native(_) => 0,
+            Object::List(items) => items.capacity() * VALUE,
+            Object::Map(m) => m.byte_size(),
+            Object::Module(m) => (m.vars.len() + m.constants.len()) * VALUE + m.path.len(),
+            Object::BuiltinModule(m) => m.members.len() * (VALUE + 32),
+            Object::Closure(c) => c.upvalues.len() * std::mem::size_of::<GcRef>(),
+            Object::Upvalue(_)
+            | Object::Native(_)
+            | Object::BoundMethod(_)
+            | Object::Range(_)
+            | Object::Iterator(_) => 0,
         }
     }
 }
@@ -155,7 +327,7 @@ pub struct Heap {
     pending: bool,
     collections: u64,
     live_objects: usize,
-    /// Interned strings (constants, names). They are roots: interned strings live forever.
+    /// Interned strings (constants, names, map keys). Weak: see the module docs.
     interned: HashMap<Box<str>, GcRef>,
     gray: Vec<GcRef>,
 }
@@ -268,8 +440,28 @@ impl Heap {
         if let Some(&r) = self.interned.get(text) {
             return r;
         }
-        let r = self.alloc_string(text);
+        let mut s = StrObj::new(text);
+        s.interned = true;
+        let r = self.alloc(Object::String(s));
         self.interned.insert(text.into(), r);
+        r
+    }
+
+    /// The canonical (interned) copy of the string `r`, interning `r` itself if no copy
+    /// exists yet. `r` must be a string.
+    pub fn intern_ref(&mut self, r: GcRef) -> GcRef {
+        let text: Box<str> = match self.get(r) {
+            Object::String(s) if s.interned => return r,
+            Object::String(s) => match self.interned.get(s.as_str()) {
+                Some(&canonical) => return canonical,
+                None => s.as_str().into(),
+            },
+            _ => return r,
+        };
+        if let Object::String(s) = self.get_mut(r) {
+            s.interned = true;
+        }
+        self.interned.insert(text, r);
         r
     }
 
@@ -298,6 +490,65 @@ impl Heap {
         }
     }
 
+    pub fn list(&self, r: GcRef) -> Option<&Vec<Value>> {
+        match self.get(r) {
+            Object::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn list_mut(&mut self, r: GcRef) -> Option<&mut Vec<Value>> {
+        match self.get_mut(r) {
+            Object::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn map(&self, r: GcRef) -> Option<&MapObj> {
+        match self.get(r) {
+            Object::Map(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn map_mut(&mut self, r: GcRef) -> Option<&mut MapObj> {
+        match self.get_mut(r) {
+            Object::Map(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    /// The key to look `v` up with, or `None` if no map can contain it (nil, NaN, or a string
+    /// that is not interned: every string key in a map is interned).
+    pub fn lookup_key(&self, v: Value) -> Option<Key> {
+        match v {
+            Value::Nil => None,
+            Value::Bool(b) => Some(Key::Bool(b)),
+            Value::Int(i) => Some(Key::Int(i)),
+            Value::Float(f) => float_key(f).map(|(k, _)| k),
+            Value::Obj(r) => match self.get(r) {
+                Object::String(s) if s.interned => Some(Key::Obj(r.index)),
+                Object::String(s) => self.interned.get(s.as_str()).map(|c| Key::Obj(c.index)),
+                _ => Some(Key::Obj(r.index)),
+            },
+        }
+    }
+
+    /// The key to store `v` under and the normalized key value to keep in the map. Strings
+    /// are interned; integral floats become ints (§10.2).
+    pub fn insert_key(&mut self, v: Value) -> Result<(Key, Value), String> {
+        match v {
+            Value::Nil => Err("map keys cannot be nil".to_owned()),
+            Value::Bool(b) => Ok((Key::Bool(b), v)),
+            Value::Int(i) => Ok((Key::Int(i), v)),
+            Value::Float(f) => float_key(f).ok_or_else(|| "map keys cannot be nan".to_owned()),
+            Value::Obj(r) => {
+                let r = self.intern_ref(r);
+                Ok((Key::Obj(r.index), Value::Obj(r)))
+            }
+        }
+    }
+
     // ---- collection -------------------------------------------------------------------------
 
     /// Marks a root value.
@@ -321,22 +572,39 @@ impl Heap {
         self.gray.push(r);
     }
 
-    /// Marks the interned strings and everything reachable from the marked objects.
+    /// Marks everything reachable from the marked objects.
     pub fn trace(&mut self) {
-        let interned: Vec<GcRef> = self.interned.values().copied().collect();
-        for r in interned {
-            self.mark_ref(r);
-        }
         let mut children: Vec<Value> = Vec::new();
         while let Some(r) = self.gray.pop() {
             children.clear();
             match self.get(r) {
-                Object::String(_) | Object::Native(_) => {}
-                Object::Closure(c) => children.push(Value::Obj(c.module)),
+                Object::String(_) | Object::Native(_) | Object::Range(_) => {}
+                Object::List(items) => children.extend_from_slice(items),
+                Object::Map(m) => {
+                    for (k, v) in m.iter() {
+                        children.push(k);
+                        children.push(v);
+                    }
+                }
+                Object::Closure(c) => {
+                    children.push(Value::Obj(c.module));
+                    children.extend(c.upvalues.iter().map(|&u| Value::Obj(u)));
+                }
+                // An open upvalue's variable is on the stack, which is a root.
+                Object::Upvalue(Upvalue::Open(_)) => {}
+                Object::Upvalue(Upvalue::Closed(v)) => children.push(*v),
                 Object::Module(m) => {
                     children.extend_from_slice(&m.vars);
                     children.extend_from_slice(&m.constants);
                 }
+                Object::BuiltinModule(m) => children.extend(m.members.values().copied()),
+                Object::BoundMethod(b) => children.push(b.receiver),
+                Object::Iterator(it) => children.push(Value::Obj(match it.state {
+                    IterState::List { list, .. } => list,
+                    IterState::Map { map, .. } => map,
+                    IterState::Str { string, .. } => string,
+                    IterState::Range { .. } => continue,
+                })),
             }
             for &child in &children {
                 self.mark_value(child);
@@ -346,6 +614,9 @@ impl Heap {
 
     /// Frees every unmarked object and schedules the next collection.
     pub fn sweep(&mut self) {
+        // The intern table is weak: forget strings that are about to be freed.
+        let slots = &self.slots;
+        self.interned.retain(|_, r| slots[r.index as usize].marked);
         let mut live_bytes = 0usize;
         let mut live_objects = 0usize;
         for (index, slot) in self.slots.iter_mut().enumerate() {
@@ -372,6 +643,21 @@ impl Heap {
             .max(live_bytes.saturating_mul(self.config.growth_factor));
         self.pending = false;
         self.collections += 1;
+    }
+}
+
+/// The key of a float: integral values in the int range are the int key; NaN has none.
+fn float_key(f: f64) -> Option<(Key, Value)> {
+    // 2^63: the first float above the int range.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if f.is_nan() {
+        None
+    } else if f.trunc() == f && (-LIMIT..LIMIT).contains(&f) {
+        // Integral and in range, so the conversion is exact (-0.0 becomes 0).
+        let i = f as i64;
+        Some((Key::Int(i), Value::Int(i)))
+    } else {
+        Some((Key::Float(f.to_bits()), Value::Float(f)))
     }
 }
 
@@ -420,13 +706,112 @@ mod tests {
     }
 
     #[test]
-    fn interned_strings_survive_and_are_shared() {
+    fn interned_strings_are_shared_and_weak() {
         let mut h = heap();
         let a = h.intern("name");
         let b = h.intern("name");
         assert_eq!(a, b);
-        collect(&mut h, &[]);
+        collect(&mut h, &[Value::Obj(a)]);
         assert_eq!(h.as_string(Value::Obj(a)).unwrap().as_str(), "name");
+        assert_eq!(h.intern("name"), a);
+        // Unreferenced interned strings are freed and forgotten by the table.
+        collect(&mut h, &[]);
+        assert_eq!(h.stats().live_objects, 0);
+        let c = h.intern("name");
+        assert_eq!(h.as_string(Value::Obj(c)).unwrap().as_str(), "name");
+    }
+
+    #[test]
+    fn map_keys_are_normalized_and_strings_interned() {
+        let mut h = heap();
+        let s1 = h.alloc_string("k");
+        let s2 = h.alloc_string("k");
+        assert_eq!(h.lookup_key(Value::Obj(s1)), None, "not interned yet");
+        let (k1, v1) = h.insert_key(Value::Obj(s1)).unwrap();
+        assert_eq!(h.lookup_key(Value::Obj(s2)), Some(k1));
+        let (k2, _) = h.insert_key(Value::Obj(s2)).unwrap();
+        assert_eq!(k1, k2);
+        assert!(matches!(v1, Value::Obj(r) if r == s1));
+        assert_eq!(
+            h.insert_key(Value::Float(2.0)).unwrap().0,
+            h.insert_key(Value::Int(2)).unwrap().0
+        );
+        assert_eq!(h.lookup_key(Value::Float(-0.0)), Some(Key::Int(0)));
+        assert!(matches!(
+            h.lookup_key(Value::Float(0.5)),
+            Some(Key::Float(_))
+        ));
+        assert!(h.insert_key(Value::Nil).is_err());
+        assert!(h.insert_key(Value::Float(f64::NAN)).is_err());
+        assert_eq!(h.lookup_key(Value::Nil), None);
+    }
+
+    #[test]
+    fn containers_and_closures_are_traced() {
+        let mut h = heap();
+        let s = h.alloc_string("in list");
+        let up_val = h.alloc_string("captured");
+        let list = h.alloc(Object::List(vec![Value::Obj(s), Value::Int(1)]));
+        let mut m = MapObj::new();
+        let (k, kv) = h.insert_key(Value::Int(1)).unwrap();
+        m.insert(k, kv, Value::Obj(list)).unwrap();
+        let map = h.alloc(Object::Map(m));
+        let up = h.alloc(Object::Upvalue(Upvalue::Closed(Value::Obj(up_val))));
+        let it = h.alloc(Object::Iterator(IterObj {
+            state: IterState::Map {
+                map,
+                pos: 0,
+                version: 0,
+            },
+            pairs: false,
+        }));
+        let bound = h.alloc(Object::BoundMethod(BoundMethod {
+            receiver: Value::Obj(it),
+            method: NativeId(0),
+        }));
+        let proto = Rc::new(FunctionProto::empty("f", crate::source::SourceId(0)));
+        let module = empty_module(&mut h);
+        let c = h.alloc(Object::Closure(Closure {
+            proto,
+            module,
+            upvalues: vec![up].into_boxed_slice(),
+        }));
+        collect(&mut h, &[Value::Obj(bound), Value::Obj(c)]);
+        assert_eq!(h.stats().live_objects, 9);
+        collect(&mut h, &[]);
+        assert_eq!(h.stats().live_objects, 0);
+    }
+
+    #[test]
+    fn ranges() {
+        let r = |start, stop, step| RangeObj { start, stop, step };
+        assert_eq!(r(0, 10, 1).len(), Some(10));
+        assert_eq!(r(2, 10, 2).len(), Some(4));
+        assert_eq!(r(2, 9, 2).len(), Some(4));
+        assert_eq!(r(10, 0, -3).len(), Some(4));
+        assert_eq!(r(5, 0, 1).len(), Some(0));
+        assert_eq!(r(i64::MIN, i64::MAX, 1).len(), None);
+        assert!(r(2, 10, 2).contains(4));
+        assert!(!r(2, 10, 2).contains(5));
+        assert!(!r(2, 10, 2).contains(10));
+        assert!(r(10, 0, -3).contains(1));
+        assert!(!r(10, 0, -3).contains(0));
+    }
+
+    fn empty_module(h: &mut Heap) -> GcRef {
+        let proto = Rc::new(ModuleProto {
+            source: crate::source::SourceId(0),
+            main: Rc::new(FunctionProto::empty("<module>", crate::source::SourceId(0))),
+            functions: Vec::new(),
+            constants: Vec::new(),
+            module_vars: Vec::new(),
+        });
+        h.alloc(Object::Module(ModuleObj {
+            path: "m".into(),
+            proto,
+            vars: Vec::new(),
+            constants: Vec::new(),
+        }))
     }
 
     #[test]
@@ -435,16 +820,7 @@ mod tests {
         let s = h.alloc_string("kept");
         let proto = Rc::new(ModuleProto {
             source: crate::source::SourceId(0),
-            main: Rc::new(FunctionProto {
-                name: "<module>".into(),
-                source: crate::source::SourceId(0),
-                arity: 0,
-                required: 0,
-                local_count: 1,
-                code: Vec::new(),
-                lines: Default::default(),
-                local_names: Vec::new(),
-            }),
+            main: Rc::new(FunctionProto::empty("<module>", crate::source::SourceId(0))),
             functions: Vec::new(),
             constants: Vec::new(),
             module_vars: vec!["x".into()],
@@ -458,11 +834,27 @@ mod tests {
         let c = h.alloc(Object::Closure(Closure {
             proto: proto.main.clone(),
             module: m,
+            upvalues: Box::new([]),
         }));
         collect(&mut h, &[Value::Obj(c)]);
         assert_eq!(h.stats().live_objects, 3);
         collect(&mut h, &[]);
         assert_eq!(h.stats().live_objects, 0);
+    }
+
+    #[test]
+    fn long_non_ascii_strings_use_the_char_index() {
+        // Mixed 1-, 2-, 3- and 4-byte characters, long enough to be indexed.
+        let text: String = "aж€😀".chars().cycle().take(1000).collect();
+        let s = StrObj::new(text.as_str());
+        assert!(s.char_count() as usize >= CHAR_INDEX_MIN_CHARS);
+        for (i, (byte, c)) in text.char_indices().enumerate() {
+            assert_eq!(s.byte_offset(i), byte);
+            assert_eq!(s.char_at(i), Some(c));
+        }
+        assert_eq!(s.byte_offset(1000), text.len());
+        assert_eq!(s.byte_offset(5000), text.len());
+        assert_eq!(s.char_at(1000), None);
     }
 
     #[test]
@@ -495,5 +887,11 @@ mod tests {
         assert_eq!(t.char_count(), 3);
         assert!(t.is_ascii());
         assert_eq!(StrObj::new("cat").hash(), t.hash());
+        assert_eq!(s.byte_offset(1), 2);
+        assert_eq!(s.byte_offset(3), 6);
+        assert_eq!(s.byte_offset(9), 6);
+        assert_eq!(s.char_at(1), Some('о'));
+        assert_eq!(s.char_at(3), None);
+        assert_eq!(t.byte_offset(2), 2);
     }
 }

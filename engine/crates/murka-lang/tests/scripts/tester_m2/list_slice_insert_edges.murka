@@ -1,0 +1,8 @@
+l = [1, 2, 3]
+print(l.slice(1), l.slice(-2), l.slice(0, -1), l.slice(5), l.slice(2, 1), l.slice(-100, 100))
+# expect: [2, 3] [2, 3] [1, 2] [] [] [1, 2, 3]
+l.insert(3, 9)
+l.insert(0, 0)
+l.insert(-1, 7)
+print(l)    # expect: [0, 1, 2, 3, 7, 9]
+print([].slice(0), [].slice(-1, 5))    # expect: [] []

@@ -1,0 +1,2 @@
+l = [3, 1]
+l.sort(func(s) return nil end)    # expect-runtime-error: list.sort() can only sort numbers or strings, found nil

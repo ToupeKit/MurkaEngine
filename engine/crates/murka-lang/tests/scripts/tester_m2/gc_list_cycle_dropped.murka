@@ -1,0 +1,15 @@
+for i in range(500) do
+    a = [i]
+    b = {x: a}
+    a.push(b)
+    a.push(a)
+end
+print("done")    # expect: done
+l = [1]
+l.push(l)
+print(l, len(l))    # expect: [1, [...]] 2
+m = {}
+m["l"] = [m]
+m["m"] = m
+print(m)    # expect: {"l": [{...}], "m": {...}}
+print(l == l, [l] == [l])    # expect: true false

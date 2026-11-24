@@ -1,0 +1,23 @@
+func counter(start)
+    n = start
+    return func()
+        n += 1
+        return n
+    end
+end
+cs = []
+for i in range(50) do
+    cs.push(counter(i * 100))
+end
+# churn the heap so that collections run (every safe point in stress mode)
+junk = 0
+for i in range(2000) do
+    t = [str(i), {k: [i]}]
+    junk += len(t)
+end
+total = 0
+for c in cs do
+    c()
+    total += c()
+end
+print(total, junk)    # expect: 122600 4000
