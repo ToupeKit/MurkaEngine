@@ -3,13 +3,14 @@
 Status: **draft**, owned by the architect. Part I is the language and Part II is the bytecode VM.
 Code lives in `engine/crates/murka-lang` (see `docs/ARCHITECTURE.md`).
 
-> **Engine API is not designed yet.** The user will provide their own examples of how game code
-> should look (moving objects, input, spawning, physics calls, ...). Until then, every concrete
-> engine name in this document (`self.x`, `input.touching()`, `load(...)`, node property names, and
-> so on) is **illustrative, pending user examples**. Only the *mechanism* for exposing engine
-> functions and objects to the VM (section 24) is a design decision. The core language (Part I,
-> sections 1–16) is meant to be stable. The engine API must be built on that mechanism, so no part
-> of the language or VM depends on specific API names.
+> **Engine API: `docs/engine-api.md`** (based on the user's examples and decisions E1–E11). Concrete engine names in this document (`self.x`, `input.touching()`,
+> `load(...)`, `Sprite`, ...) are **illustrative**; `engine-api.md` wins where they differ. Only the
+> *mechanism* for exposing engine functions and objects to the VM (section 24) is a design decision
+> here. The engine API needs some **language changes** (optional `self`, `global`, event handler
+> declarations, `wait`, camelCase core names, calls without `()`, ...); they are listed in section
+> 16.1. The user approved them, but they are **not implemented yet**: until each lands (M4.5/M4.6),
+> the sections below describe the implemented language. No part of the language or VM depends on
+> specific API names.
 
 User decisions reflected in this spec (see `docs/ARCHITECTURE.md` §20.2): 0-based indexing,
 `import` binds a module object (plus `from ... import`), objects are created with `Player()`,
@@ -749,6 +750,31 @@ this possible, section 21.4), `match`, `enum`, signals/events in the language, s
 operator overloading for user classes, typed containers, return types, named and variadic
 arguments, iterator protocol for user classes, Unicode identifiers, format specifiers.
 
+### 16.1 Approved changes for the engine API (to implement)
+
+`docs/engine-api.md` §20 needs these changes; the user approved them (2026-11, decisions E1–E11 in
+`engine-api.md` §22). The sections above describe the language as implemented (through M3) and stay
+valid until a change is implemented; each change then updates its section.
+
+| Id | Change | Affects | Milestone |
+|----|--------|---------|-----------|
+| L1 | Project index pre-pass (all classes, globals and known object names of a project, parse only) | §4, §13 | M4.5 |
+| L2 | Known host names: unresolved bare names that are known object/sound names compile to a run-time host lookup; a name that is both a class and an object means the object except after `extends`, `is`, `:`, `create.class.` and in direct calls; a name that is both an object and a sound means the object, with a warning suggesting `audio.Name` | §4.1 | M4.5 |
+| L3 | Optional `self` in methods (members before module names; built-in names never hidden; assigning to a built-in name in a method is an error). **Behavior change**: a bare field name in a method is the field, not a new local | §4.1, §9 | M4.5 |
+| L4 | Host-provided default base class for classes without `extends` | §9.3 | M4.5 |
+| L5 | Class-body property lines (`self.p = v`, `p = v` for inherited/engine members) as per-instance defaults | §9.1, §15 | M4.5 |
+| L6 | One assignment target with several values packs them into a list (was a compile error) | §7.1 | M4.5 |
+| L7 | `obj.p.smooth = values..., seconds` lowered to an AST `Tween` statement (host built-in call) | §7.1, §15 | M4.5 |
+| L8 | Event handler declarations `func name("A", ...)` / `func name.class(...)` with a hidden `event` parameter; handler tables in module and class protos | §8, §15, §21.3 | M4.5 |
+| L9 | Keywords allowed as member names after `.` (`create.class`, `find.class`) | §6, §15 | M4.5 |
+| L10 | `global` declarations and `global.x` access; VM-wide globals table | §4, §16 | M4.5 |
+| L11 | `static` no longer reserved | §2.3 | M4.5 |
+| L12 | **Statement-level calls without `()`**: an expression statement that is only a member access (`Music.pause`, `super.ready`) is a call with no arguments; a statement that is only a bare name is a call when the name is a function or method (`jump` in a class ≡ `self.jump()`, `wait` ≡ `wait()`); elsewhere the expression is the method value as today. A non-callable value as such a statement is an error ("this line does nothing"); a class name alone is a compile error. Parsed as a `Call` with no arguments. Hint for `wait 2 then` | §6.2, §7, §15 | M4.5 |
+| L13 | **camelCase everywhere**. Renames (all core names with an underscore): `physics_update` → `physicsUpdate`, `to_string` → `toString`, `remove_at` → `removeAt`, `index_of` → `indexOf`, `starts_with` → `startsWith`, `ends_with` → `endsWith`; no aliases (the old names get a "did you mean" hint). **Behavior change** | §9.3, §10.1, §11.2, §14, §21.3 | M4.5 |
+| L14 | Fibers: one per host entry, suspending natives (`wait(seconds)`), host scheduling API | §21.1, §21.4, §21.6 | M4.6 |
+| L15 | Compile-time range checks for literal values stored into engine properties | §5.2 | M5 |
+| L16 | A `func` named like both a host callback and a built-in (`draw`, `input`) is a callback registration and never hides the built-in | §4.1, §14 | M4.5 |
+
 ---
 
 # Part II — Compiler and VM
@@ -964,6 +990,11 @@ Coroutines (for `wait(1.0)`-style game logic) would be one `Fiber` per coroutine
 engine each frame. As in Lua, a fiber cannot yield across a native call frame; the design keeps
 native re-entry explicit so this rule can be enforced.
 
+Proposed (`docs/engine-api.md` §9, milestone M4.6): the engine runs every entry (scene-script top
+level, `ready`, each event handler call) on its own fiber; `wait(seconds)` is a native that
+suspends the current fiber; `update`/`physicsUpdate`/`draw`/`input`, module imports and nested
+native calls cannot suspend (error). The script timeout (21.6) applies per resume.
+
 ### 21.5 Type locks at runtime
 
 The compiler emits `CheckType(type_id)` before every store into a locked local, module variable or
@@ -1092,7 +1123,15 @@ properties, methods and optional **native operator hooks** (`add`, `sub`, `mul`,
 class descriptor, so `a + b` can work for them without user-level operator overloading. Whether they
 are immutable values or mutable objects, and their names, are part of the pending engine API.
 
-### 24.5 Illustrative only
+### 24.5 Additional hooks required by the engine API (M4)
+
+`docs/engine-api.md` §19 needs, besides 24.1–24.4: engine modules as singleton native objects with
+settable properties; a dynamic member hook, a call hook and an index hook on native objects; part
+objects (owner handle + part id); a host-name hook for known object names; a GC finalizer callback
+for host objects that live outside the scene; and compile-time host information in `CompileEnv`
+(native class members, default base class, handler event names, name-defining calls).
+
+### 24.6 Illustrative only
 
 ```
 # ILLUSTRATIVE, pending user examples: not a committed API.

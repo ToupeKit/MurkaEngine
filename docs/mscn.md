@@ -5,8 +5,10 @@ parser, writer, and the scene description types). See `docs/ARCHITECTURE.md` for
 loaded into the scene tree.
 
 > Node type names, property names and value type names in the examples (`Sprite`, `position`,
-> `Vec2`, `SpriteFrames`, ...) are **illustrative, pending the user's engine API examples**. The
-> file structure, value syntax and loading rules are the design.
+> `Vec2`, `SpriteFrames`, ...) are **illustrative**. The engine API draft (`docs/engine-api.md`
+> §1.3, §18) replaces them with `GameObject`/`Text`/`Camera` nodes and properties such as `x`, `y`,
+> `size`, `type`, and adds a scene list to the manifest (§15.1 there). The file structure, value
+> syntax and loading rules are the design.
 
 ## 1. Goals
 

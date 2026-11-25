@@ -32,15 +32,25 @@ Scope: **2D only** for now. Keep the architecture open for a possible 3D mode la
 Sprites, text and fonts (TTF), sound and music (**WAV, OGG, MP3**), touch and multitouch,
 save data, scenes, animations, physics accessible from MurkaPL.
 
-## Game loop (Godot-style)
+## Game loop and engine API
 
-- A game is a **scene tree of nodes** (e.g. `Node`, `Node2D`, `Sprite`, `Label`, `AnimatedSprite`,
-  `PhysicsBody`, `Camera`, `AudioPlayer`, ...).
-- The engine drives everything automatically: input → physics step → update → render.
-- A MurkaPL script can be attached to a node. All callbacks are **optional**:
-  `ready()`, `update(dt)`, `physics_update(dt)`, `draw()`, `input(event)`.
-- Scenes are stored in **`.mscn`** files (text format, human-readable, diff-friendly). The future
-  visual editor will edit the same files.
+The scripting API is designed from the user's own examples: **`docs/engine-api.md` is the source of
+truth** (decisions E1–E11 in its §22). Key points:
+
+- Runtime model: a Godot-style scene tree; games see **named game objects** (`GameObject`, `Text`,
+  ...) created in the editor or from code (`create.Square("InLeft", x, y, w, h)`), referenced by bare
+  name (`Player.x = 50`) or string (`find.object("Score")`). Several objects may share a name (tag-like).
+- Two patterns: actions `module.what(args)` (`create`, `destroy`, `find`, `load`, `save`, `scene`,
+  `camera`, `draw`, `audio`, `touch`, `screen`, `device`, `game`) and properties
+  `object.property[.part] = value`; `.smooth` for tweens (`Btn.alpha.smooth = 0, 0.5`).
+- Event handlers: `func pressed("PlayButton") ... end`, `hold`, `released`, `collision`,
+  `collision.class(...)`; inside a class `func pressed()` = this object was tapped.
+- Engine callbacks, all **optional**: `ready()`, `update(dt)`, `physicsUpdate(dt)`, `draw()`
+  (per-frame drawing), `input(event)`.
+- Coordinates: origin at screen **center, y up**, pixels, pairs always `x, y`; angles in **degrees,
+  clockwise**; gravity/alpha/volume in **percent** (gravity 100 = normal).
+- Scenes are made in the editor and stored in **`.mscn`** files (text, diff-friendly); leaving a
+  scene ends it.
 
 ## MurkaPL (Murka Programming Language)
 
@@ -49,31 +59,39 @@ save data, scenes, animations, physics accessible from MurkaPL.
 - Syntax: Lua/Python-like, **blocks end with `end`**, English keywords.
 - Dynamic typing by default; `var name: type = value` declares a variable whose type is **locked**
   (assigning a value of another type is an error).
-- Variables are **local by default** (a way to declare globals will be designed later).
-- Classes with inheritance (`class Player extends Sprite ... end`).
+- Variables are **local by default**; `global x = 0` declares a game-wide variable (approved, M4.5).
+- Classes with single inheritance; **every class is a game object** (default base `GameObject`).
+  Inside methods **`self.` is optional** (`x = 5` moves the object; `var x = 5` is a local).
+- **camelCase everywhere**, including the core (`toString`, `startsWith`, `physicsUpdate`).
+- A member access alone on a line is a call: `Music.pause`, `camera.reset` (parens optional when
+  there are no arguments).
 - Multiple files, linked with `import "file"` (like Love2D's multi-file projects).
 - Pipeline: lexer → parser → AST → bytecode compiler → bytecode VM.
-- Engine APIs (nodes, input, physics, audio, save, ...) are exposed to MurkaPL as built-in modules.
+- Engine modules are always available (no import). Approved language changes for the engine API
+  are listed in `docs/murkapl.md` §16.1 (milestones M4.5 and M4.6 = `wait(seconds)` on fibers).
 
-Example:
+Example (target syntax, see `docs/engine-api.md`):
 
 ```
-import "enemy"
-
-class Player extends Sprite
+class Player
     var speed: float = 200
-    hp = 100
-
-    func ready()
-        self.texture = load("hero.png")
-    end
+    texture = load.texture("cat.png")
+    type = dynamic                       # class-body line: physics body type
 
     func update(dt)
-        if input.touching() then
-            self.x += self.speed * dt
+        if touch.pressed then
+            move(speed * dt, 0)
+        end
+    end
+
+    func pressed()
+        if isGrounded then
+            jump(500)
         end
     end
 end
+
+create.class.Player("Player", 0, 0)
 ```
 
 ### Future: visual programming
@@ -109,7 +127,7 @@ android/                    Gradle project
   player-core/              library: PlayerActivity, GLSurfaceView glue, JNI bridge
   player/                   player template APK (base for game export)
   editor/                   editor app (Compose, M3)
-docs/                       ARCHITECTURE.md, murkapl.md, mscn.md (engine-api.md pending)
+docs/                       ARCHITECTURE.md, murkapl.md, mscn.md, engine-api.md (draft)
 ```
 
 `docs/ARCHITECTURE.md` is the source of truth for architecture once it exists. Update this section

@@ -5,12 +5,13 @@ architecture. Focused designs live next to it:
 
 - `docs/murkapl.md` — MurkaPL language specification and bytecode VM design.
 - `docs/mscn.md` — `.mscn` scene format, shared value syntax, project manifest, save files.
-- `docs/engine-api.md` — **not written yet.** The scripting-facing engine API (how game code moves
-  objects, reads input, spawns nodes, calls physics, ...) waits for the user's own examples of how
-  MurkaPL game code should look. Everything in these documents that names a concrete engine API
-  (node property names, `input.touching()`, callback names beyond the five from the brief, ...) is
-  **illustrative**. The architecture depends only on the *mechanisms* (class registry, native
-  modules, callback dispatch), never on specific API names.
+- `docs/engine-api.md` — the scripting-facing engine API (objects, names, properties, events,
+  `create`/`destroy`/`camera`/`audio`/... modules), **draft v0.1** based on the user's own examples
+  (`docs/примеры + ответы.txt`) and the user's decisions E1–E11 (its §22). Where it disagrees with
+  illustrative API names in this document, `murkapl.md` or `mscn.md` (node property names,
+  `input.touching()`, `Node2D`/`Sprite`/`PhysicsBody` as user-facing types, y-down coordinates,
+  radians, ...), **`engine-api.md` wins**. The architecture depends only on the *mechanisms* (class
+  registry, native modules, callback dispatch), never on specific API names.
 
 ---
 
@@ -198,6 +199,11 @@ may run on any Kotlin thread (the editor calls them from a background dispatcher
   The base `Node` has **no transform**, so a later `Node3D` family fits without changing it.
   Node types from the brief (`Node`, `Node2D`, `Sprite`, `Label`, `AnimatedSprite`, `PhysicsBody`,
   `Camera`, `AudioPlayer`) are kept; the rest are proposals.
+  **Update (engine API draft, `docs/engine-api.md` §1.3, §18):** the user-facing object model is a
+  "fat" `GameObject` node (transform + optional shape/texture/animation + optional physics body,
+  no child nodes needed) and `Text` (extends `GameObject`), plus `Node` (scene roots) and `Camera`.
+  The enum above is expected to shrink to roughly `Node`, `GameObject(ObjectData)`,
+  `Text(ObjectData, TextData)`, `Camera(CameraData)`; sounds are not nodes. Final shape: M5.
 - **Class registry** (`murka-core::classdb`): for every node type and engine value type: name,
   parent class, properties (name, lock type, default, getter, setter, editor hints), methods
   (native functions), constructibility. It is the **single source of truth** used by:
@@ -259,6 +265,13 @@ dt = min(real_dt, 0.1 s)                       # no giant steps after a pause or
 
 The runtime then renders the `DrawList`. `fixed_dt = 1 / physics.tick_rate` (default 60 Hz).
 
+The engine API draft (`docs/engine-api.md` §17) fills in the pending names: step 1 dispatches
+`pressed`/`released` handlers, step 2 runs `hold` handlers once per fixed step and dispatches
+`collision` handlers, step 3 also resumes fibers suspended by `wait(seconds)`, step 5 also writes
+saves, and step 7 calls `draw()` per frame as above (user decision E8) and draws `fixed`
+(screen-space) objects and drawings last. The callback `physics_update` is renamed `physicsUpdate`
+(decision E5).
+
 Callback dispatch rules:
 
 - All callbacks are **optional**. When a script class is created, the VM records which engine
@@ -295,6 +308,9 @@ and turned into a Java exception; the player process then shows a crash message.
   new one instantiated from its (cached) `SceneDesc`.
 - Nodes that survive scene changes (Godot "autoloads") and true globals are deliberately left open
   until the user's API examples (see `docs/murkapl.md` §16).
+- **Update:** `docs/engine-api.md` §15 proposes scenes = name + optional `.mscn` + optional scene
+  script (re-run fresh on every scene start), `scene.switch`/`preload`/`reload`/`unload`, and
+  `global` variables in a VM-wide table that survives scene switches. No autoload nodes in v1.
 
 ---
 
@@ -419,6 +435,11 @@ exercised on desktop by a `--simulate-context-loss` debug key for testing.
 - **Units**: the API uses pixels; Box2D works in meters (it is tuned for objects of 0.1–10 m).
   `physics.pixels_per_meter` (default 100) converts at the wrapper boundary. Coordinates are
   **y-down** (screen-like, as in Godot), angles in radians, gravity default 980 px/s² (9.8 m/s²).
+  **Superseded by the user's decision E1 (`docs/engine-api.md` §1.4):** world coordinates are
+  **y-up** with (0, 0) at the screen center when the camera is at rest, angles in the script API are
+  **degrees, positive = clockwise**, and gravity is a percentage (100 = 980 game px/s²). The core
+  uses y-up internally as well (Box2D is y-up, so only meters/radians are converted at the wrapper);
+  the flip to screen pixels is part of the renderer's view matrix.
 - **Transform sync**: after each step, the wrapper reads Box2D's body move events (only moved
   bodies) and writes the new transform into the node, converted into the parent's space. Before each
   step, bodies whose node transform was changed by a script are teleported
@@ -475,7 +496,8 @@ exercised on desktop by a `--simulate-context-loss` debug key for testing.
   modifier (Ctrl) adds a second pointer mirrored around the window center, to test pinch gestures.
   Mouse movement without a button produces no touch events.
 - Script access: `input(event)` callback plus polling functions. Names and shapes of the event
-  object and polling functions are **pending the user's examples**.
+  object and polling functions are **pending the user's examples**. Draft: `docs/engine-api.md`
+  §6.8 (`touch.x`, `touch[i]`, `game.multitouch`) and §7 (`pressed`/`hold`/`released` handlers).
 - Text input (soft keyboard) is not in v1.
 
 ---
@@ -610,7 +632,8 @@ categories, and SAF covers the need.
     other projects (a "clear saves" button in the editor);
   - desktop: `$XDG_DATA_HOME/murkaengine/saves/<package>/` (default `~/.local/share/...`), or
     `--save-dir`.
-- Script API names: pending.
+- Script API names: draft in `docs/engine-api.md` §14 (`save.data`, `load.data`, `save.delete`,
+  `save.all`). Writes requested by scripts are flushed at the end of the frame.
 
 ---
 
@@ -824,7 +847,8 @@ Notes:
   arithmetic, explicit type checks, no interpreter-dependent behavior), so an ahead-of-time
   translator (bytecode → C or Rust, compiled on a desktop) or a JIT stays possible. On-device AOT
   is unlikely (no toolchain on the phone), so the VM remains the primary execution path.
-- **Coroutines**: the VM's `Fiber` struct exists from the start (`docs/murkapl.md` §21.4).
+- **Coroutines**: the VM's `Fiber` struct exists from the start (`docs/murkapl.md` §21.4). The
+  engine API's `wait(seconds)` makes them a v1 feature (milestone M4.6).
 - **Hot reload**: modules are addressed by path, and node state lives in instances with named
   fields, which makes reloading a script in a running game feasible later.
 
@@ -841,16 +865,18 @@ has a concrete demo or test.
 | M1 | **MurkaPL core**: lexer, parser, AST, resolver (local-by-default rules), compiler, VM for expressions, variables, `if`/`while`, functions, `print`; diagnostics; basic GC; `murka script`. | `murka script hello.murka` works; script test harness runs the first suite. |
 | M2 | **MurkaPL data and closures**: upvalues, lists, maps, strings (char semantics), f-strings, `for`/`range`, core library. | Suite covers each feature incl. error paths; GC stress mode green. |
 | M3 | **MurkaPL classes and errors**: classes, inheritance, `super`, type locks, `try`/`catch`/`finally`/`throw`, traces, depth limit, timeout. | Suite green; tests also run on armv7 via adb if a device is available. |
-| M4 | **MurkaPL modules and native interface**: `import` forms, both extensions, cycles, `SourceLoader`, native modules/classes with a test host. | Multi-file test projects pass. |
-| — | **Gate: engine API design.** The user provides MurkaPL game code examples; the architect writes `docs/engine-api.md`. M5+ bindings follow it. | User approves `docs/engine-api.md`. |
-| M5 | **Headless engine**: `SceneTree`, class registry, `.mscn` parse/write/instantiate, manifest, `DirVfs`, script attachment, frame loop with callbacks, `murka run --headless`, `murka check`. | Fixture projects run N frames with expected output and DrawList snapshots. |
-| M6 | **Desktop window and sprites**: winit/glutin, `murka-render` (batcher, textures, premultiplied alpha), `Node2D`, `Sprite`, `Camera`, stretch modes, `draw()` shapes. | `murka run examples/hello` shows a sprite moved by a script, in GL 3.3 and `--gles`. |
-| M7 | **Android bring-up**: `murka-android`, Gradle `player-core` + `player`, GLSurfaceView, `ApkAssetVfs`, GL loader, lifecycle, context loss, logcat. | The same example runs on arm64-v8a and armeabi-v7a devices; survives pause/resume and rotation. |
-| M8 | **Input**: touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `input(event)` + polling. | Multitouch example on device; headless tests with injected touches. |
-| M9 | **Text**: fontdue, glyph atlas, `Label`, text drawing, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
-| M10 | **Physics**: `murka-box2d-sys` on all three targets, `murka-physics`, bodies/shapes nodes, fixed-step sync, contact/sensor events, debug draw. | Falling-boxes example on device (both ABIs); headless physics tests. |
-| M11 | **Audio**: decoders, mixer, music streaming, cpal and AAudio backends, `AudioPlayer`. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |
-| M12 | **Animation (v1 scope: `AnimatedSprite` frame animations, tweens, timers; no keyframe tracks), saves, scene changes.** | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |
+| M4 | **MurkaPL modules and native interface**: `import` forms, both extensions, cycles, `SourceLoader`, native modules/classes with a test host. **Added by the engine API draft** (`engine-api.md` §19): engine modules as singleton native objects with settable properties, dynamic member / call / index hooks, part objects, host-name hook, GC finalizer callback for host objects, compile-time host info in `CompileEnv`. | Multi-file test projects pass; test host exercises every hook. |
+| M4.5 | **MurkaPL for the engine API** (new; `engine-api.md` §20 L1–L13, L16): project index pre-pass, known host names (class-vs-object and object-vs-sound rules), optional `self`, host default base class, class-body property lines, one-target multi-value packing, `.smooth` → `Tween`, event handler declarations with `event`, keywords as member names after `.`, `global`, unreserve `static`, statement-level calls without `()`, camelCase renames of the core (`physicsUpdate`, `toString`, `removeAt`, `indexOf`, `startsWith`, `endsWith`), callbacks never hide built-ins. | Language suite covers each change with a test host that defines a fake `GameObject` class, known names and handler events; M1–M3 suites and examples updated for the behavior changes (optional `self`, camelCase). |
+| M4.6 | **Fibers and `wait`** (new; L14): one fiber per host entry, suspending natives, host API to spawn/resume/cancel fibers, per-resume timeout, `wait` in `murka script`. | Tests with a virtual clock: loops with `wait`, cancellation, errors for `wait` in nested native calls. |
+| — | **Gate: engine API design.** `docs/engine-api.md` written; the user answered all questions (decisions E1–E11, 2026-11). M4.5 can start; M5+ bindings follow the document. | Done (answers recorded); later changes go through the architect. |
+| M5 | **Headless engine**: `SceneTree`, class registry (`GameObject`, `Text`, `Camera`, ranges), `.mscn` parse/write/instantiate, manifest (scene list), `DirVfs`, script attachment, scene scripts, object names index, `create`/`destroy`/`find`, globals across scene switches, fiber scheduling, handler tables, `game.paused`/`timeScale`, frame loop with callbacks, `murka run --headless`, `murka check`. | Fixture projects (incl. the user's two-button example without input) run N frames with expected output and DrawList snapshots. |
+| M6 | **Desktop window and objects**: winit/glutin, `murka-render` (batcher, textures, premultiplied alpha), `GameObject` drawing (shapes, textures, alpha, color, rounding, `fixed`), `camera` module, stretch modes, per-frame `draw()` with `draw.*`, `screen.*`. | `murka run examples/hello` shows objects moved by a script, in GL 3.3 and `--gles`. |
+| M7 | **Android bring-up**: `murka-android`, Gradle `player-core` + `player`, GLSurfaceView, `ApkAssetVfs`, GL loader, lifecycle, context loss, logcat, `device.*`/`hardware.*`/`screen.dpi`, `game.fpsLimit`. | The same example runs on arm64-v8a and armeabi-v7a devices; survives pause/resume and rotation. |
+| M8 | **Input**: touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `touch` module, `pressed`/`hold`/`released` handlers, `input(event)`. | Two-button example on device; headless tests with injected touches. |
+| M9 | **Text**: fontdue, glyph atlas, `Text` objects, `load.font`, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
+| M10 | **Physics**: `murka-box2d-sys` on all three targets, `murka-physics`, body types on `GameObject`, automatic rectangle shapes (circles for `create.Circle`), rounding, gravity percent, `jump`, `move` with collisions, `isTouching`, `isGrounded`/`groundCheck`, `collision` handlers, fixed-step sync, debug draw. (Exact texture outlines: right after v1, decision E10.) | Platformer example (jump on platforms) on device (both ABIs); headless physics tests. |
+| M11 | **Audio**: decoders, mixer, music streaming, cpal and AAudio backends, `load.audio`, `audio` module, named sounds. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |
+| M12 | **Animation (v1 scope: frame animations via `create.Animation`/`obj.animation`, `.smooth` tweens; no keyframe tracks), saves (`save`/`load.data`), scene switching and preloading, `game.restart`.** | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |
 | M13 | **Editor skeleton** (Compose M3): project registry and new-project dialog (name, extension, orientation, storage backend), `ProjectStorage` with internal and shared-folder (SAF) backends + run-mirror sync, project zip import/export, file browser, asset import, code editor with diagnostics from Rust, run in `:game` process with error screen, log console. | Create one internal and one shared-folder project on the phone, write a script, run it, see errors with line numbers; export a project to zip and import it back. |
 | M14 | **Scene editor**: node tree view, add/remove/reorder nodes, inspector from the class registry (incl. locked script fields), Rust-owned scene document with undo/redo, `.mscn` save. | Build the example game's scene entirely on the phone. |
 | M15 | **Export**: player template in editor assets, asset injection, manifest/icon patch, alignment (incl. 16 KB `.so`), v2/v3 signing, keystore management, license notices. | An exported APK installs and runs on a device without the editor. **Version 1.** |
@@ -858,8 +884,9 @@ has a concrete demo or test.
 Right after v1: the **visual drag-and-drop scene viewport** (the Rust renderer in a GL view inside
 the editor, with selection and move/rotate/scale gizmos).
 
-Later (unordered): keyframe property animation tracks, Unicode identifiers, syntax highlighting, hot reload, `.mbc` bytecode, coroutines, physics interpolation,
-UI nodes (buttons, panels), particles, tilemaps, visual scripting.
+Later (unordered): exact collision outlines from textures (first after v1, E10), keyframe property
+animation tracks, Unicode identifiers, syntax highlighting, hot reload, `.mbc` bytecode, physics
+interpolation, UI nodes (buttons, panels), particles, tilemaps, visual scripting.
 
 ---
 
@@ -867,11 +894,7 @@ UI nodes (buttons, panels), particles, tilemaps, visual scripting.
 
 ### 20.1 Still open
 
-1. **Engine scripting API.** Waiting for the user's own examples of MurkaPL game code (moving
-   objects, input, spawning, physics, audio, saves). Until then all concrete API names in these
-   documents are illustrative, and the engine bindings work (M5+) is gated on `docs/engine-api.md`.
-   *Recommendation:* provide the examples before M4 finishes, so the engine API can be designed in
-   parallel with the language work.
+(None at the moment.)
 
 ### 20.2 Resolved decisions
 
@@ -896,5 +919,6 @@ follow them. Ids `D2`–`D17` are used for references from other sections and do
 | D15 | Editor scope in v1 | **Tree, inspector, code editor, run, export.** Visual drag-and-drop viewport right after v1. | §19 |
 | D16 | New project screen setup | The **new-project dialog asks for the orientation**: portrait → 720×1280, landscape → 1280×720; stretch mode **`expand`**. | §11.3, `mscn.md` §8.1 |
 | D17 | Script distribution | Exported games ship **script source in v1**; `.mbc` bytecode later. | §13.4, `murkapl.md` §27 |
+| D1 | Engine scripting API | Based on the user's examples (`docs/примеры + ответы.txt`) and answers (position `x`/`y`/`xy`, degrees, optional `self.`, engine modules always available, then E1–E11): **`docs/engine-api.md`** (draft v0.2). Highlights: center origin, y-up, clockwise degrees; tag-like object names; every class is a game object; argument-less actions without `()`; camelCase everywhere; `Player.move(dx, dy)` with collisions; scenes made in the editor; per-frame `draw()`; percentages for gravity/alpha/volume. | `engine-api.md` §22 |
 
-(D1 is the still-open engine API question above.)
+(D1 was the open engine API question of the first draft; it is resolved above.)

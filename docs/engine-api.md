@@ -1,0 +1,1184 @@
+# MurkaEngine Scripting API — Draft v0.1
+
+Status: **draft v0.2 — the user answered all questions (2026-11); the decisions E1–E11 are in §22
+and are reflected throughout the document.** Owned by the architect. Source: the user's own examples in `docs/примеры + ответы.txt` and the user's answers:
+
+1. position is `self.x`, `self.y` and `self.xy`;
+2. angles are in **degrees**;
+3. `self.` is **optional** inside classes;
+4. engine functions are **always available** (no `import`).
+
+This document is the "engine API gate" of `docs/ARCHITECTURE.md` §19 (item D1). Engine bindings
+(M5 and later) and the language milestones M4.5/M4.6 follow it. Where this document and the
+illustrative API names in `ARCHITECTURE.md`, `murkapl.md` or `mscn.md` disagree, **this document
+wins**.
+
+How to read it: every feature shows **your example** (the user's code), the **proposed form**, what
+it does, and the **milestone** that implements it (`[M5]` ... `[M15]`, see `ARCHITECTURE.md` §19).
+"Works as written" means your code is accepted unchanged. Where the proposal differs, the reason is
+given in plain words.
+
+---
+
+## 1. The model in one page
+
+### 1.1 Two patterns
+
+You described MurkaPL game code with two patterns. The whole API is built on them:
+
+| Pattern | Shape | Examples |
+|---------|-------|----------|
+| **Action** | `action.what(parameters)` | `create.Square("InLeft", -300, -100, 100, 100)`, `destroy.object("Enemy1")`, `load.texture("hero.png")`, `audio.play("Jump")`, `camera.follow("Player")` |
+| **Property** | `object.property = value`, `object.property.part = value` | `Player.x = 50`, `NameObj.alpha = 60`, `NameObj.texture.scale = 2`, `Text.color.r += 100`, `camera.limit.left = 0` |
+
+Plus two small additions on top of properties: **smooth changes** (`InLeft.scale.smooth = 0.2, 1`,
+§8) and **events** (`func pressed("PlayButton") ... end`, §7).
+
+### 1.2 Objects, names, classes, scenes
+
+- An **object** is anything you see or touch in the game: a square, a circle, a text, a picture,
+  your `Player`. Objects are created by code (`create.*`) or placed in a scene in the editor.
+- Every object has a **name** (a string). You refer to an object by its name, either directly
+  (`Player.x`) or as a string (`find.object("Player")`, `destroy.object("Player")`). §2.
+- A **class** (`class Player ... end`) is a kind of object with its own properties and code.
+  `create.class.Player("Player", 300, 300)` makes one object of that class. §3.
+- A **scene** is one screen of the game (menu, level 1, ...). It has a **scene script**: a normal
+  `.murka`/`.mpl` file whose top-level code runs when the scene starts, and whose top-level event
+  handlers (`func hold("InLeft")`) work while the scene is shown. §15.
+- **Engine modules** (`create`, `destroy`, `find`, `load`, `save`, `scene`, `camera`, `draw`,
+  `audio`, `touch`, `screen`, `device`, `hardware`, `game`) are always available, without
+  `import` (answer 4). §6.
+
+### 1.3 How this maps onto the runtime (for the team)
+
+The runtime model of `ARCHITECTURE.md` §6 stays: a Godot-style scene tree of nodes, `.mscn` scene
+files, a class registry, callbacks driven by the frame loop. The user-facing API is a thin, simpler
+layer on top of it:
+
+| User concept | Runtime |
+|--------------|---------|
+| scene | a scene tree whose root is a plain `Node`; the scene script is the root's script (a module, not a class) |
+| object (`create.Square`, `create.class.Player`, placed in the editor) | a node of kind **`GameObject`** (or **`Text`**), child of the scene root |
+| object name | the node's name; the scene keeps a name → nodes index for fast lookup |
+| class without `extends` | a script class whose native base is `GameObject` (§3.1) |
+| `obj.texture`, `obj.body`, `obj.animation`, `obj.color`, ... | parts of the one `GameObject` node (no child nodes): a "fat" object, like a Scratch/Pocket Code sprite |
+| `camera` | the scene's `Camera` node, created automatically if the scene has none |
+| `draw.*` inside `func draw()` | per-frame draw commands in the `DrawList` (immediate mode) |
+| named sounds (`load.audio("Jump", ...)`) | entries in the audio manager, not nodes |
+
+`GameObject` replaces the planned `Node2D` + `Sprite` + `PhysicsBody` + `CollisionShape` +
+`AnimatedSprite` composition **for the user API**: one node carries an optional look (shape or
+texture or animation), an optional physics body and a transform. This is simpler for users and also
+simpler to implement (no child-node bookkeeping for a body and its shape). The base `Node` still has
+no transform, so 3D stays possible (`ARCHITECTURE.md` §1, principle 7). The class registry still
+describes everything (properties, ranges, defaults), and `.mscn` stores `GameObject` nodes with the
+property names of this document:
+
+```
+node Player: GameObject
+    x = 300.0
+    y = 300.0
+    type = "dynamic"
+    script = res("player.murka")
+end
+```
+
+### 1.4 Coordinates and units (decided: E1, E10)
+
+Decided (matches your negative coordinates `create.Square("InLeft", -300, -100, ...)` and the
+Scratch / Pocket Code style):
+
+- **(0, 0) is the center of the screen** when the camera has not moved. **x grows to the right, y
+  grows up.**
+- Units are **game pixels** of the project's design size (720×1280 portrait or 1280×720 landscape);
+  the engine scales them to the real screen.
+- An object's `x`, `y` is its **center**.
+- Pairs of values are **always x first, then y**: `xy = 0.5, 0.10` (pixels), `size = 100, 500`
+  (width 100, height 500), `camera.offset = 0, -100`.
+- Angles are **degrees** (answer 2). Positive rotation turns **clockwise** (like a clock and like
+  "turn right" in Scratch/Pocket Code).
+- "How much" values are **percent, 0–100**: `alpha`, `volume`, and `gravity` (100 = normal).
+  Color channels are 0–255.
+
+The engine core uses the same y-up world coordinates internally (Box2D is y-up too; only meters
+and radians are converted at the physics wrapper). The flip to screen pixels happens in the view
+matrix of the renderer. `ARCHITECTURE.md` §8.3 is updated accordingly.
+
+---
+
+## 2. Names: how `Player` finds the object
+
+Your code uses object names as if they were variables: `Player.jump(500)`, `NameObj.alpha = 50`,
+`InLeft.scale.smooth = 0.2, 1`, `Music.stop`. Today the compiler rejects an unknown name
+("undefined name 'Player'"), which protects against typos. The proposal keeps that protection.
+
+### 2.1 Known names
+
+A bare name may refer to an object (or a named sound) if the project **knows** that name when it is
+compiled:
+
+- names of objects placed in any scene of the project (`.mscn` node names), and
+- names given as a **text in quotes** to a creating call anywhere in the project:
+  `create.Square("InLeft", ...)`, `create.Circle(...)`, `create.Text(...)`,
+  `create.class.Player("Player", ...)`, `create.shape.Square(...)`, `load.audio("Jump", ...)`.
+
+If the name is made at run time (`create.Square(f"Enemy{i}", ...)`), the compiler cannot know it;
+use `find.object(f"Enemy{i}")` to reach such objects. A typo such as `Plyaer.x` stays a compile
+error with a "did you mean 'Player'?" hint.
+
+Names that are not valid identifiers (`"Счёт"`, `"Score Label"`) work only through
+`find.object(...)` (Unicode identifiers are planned, `murkapl.md` §2.2).
+
+### 2.2 What a name means at run time
+
+`Player.x` looks up the object named `"Player"` **in the current scene** every time (through a name
+index, so it is fast). If there is none (not created yet, or destroyed), it is a run-time error:
+`there is no object named 'Player' in this scene`.
+
+Several objects may share a name (decided, E2): the name means the **oldest** of them, and event
+handlers with that name react to **each** of them (the name works like a tag). Objects placed in
+the editor keep unique names among siblings (`docs/mscn.md` §3.1); repeated names can only come from
+`create.*` at run time.
+
+### 2.3 Name order (precise rule)
+
+A bare name `n` is resolved in this order (the first match wins):
+
+1. a local variable, parameter or captured variable (as today, `murkapl.md` §4.1);
+2. inside a class: a member of that class (§3.3);
+3. a module-level name of this file (variables, functions, classes, imports);
+4. a `global` variable (§15.4);
+5. a built-in: language prelude (`print`, `len`, `type`, ...), engine modules (`create`, `camera`,
+   ...), engine constants (`dynamic`, `static`, `kinematic`), `RGB`, `RGBA`, `wait`;
+6. a known object name; if no object has that name, a known sound name (§2.4);
+7. otherwise: when assigned (`n = 1`), a new local (local by default, as today); when read, the
+   compile error "undefined name".
+
+**A class and an object with the same name.** Your example does this on purpose:
+`create.class.Player("Player", 300, 300)` and then `Player.jump(500)`. Rule: when a name is both a
+class (step 3) and a known object name (step 6), the bare name means **the object**, except in the
+places where only a class makes sense: after `create.class.`, after `extends`, after `is`, after `:`
+in a typed declaration, and when called directly (`Player(...)`). Class constants still work through
+the object (`Player.MAX_HP`). So your code works as written.
+
+### 2.4 Sound names (decided, E2)
+
+`load.audio("Music", "music.mp3")` makes `Music` a known sound name.
+
+- `audio.Music` **always** means the sound: `audio.Music.stop`, `audio.Music.volume = 80`.
+- A bare `Music` means the sound **only when no object named `Music` is known**: then
+  `Music.stop` and `Music.volume = 80` work as in your examples.
+- A sound and an object may have the same name (your `"Jump"` sound and `"Jump"` button). Then a
+  bare `Jump` means the **object**, and the compiler gives a **warning** at every such use of the
+  bare name: `'Jump' is both an object and a sound; this means the object — write audio.Jump for
+  the sound`.
+
+(For the coder: `audio` has a dynamic member hook for sound names; the compiler decides object vs
+sound from the project index, so the run-time lookup kind is fixed at compile time.)
+
+**Milestones:** compiler side [M4.5], run-time lookup and name index [M5].
+
+---
+
+## 3. Classes are objects
+
+### 3.1 A class without `extends` is an object class (decided, E3)
+
+```
+class Object
+    self.texture = load.texture("path/to/file.png")
+    self.size = 200, 200
+end
+```
+
+In a game, `class X` without `extends` means `class X extends GameObject`. So every class can have
+a texture, a size, a body, events, and so on. (In `murka script`, which has no engine, classes stay
+plain classes as today.) `class Title extends Text` makes a text class.
+
+The engine base class is named `GameObject` (not `Object`) so your example class name `Object`
+still works.
+
+If you want a class that is only data (no object on screen), use a map instead
+(`stats = {hp: 100, level: 1}`).
+
+### 3.2 Setting properties in the class body
+
+Your class bodies set properties directly: `self.texture = ...`, `self.size = 200, 200`,
+`self.type = dynamic`. Today a class body may only declare fields and methods. Proposal: in a class
+body,
+
+| Line in the class body | Meaning |
+|------------------------|---------|
+| `self.texture = load.texture("a.png")` | set the property for every new object of this class |
+| `texture = load.texture("a.png")` | the same (`self.` is optional, answer 3), because `texture` is a property of `GameObject` |
+| `taps = 0` | `taps` is not a property, so this declares a **new field** (as today) |
+| `var taps = 0`, `var speed: float = 200` | declares a new field (as today) |
+| `const MAX_HP = 100` | class constant (as today) |
+| `func ...` | method or event handler |
+| anything else (`if`, a call, ...) | error: "put this code into func ready()" |
+
+These lines run for every new object, in order, together with the field defaults, **before**
+`init()` (`murkapl.md` §9.2). In the class body a line `p = v` sets the property `p` even when `p` is
+also a built-in name (`type = dynamic`), because class-body lines are settings, not code; inside
+methods the rule of §3.3 applies. Works as written. [M4.5]
+
+### 3.3 `self.` is optional (answer 3): the precise rule
+
+Inside a method, a bare name that is a **member** of the class means `self.<name>`. Members are:
+fields declared in the class or its parents (in any file), methods, class constants, and the
+engine properties and methods of `GameObject` (`x`, `texture`, `jump`, ...).
+
+```
+class Object
+    var taps = 0
+    func pressed()
+        taps += 1          # same as self.taps += 1
+        alpha -= 10        # same as self.alpha -= 10
+        jump(500)          # same as self.jump(500)
+    end
+end
+```
+
+Rules that keep this predictable:
+
+- Locals and parameters come first. `func hit(x)`: inside, `x` is the parameter; `self.x` is the
+  position.
+- **Built-in names are never hidden.** Inside a method, `type(v)`, `print(...)`, `draw.rect(...)`,
+  `camera.zoom` always mean the built-in, even if the object has a property with that name (for
+  example the physics property `type`). Use `self.type` for the property. Assigning to a built-in
+  name inside a method (`type = kinematic`) is a compile error that tells you to write
+  `self.type = ...` (or `var type = ...` for a new variable).
+- **A new local variable needs `var` if its name is also a member.** `x = 5` inside a method
+  **moves the object**; `var x = 5` makes a temporary variable. This is the price of optional
+  `self` (GDScript works the same way). Confirmed by the user (E3).
+- The compiler knows all members at compile time: it reads all classes of the project first (a
+  quick "project index" pass) and the engine's class registry. [M4.5]
+
+### 3.4 Creating objects of a class
+
+```
+create.class.Player("Player", 300, 300)
+create.class.Enemy("Boss", 600, 300, 5)      # extra values go to init(5)
+```
+
+Order: create the object → class body lines and field defaults → `init(extra values)` if it
+exists → name, `x`, `y` from `create` (they win over the class body) → the object enters the scene
+→ `ready()`.
+
+Class names used by `create.class.X`, `find.class("X")`, `destroy.class("X")` and
+`collision.class("X")` are looked up in the **whole project**, without `import`, so class names must
+be unique in the project (a compile error otherwise). Calling the class directly, `Player()`, is still
+possible (`murkapl.md` §9.2) and creates an object that is not in the scene yet; normal games use
+`create.class`. [M5]
+
+---
+
+## 4. Properties
+
+### 4.1 Several values at once
+
+```
+name.xy = 0.5, 0.10
+NameObj.size = 100, 500
+NameText.color = 255, 255, 255
+camera.offset = 0, -100
+```
+
+Today `a = 1, 2` is an error (2 values, 1 target). Proposal: **one target and several values makes
+a list**: `size = 100, 500` stores `[100, 500]`. The engine properties `xy`, `size`, `color` and
+`camera.offset` accept such a list (and give a list back when read: `Player.xy` is `[x, y]`).
+This also works for plain variables (`spawn = 0, 200` gives the list `[0, 200]`). Works as written.
+[M4.5]
+
+`size = 100, 500` means **width 100, height 500** (always x first, then y; E1).
+
+### 4.2 Parts: properties that have their own properties
+
+Some properties are **parts** of the object. You can assign to the part itself and to its own
+properties:
+
+| Part | Assign | Its own properties |
+|------|--------|--------------------|
+| `texture` | `obj.texture = load.texture("a.png")` | `obj.texture.scale`, `obj.texture.rounding` |
+| `color` | `obj.color = 255, 0, 0` / `"#32a836"` / `RGB(...)` / `RGBA(...)` | `obj.color.r`, `.g`, `.b`, `.a` |
+| `body` | — (the body type is `obj.type`) | `obj.body.rounding`, `obj.body.shape`, `obj.body.canRotate` |
+| `animation` | — | `.play(...)`, `.stop`, `.pause`, `.resume`, `.speed`, `.loop`, `.name` |
+| `groundCheck` | — | `.distance`, `.angle` |
+| `camera.limit` | — | `.left`, `.right`, `.top`, `.bottom` |
+
+A part always belongs to its object: `NameObj.texture.scale = 2` changes only `NameObj`, even if
+another object uses the same picture.
+
+### 4.3 Allowed ranges
+
+| Property | Range | Out of range |
+|----------|-------|--------------|
+| `alpha` | 0–100 (0 = invisible, 100 = solid) | see below |
+| `color.r/g/b` | 0–255 | see below |
+| `color.a`, the 4th value of `RGBA(...)` | 0–100 | see below |
+| `volume` | 0–100 | see below |
+| `rounding` | 0 or more pixels | |
+
+Your rule: "error in the editor, in the game return 0 for negative values and 100 for 101 and
+above". Proposal: the **code editor** marks a value that is out of range when it is written as a
+number in the code (`NameObj.alpha = 150` is a compile error). While the game **runs** (editor runs
+and exported games alike), values are **clamped**: `alpha -= 10` at 5 gives 0, `alpha += 70` at 60
+gives 100. This way a fade-out loop never crashes. [compile check M5, clamping M6]
+
+### 4.4 Colors
+
+```
+NameText.color = 255, 255, 255            # RGB
+NameText.color = 255, 0, 0, 50            # RGBA, alpha 0-100
+TextKrutoy.color = "#32a836"              # HEX, in quotes
+draw.rect(100, 100, 200, 30, RGBA(0, 255, 0, 100))
+Text.color.r += 100                       # clamped to 255
+```
+
+**Changed:** `#32a836` must be written in quotes, `"#32a836"`, because `#` starts a comment in
+MurkaPL (`murkapl.md` §2.1, decision D6). `"#rgb"`, `"#rrggbb"` and `"#rrggbbaa"` are accepted.
+`RGB(r, g, b)` and `RGBA(r, g, b, a)` make a color value. `.r/.g/.b/.a` work for every color, also
+one set from HEX (inside, every color is RGBA). [M6]
+
+---
+
+## 5. Objects reference
+
+### 5.1 `GameObject` (every object, every class without `extends`)
+
+| Property / method | Your example | Notes | M |
+|-------------------|--------------|-------|---|
+| `name` | — | the object's name (string) | M5 |
+| `x`, `y` | `name.x = 50` | center of the object | M5 |
+| `xy` | `name.xy = 0.5, 0.10` | `[x, y]` | M5 |
+| `rotation` | `rotate.name.x += 90` | degrees, positive = clockwise (E1, E6) | M6 |
+| `scale` | `NameObj.scale += 5` | multiplies the size; 1 = normal | M6 |
+| `size` | `NameObj.size = 100, 500` | `[width, height]`; default: the texture's size, or 100×100 | M6 |
+| `alpha` | `NameObj.alpha = 50` | 0–100 | M6 |
+| `color` | | fill color of shapes; tint of textures (white = no tint) | M6 |
+| `texture` | `NameObj.texture = load.texture(...)` | part, §4.2 | M6 |
+| `texture.scale` | `NameObj.texture.scale = 2` | picture size inside the object; the object's size and body do not change | M6 |
+| `rounding` | `NameObj.rounding = 20` | rounds the corners of the shape, the texture and the body (pixels); large values give a circle | M6, M10 |
+| `texture.rounding` | `NameObj.texture.rounding = 20` | rounds only the picture | M6 |
+| `shape` | `destroy.shape("Square")` | `"Square"`, `"Circle"` or `nil` (set by `create.Square`/`create.Circle`, can be changed) | M6 |
+| `fixed` | — (new, E11) | `true`: the object stays on the screen and ignores the camera (for buttons, score) | M6 |
+| `type` | `self.type = dynamic` | physics: `dynamic`, `static`, `kinematic` or `nil` (no physics, the default) | M10 |
+| `gravity` | `NameObj.gravity += 50` | percent of the game's gravity; 100 = normal | M10 |
+| `body.rounding`, `body.shape`, `body.canRotate` | `Name.Obj.body.rounding = 20` | §10 | M10 |
+| `jump(force)` | `self.jump(500)` | §10 | M10 |
+| `move(dx, dy)` | `move.Player.x -= 5` | move **with collisions**: `Player.move(-5, 0)`, inside a class `move(-5, 0)` (E6, §10.4) | M10 |
+| `isTouching(name)`, `isTouching.class(name)` | `Player.isTouching("platform")` | §10 | M10 |
+| `isGrounded` | `Player.isGrounded` | §10 | M10 |
+| `groundCheck.distance`, `.angle` | `Player.groundCheck.angle = 45` | §10 | M10 |
+| `animation` | `Player.animation.play(...)` | §12 | M12 |
+
+Objects are drawn in creation order (newer on top), objects with `fixed = true` above all others.
+
+### 5.2 `Text` (extends `GameObject`)
+
+| Property | Your example | Notes | M |
+|----------|--------------|-------|---|
+| `text` | `MegaKrutoyTextExample.edit = "..."` | the shown text (renamed from `edit`, E11) | M9 |
+| `font` | `nameText.font = load.font("path")` | default: Noto Sans | M9 |
+| `color` | `NameText.color = 255, 255, 255` | text color | M9 |
+| `scale` | 4th value of `create.Text` | text size; 1 = 32 game pixels | M9 |
+
+---
+
+## 6. Engine modules (always available)
+
+### 6.1 `create` [M5; shapes drawn in M6, text M9]
+
+| Your example | Proposed | Notes |
+|--------------|----------|-------|
+| `create.Square(name, x, y, width, height)` | same | a rectangle object; returns the object |
+| `create.Circle(name, x, y, radius)` | same | |
+| `create.Text(name, x, y, scale, color, "text")` | same | `color`: list, `"#hex"`, `RGB(...)` |
+| `create.class.Player("Player", 300, 300)` | same | §3.4 |
+| `create.shape.Square(...)` | same | |
+| `create.Animation("CatAnimation", cat1.png, ...)` | `create.Animation("CatAnimation", "cat1.png", "cat2.jpeg", ...)` | file names in quotes; §12 |
+| `create.Scene("Menu")` | — (removed, E7: scenes are made in the editor) | |
+
+Your rule for `shape` and `class` is kept: `create.Square` makes a shape, `create.Player` makes an
+object of class `Player`; if a class has the name of a built-in kind (`class Square`), plain
+`create.Square` is a compile error asking for `create.shape.Square` or `create.class.Square`.
+
+Objects made by `create` are added to the current scene at once; `ready()` runs at once.
+
+### 6.2 `destroy` [M5]
+
+| Your example | Meaning |
+|--------------|---------|
+| `destroy.object("NameObj")` | destroy the object with this name (the same object `NameObj` means); also accepts an object: `destroy.object(self)` |
+| `destroy.shape("Square")` | destroy all objects whose `shape` is `"Square"` |
+| `destroy.class("Enemy")` | destroy all objects of class `Enemy` (and its subclasses) |
+| `destroy.all()` | destroy all objects of the current scene |
+
+Destroyed objects disappear at the end of the frame (so no event sees a half-destroyed object), but
+their names stop working at once. Using a destroyed object is an error: `object 'X' was destroyed`.
+
+### 6.3 `find` [M5]
+
+| Your example | Returns |
+|--------------|---------|
+| `Score = find.object("Счёт")` | the object, or `nil` if there is none |
+| `Enemies = find.class("Enemy")` | a list of all objects of that class (maybe empty) |
+
+### 6.4 `load` [M6, M9, M11, M12]
+
+| Your example | Proposed | Notes |
+|--------------|----------|-------|
+| `load.texture("path/to/picture.png")` | same | PNG, JPEG; paths in quotes, relative to the project folder; loaded once and cached |
+| `load.font("path")` | same | TTF/OTF |
+| `load.audio("Jump", "jump.wav")` | same | WAV, OGG, MP3; makes the sound name `Jump` (§2.4) |
+| `BestScore = load.data("Record")` | same; also `load.data("Record", 0)` | §14; `nil` (or the second value) if nothing was saved |
+| `load.scene("Menu")` | — (removed, E7: use `scene.switch`) | |
+
+Your examples write some paths without quotes (`load.texture(/path/to/file.png)`,
+`cat1.png`): paths are texts and always need quotes.
+
+### 6.5 `camera` [M6]
+
+| Your example | Meaning |
+|--------------|---------|
+| `camera.follow("Player")` | the camera follows the object (name or object) |
+| `camera.smooth = 0.2` | how softly it follows: 0 = instantly; bigger = slower (about the seconds it needs to catch up) |
+| `camera.zoom = 1.5` | 1 = normal, 2 = everything twice as big |
+| `camera.zoom.smooth = 3.2, 1` | smooth zoom, §8 |
+| `camera.offset = 0, -100` | shift from the followed object |
+| `camera.x = 500`, `camera.y = 300` | move the camera (this stops following) |
+| `camera.stop` | stop following |
+| `camera.reset` | back to (0, 0), zoom 1, offset 0, not following |
+| `camera.limit.left = 0` (`right`, `top`, `bottom`) | the camera does not show anything beyond these lines; `nil` = no limit |
+
+Note: `camera.smooth = 0.2` (a setting) and `camera.zoom.smooth = 3.2, 1` (a smooth change) do not
+clash: a smooth change always has the form `object.property.smooth` (§8).
+
+### 6.6 `draw` [M6]
+
+| Your example | Meaning |
+|--------------|---------|
+| `draw.line(x1, y1, x2, y2, width, color)` | line |
+| `draw.circle(x, y, radius, color)` | filled circle, `x, y` = center |
+| `draw.rect(x, y, width, height, color)` | filled rectangle, `x, y` = top-left corner (it extends to the right and down, so a health bar grows to the right) |
+| `draw.clear()` | **removed** (E8): drawings last one frame, so there is nothing to clear |
+
+Decided (E8): drawing is **per frame**. Drawings are made inside `func draw()` and live for **one
+frame**; `draw()` runs every frame, so the picture is always up to date. A health bar:
+
+```
+func draw()
+    draw.fixed = true                                  # stays on the screen
+    draw.rect(50, 50, 200, 20, RGB(100, 100, 100))
+    draw.rect(50, 50, Player.health * 2, 20, RGB(0, 255, 0))
+end
+```
+
+- `func draw()` may be written in a class (drawings of that object) or at the top level of a scene
+  script (drawings of the scene).
+- Calling `draw.*` anywhere else (for example in `update`) is an error:
+  `draw.rect can only be used inside func draw()`.
+- `draw()` must not change the game (it runs while the frame is being drawn); it may read anything.
+  `wait` is not allowed in it.
+- Inside `func draw()`, `draw.rect(...)` means the engine module, not the function itself (the
+  name `draw` of a callback never hides the module, §20 L16).
+- Order on the screen: each object's drawings right above that object; the scene's drawings above
+  all world objects; then `fixed` objects; then `fixed` drawings.
+- Drawings use the same coordinates as objects. `draw.fixed = true` (E11) makes the following
+  drawings of the same `draw()` call stay on the screen and ignore the camera; every `draw()` call
+  starts with `draw.fixed = false`.
+
+### 6.7 `audio` [M11] — see §13
+
+### 6.8 `touch` [M8]
+
+| Your example | Proposed | Meaning |
+|--------------|----------|---------|
+| `touch.x`, `touch.y` | same | position of the first finger on the screen (in game coordinates) |
+| `touch.pressed` | same | `true` while at least one finger is down |
+| `touch.id` | same | id of the first finger |
+| `Touch[0].x`, `Touch[1].y` | `touch[0].x`, `touch[1].y` | each finger; `touch[0]` is the finger that went down first (modules are lowercase, E5) |
+| — | `touch.count` (new, E11) | how many fingers are down |
+
+Fingers are numbered in the order they touched the screen; `touch[i].id` stays the same while that
+finger is down. Multitouch is **on by default** (E11); `game.multitouch = false` makes the game see
+only one finger.
+
+### 6.9 `screen` [M6; Android values M7]
+
+`screen.width`, `screen.height` (visible game area in game pixels), `screen.orientation`
+(`"portrait"` or `"landscape"`, read-only; set in the project settings), `screen.dpi` (physical
+dots per inch).
+
+### 6.10 `device` and `hardware` [M7]
+
+| Your example | Value | Android source (no permission needed) |
+|--------------|-------|---------------------------------------|
+| `device.model` | `"Pixel 7"` | `Build.MODEL` |
+| `device.manufacturer` | `"Google"` | `Build.MANUFACTURER` |
+| `device.os` | `"Android"` (desktop: `"Linux"`) | — |
+| `device.os.version` | **`device.osVersion`**: `"14"` | `Build.VERSION.RELEASE` |
+| `hardware.cpu` | `"Tensor G2"` | `Build.SOC_MODEL` on Android 12+, otherwise `Build.HARDWARE` (often only a code name) |
+| `hardware.gpu` | `"Mali-G710"` | OpenGL `GL_RENDERER` |
+| `hardware.ram` | total RAM in MB | `ActivityManager.MemoryInfo.totalMem` |
+
+**Changed:** `device.os.version` becomes `device.osVersion`, because `device.os` is a text
+(`"Android"`), and a text cannot also have a `.version` part (`device.os == "Android"` must keep
+working). None of these values needs an Android permission. They can identify a phone model, which
+is normal for games (crash reports, quality settings); they never contain personal data.
+
+### 6.11 `game` [M5; `fpsLimit` M6/M7]
+
+| Your example | Proposed | Meaning |
+|--------------|----------|---------|
+| `Game.gravity = 100` | `game.gravity = 100` | world gravity in percent: 100 = normal, 0 = none |
+| `Game.paused = true` | `game.paused = true` | pause: physics, `update`, animations, smooth changes and `wait` stop; touch events still work, so a "resume" button can set `game.paused = false` |
+| `Game.timeScale = 0.5` | `game.timeScale = 0.5` | slow motion (2 = fast) |
+| `Game.fpsLimit = 60` | `game.fpsLimit = 60` | maximum frames per second (30, 60, 90, 120; 0 = no limit) |
+| `Game.multitouch = true` | `game.multitouch = true` | §6.8 |
+| `Game.restart()` | `game.restart` (or `game.restart()`) | start the game again from the main scene; globals are reset |
+| `Game.exit()` | `game.exit` (or `game.exit()`) | close the game (editor runs: back to the editor) |
+
+**Changed:** `Game` → `game` (E5: modules are lowercase). Your examples use both `Game.multitouch`
+and `game.multitouch`; MurkaPL is case-sensitive, so one spelling had to be chosen. The project settings in the editor have the same values (gravity, time scale, fps limit,
+multitouch) as defaults. [settings UI M13]
+
+---
+
+## 7. Events
+
+### 7.1 Event handlers
+
+```
+func pressed("PlayButton")        # the object "PlayButton" was tapped
+    scene.switch("Level1")
+end
+
+func hold("InLeft")               # while a finger is on "InLeft"
+    Player.move(-5, 0)
+end
+
+func released("Jump")             # the finger left "Jump"
+    Player.jump(500)
+end
+
+func collision("Player", "Enemy")         # an object named Player touched one named Enemy
+func collision.class("Player", "Enemy")   # an object of class Player touched one of class Enemy
+```
+
+| Event | When |
+|-------|------|
+| `pressed` | a finger goes down on the object |
+| `hold` | **once per physics step (60 times a second on every phone)** while a finger is on the object; so `x -= 5` in `hold` moves 300 pixels per second on any screen |
+| `released` | the finger that was on the object lifts or slides off it |
+| `collision` | two objects start touching (physics objects only, §10) |
+
+Where handlers can be written and what they mean:
+
+| Written | Meaning |
+|---------|---------|
+| at the top level of a file: `func pressed("A")` | object `A` was tapped |
+| at the top level: `func collision("A")` | anything touched `A` |
+| at the top level: `func collision("A", "B")` | `A` touched `B` |
+| at the top level: `func collision.class("A", "B")` | an object of class `A` touched an object of class `B` (also `collision.class("A")`) |
+| in a class: `func pressed()`, `func hold()`, `func released()` | **this** object was tapped / held / released |
+| in a class: `func collision("Enemy")`, `func collision.class("Enemy")` | **this** object touched `Enemy` / an object of class `Enemy` |
+| in a class: `func collision(other)` (a parameter name, no quotes) | this object touched anything; `other` is that object |
+| in a class: `func pressed("A")` | object `A` was tapped (runs for every object of this class) |
+
+Details:
+
+- Inside every handler, the hidden parameter **`event`** (E11) tells what happened:
+  `event.object` (the object of the first name, or `self` in a class), `event.other` (the other
+  object in a collision), `event.touch` (the finger: `x`, `y`, `id`). With repeated names
+  (`"Enemy"` used by many objects), `event.other` is the one that really touched; the bare name
+  `Enemy` is just the oldest one.
+- A handler is not a normal function: it has no name you can call, and you may write several
+  handlers for the same event (they run in the order written).
+- Only the topmost object under the finger receives `pressed`/`hold`/`released` (objects with
+  `fixed = true` are above all others). Objects without any press handler do not block touches.
+- Handlers in a scene script work while that scene is shown. Handlers in other files work while
+  that file is loaded.
+- A finger never presses two objects at once; with multitouch each finger works independently, so
+  `hold("Left")` and `pressed("Right")` work at the same time (your question 7 example).
+
+### 7.2 Callbacks (from the project brief)
+
+Inside a class (and at the top level of a scene script, for the whole scene):
+`ready()`, `update(dt)`, `physicsUpdate(dt)` (camelCase, E5), `draw()` (§6.6), `input(event)` — all
+optional. `input(event)` receives raw events (`event.type` is `"down"`, `"move"`, `"up"`, `"key"`;
+`event.x`, `event.y`, `event.id`, `event.key`; the Android Back button is `event.key == "back"`).
+A callback named like a built-in (`draw`, `input`) never hides that built-in (§20 L16): inside
+`func draw()`, `draw.rect` is the module; inside `func input(event)`, nothing changes for the
+prelude `input()`. [M5, draw M6, input M8]
+
+### 7.3 Grammar (for the coder)
+
+```
+func_decl    = "func" NAME "(" [ params ] ")" block "end"                       (* as today *)
+handler_decl = "func" NAME [ "." "class" ] "(" STRING { "," STRING } ")" block "end" ;
+```
+
+- A handler is recognized by the string literal right after `(`, or by `.class`. Normal functions
+  are unchanged.
+- Handler event names come from the host (`pressed`, `hold`, `released`, `collision`); an unknown
+  name is a compile error. The number of strings is checked per event (1 for `pressed`, 1–2 for
+  `collision`).
+- A handler compiles to an anonymous function `func(event)` registered in the module's (or class's)
+  handler table: `(event name, filter kind: name | class, filter strings, function)`. The VM only
+  stores the table; the engine dispatches. Visual scripts produce the same AST node.
+- Inside a class, `func collision(other)` and `func pressed()` are normal methods with engine
+  callback names (like `update`), recorded in the class's `callback_mask`.
+
+[syntax M4.5; pressed/hold/released M8; collision M10]
+
+---
+
+## 8. Smooth changes (tweens)
+
+```
+InLeft.scale.smooth = 0.2, 1        # to 0.2 in 1 second
+InLeft.alpha.smooth = 0, 0.5
+InLeft.x.smooth = 300, 1
+InLeft.rotation.smooth = 90, 2      # your example: InLeft.rotate.smooth (property is rotation, E6)
+camera.zoom.smooth = 3.2, 1
+FonMuzika.volume.smooth = 0, 2
+Player.size.smooth = 200, 100, 0.5  # several values: the last one is the time
+```
+
+Rule: an assignment whose target is **`object.property.smooth`** starts a smooth change of
+`object.property` from its current value to the new value. The **last** value is the time in
+seconds; the values before it are the target (one value for `x`, two for `size`, three or four for
+`color`). Works as written.
+
+- The change runs in the background; the next line runs at once. To wait until it ends, use
+  `wait(1)` (§9).
+- Starting a new smooth change of the same property replaces the old one. Setting the property
+  directly (`InLeft.x = 0`) stops it.
+- Speed curve: soft start and soft end (ease in-out).
+- It follows `game.timeScale` and stops while `game.paused`. It stops when the object is destroyed.
+- Works on number properties of objects, the camera and sounds, and on number fields of your
+  classes (`self.hp.smooth = 0, 1`). Inside a class, `alpha.smooth = 0, 1` works too (optional
+  `self`).
+- `camera.smooth = 0.2` is a normal property: `.smooth` right after a module or variable name
+  (not after a property) is not a smooth change.
+
+For the coder: the resolver turns `Assign(Field(Field(obj, p), "smooth"), values)` (or
+`Field(<implicit self member p>, "smooth")`) into an AST `Tween { object, property, values }`
+statement, compiled as a call of a host built-in `tween(obj, "p", [targets], seconds)`. The VM knows
+nothing about tweens. A `.smooth` target whose base is not a property access is a compile error
+(`smooth works on object properties only`). [syntax M4.5, tween system M12]
+
+---
+
+## 9. Waiting: `wait(seconds)`
+
+Your example:
+
+```
+while true do
+    wait 2 then
+        print("2 seconds passed!")
+end
+    end
+```
+
+Decided:
+
+```
+while true do
+    wait(2)
+    print("2 seconds passed!")
+end
+```
+
+`wait(seconds)` pauses **this piece of code** and lets the game go on; after the time it continues
+on the next line. This is how Scratch and Pocket Code work, and it is the simplest way for "every 2
+seconds" or "after 3 seconds". (`wait 2 then ... end` would need a new kind of block; `wait(2)` is a
+normal call. Parentheses are needed because it has an argument (E4); `wait` alone on a line waits
+until the next frame.)
+
+Rules:
+
+- `wait` works in: the top-level code of a scene script, `ready()`, event handlers (`pressed`,
+  `collision`, ...), and functions called from them. While one handler waits, the same event can
+  start the handler again (each run waits on its own).
+- `wait` does **not** work in `update(dt)`, `physicsUpdate(dt)`, `draw()`, `input(event)` and while a file
+  is being imported (an error says so), because these run every frame and must finish in that
+  frame.
+- Waiting code stops when its object is destroyed or its scene ends. It follows `game.timeScale` and
+  `game.paused`. `wait`, `wait()` or `wait(0)` waits until the next frame.
+- A `while true do ... end` loop **with** `wait` inside is fine. Without `wait` it freezes the game;
+  in editor runs the 5-second script timeout stops it with an error (decision D10).
+- Code after an endless `while true do wait(2) ... end` at the top level never runs; put such loops
+  at the end, or in `ready()` of an object.
+- `murka script` supports `wait` too (it really sleeps), so it can be tried on the desktop.
+
+For the team (`murkapl.md` §21.4): every engine entry (scene-script top level, `ready`, each handler
+call) runs on its own VM **fiber**. `wait` is a native that asks the VM to suspend the current fiber
+(not possible inside a nested native call such as a `sort` key function: error). The engine keeps
+suspended fibers with a wake-up time and an owner (object or scene), resumes them in the ANIMATE
+step of the frame (`ARCHITECTURE.md` §6.3), and drops them when the owner goes away (their
+`finally` blocks do not run). The script timeout counts per resume. [VM M4.6, engine M5]
+
+---
+
+## 10. Physics
+
+### 10.1 Body types
+
+```
+self.type = dynamic        # falls, rotates, collides
+self.type = static         # never moves (floors, walls)
+self.type = kinematic      # moves only by code
+```
+
+| Type | Your description | Box2D | Collision shape |
+|------|------------------|-------|-----------------|
+| `dynamic` | gravity, rotates, automatic collision "exactly like the texture" | `b2_dynamicBody` | automatic (§10.2) |
+| `static` | no gravity, automatic collision | `b2_staticBody` | automatic |
+| `kinematic` | code moves and rotates it, no automatic collision | `b2_kinematicBody` | none until `body.shape` is set |
+| `nil` (default) | no physics | no body | — |
+
+`dynamic`, `static` and `kinematic` are built-in constants (lowercase, E5; your `Kinematic` is a
+slip). **Language change:** `static` is a reserved word in MurkaPL today; it becomes a normal name.
+
+### 10.2 Collision shape
+
+- `body.shape`: `"auto"` (default for dynamic and static), `"box"`, `"circle"`, `"texture"`, or
+  `nil` (no collision; default for kinematic). (E11.)
+- `"auto"` in v1 (E10): a **rectangle** with the object's width and height. A textured object's
+  size is the texture's width and height unless you change `size`, so the rectangle matches the
+  picture. If there is no texture, the size of the object is used, as you wrote. Objects made with
+  `create.Circle` are circles already, so their automatic shape is a circle. There is no automatic
+  detection of round pictures; write `body.shape = "circle"` for a round picture.
+- `texture.scale` changes only the picture, not the body. If the picture is scaled inside its
+  object, set `size` (or `body.shape`) to match.
+- `rounding` / `body.rounding` round the box corners (Box2D v3 rounded polygons:
+  `b2MakeRoundedBox`). Rounding of half the smaller side or more gives a capsule or a circle.
+- **"Exactly like the texture"** (`"texture"`) needs extra work: trace the outline of the
+  non-transparent pixels, simplify it, and split it into convex pieces of at most 8 corners each
+  (Box2D's limit), cached per texture. It is feasible without new libraries, but it is a separate
+  piece of work. Decided (E10): rectangle/circle/rounded in v1 (M10), `"texture"` right after v1
+  (until then `"texture"` gives an error "not available yet").
+- `body.canRotate = false` (E11) keeps a dynamic object upright (for players in platformers;
+  Box2D `fixedRotation`).
+- Changing `size`, `scale` or `rounding` of a physics object rebuilds its shape.
+
+### 10.3 Gravity
+
+`game.gravity` (default 100) is the gravity of the world in percent; 100 = normal Earth-like gravity
+(980 game pixels/s² downward). `obj.gravity` (default 100) is the percent of the world gravity this
+object feels: `NameObj.gravity = 300` falls three times as hard, `0` floats. Box2D: world gravity
+times `game.gravity / 100`, body gravity scale `obj.gravity / 100`. Decided (E10): gravity, alpha and
+volume are percentages.
+
+### 10.4 Moving, jumping, touching
+
+| Your example | Proposed | Meaning |
+|--------------|----------|---------|
+| `self.jump(500)` | same | sets the upward speed to 500 game pixels per second (the same jump for heavy and light objects); error if the object is not `dynamic` |
+| `Player.x = 50` | same | puts the object there at once (teleport; may go through walls) |
+| `move.Player.x -= 5` | `Player.move(-5, 0)`; inside a class `move(-5, 0)` (E6) | moves by `dx`, `dy` and **stops at walls**. Dynamic bodies: for one physics step the speed along that axis is set so the body travels that far, Box2D resolves collisions, and after the step the previous speed (falling, jumping) is restored, so the object does not keep sliding. Kinematic bodies: Box2D's mover cast (`b2World_CastMover`) stops it at the first obstacle. Objects without a body: the same as `x += dx; y += dy` |
+| `Player.isTouching("platform")` | same | `true` if it touches an object with this name now |
+| `Player.isTouching.class("Platform")` | same | `true` if it touches an object of this class now |
+| `Player.isGrounded` | same | `true` if it stands on something |
+| `Player.groundCheck.distance = 5` | same | how far below the object to look for ground (pixels; default 2) |
+| `Player.groundCheck.angle = 45` | same | the ground may be tilted at most this much (degrees; default 45), so walls do not count as ground |
+
+Your example `if Player.isTouching.class("Platform")` needs `then` at the end (decision D7).
+
+`isTouching` uses Box2D's contact list of the body; `isGrounded` casts the body's shape downward by
+`groundCheck.distance` and checks the hit surface's normal against `groundCheck.angle`. Both are
+cheap. Collision handlers (§7) use Box2D contact begin events after each step. [all M10]
+
+---
+
+## 11. Text
+
+```
+create.Text("Score", 0, 500, 1, RGB(255, 255, 255), "Score: 0")
+Score.font = load.font("fonts/pixel.ttf")
+Score.color = "#32a836"
+Score.text = f"Score: {points}"           # your example: .edit (renamed, E11)
+```
+
+[M9]
+
+---
+
+## 12. Animation
+
+```
+create.Animation("CatRun", "cat1.png", "cat2.png", "cat3.png", "cat4.png")
+Player.animation.play("CatRun", 12, true)      # name, frames per second, loop
+Player.animation.speed = 12
+Player.animation.loop = true
+Player.animation.stop                          # stop and show the first frame
+Player.animation.pause                         # freeze on the current frame
+Player.animation.resume
+CatAnimation.texture = load.texture("cat_idle.png")   # a still picture: as you wrote
+```
+
+- `create.Animation(name, frames...)` makes a named list of pictures for the whole game. Animation
+  names are used only as texts (`"CatRun"`), so they never clash with object names.
+- While an animation plays, it changes the object's `texture` every frame. Setting `texture`
+  stops the animation.
+- `Player.animation.stop` works as written: an action without arguments needs no `()` (E4, §20
+  L12). Your `animtion` is a typo.
+
+Switching run / idle / jump:
+
+```
+func update(dt)
+    if not Player.isGrounded then
+        Player.texture = load.texture("cat_jump.png")
+    elif touch.pressed then
+        if Player.animation.name != "CatRun" then
+            Player.animation.play("CatRun", 12, true)
+        end
+    else
+        Player.texture = load.texture("cat_idle.png")
+    end
+end
+```
+
+(`animation.name`: the playing animation, `nil` if none.) [M12]
+
+---
+
+## 13. Audio
+
+```
+load.audio("Jump", "jump.wav")
+load.audio("Background", "music.mp3")
+
+audio.play("Jump")
+audio.play("sounds/hit.ogg")              # a file path also works (loaded on first use)
+audio.play("Background", true)            # true: repeat forever
+
+Background.volume = 80                    # 0-100
+audio.Jump.pause                          # audio.Jump: there is also a button named "Jump"
+Background.stop
+audio.Jump.resume
+Background.volume.smooth = 0, 2           # fade out in 2 seconds
+audio.volume = load.data("Volume")        # volume of all sounds
+```
+
+- A loaded sound is a named object (§2.4): `audio.Name` always, a bare `Name` when no object has
+  that name. `pause/stop/resume/play/volume` act on every playing copy of that sound.
+- `KrutoyZvuk.pause` and `Music.stop` work as written (E4).
+- Long files (music) are streamed, short ones (effects) are decoded into memory; the engine picks
+  automatically by length (`ARCHITECTURE.md` §9). [M11]
+
+---
+
+## 14. Saves
+
+```
+save.data("Record", Player.score)          # save a value under a name
+BestScore = load.data("Record")            # nil if nothing is saved yet
+BestScore = load.data("Record", 0)         # 0 if nothing is saved yet
+save.data("Volume", Background.volume)
+save.delete("Record")
+save.all()                                 # every global variable (E9)
+```
+
+- Values that can be saved: numbers, texts, `true/false`, `nil`, lists and maps of these. Saving an
+  object, a function or a texture is an error (`docs/mscn.md` §8.2).
+- `save.data` keeps the value in memory at once and writes the file safely at the end of the frame
+  (and when the game is paused or closed) (`ARCHITECTURE.md` §12).
+- `save.all()` (E9) saves every `global` variable (§15.4) under its own name;
+  `load.data("score")` then reads one back. Globals whose value cannot be saved (an object, a
+  function) are skipped with a warning in the log. [M12]
+
+---
+
+## 15. Scenes and globals
+
+### 15.1 What a scene is (decided, E7)
+
+A scene has a **name**, an optional `.mscn` file (objects placed in the editor) and an
+optional **scene script** (`.murka`/`.mpl`). The project settings list the scenes and the main
+scene; a new project has one scene, `Main`, with the script `main.murka` (so a game that is only
+code, like your two-button example, is just `main.murka`).
+
+When a scene starts: its `.mscn` objects are created (their `ready()` runs), then the scene script's
+top-level code runs (it may `create` more objects and `wait`), then its top-level `func ready()` if
+there is one. A scene script runs **fresh every time** its scene starts (its file-level variables
+start again); it cannot be imported by other files (put shared code into a normal file).
+
+### 15.2 Switching
+
+| Your example | Proposed | Meaning |
+|--------------|----------|---------|
+| `scene.switch("Menu")` | same | go to the scene (at the end of this frame) |
+| `scene.load("Menu")` | `scene.preload("Menu")` | prepare the scene in memory (pictures, sounds, objects) without starting it; the next `switch` to it is faster |
+| `load.scene("Menu")` | — (use `scene.switch`) | |
+| `scene.reload()` | same (also `scene.reload`) | start the current scene again |
+| `scene.unload()` | `scene.unload("Menu")` | forget a preloaded scene |
+| `create.Scene("Menu")` | — (removed: scenes are made in the editor, "New scene" creates the scene file and its script) | |
+
+Why rename `scene.load`: `scene.load("Menu")` and `load.scene("Menu")` look almost the same but did
+different things. One clear name per action: `preload` (prepare) and `switch` (go).
+
+Decided (E7): leaving a scene **ends** it (objects destroyed, waiting code stopped); coming back
+starts it fresh. `scene.preload` only prepares. Data that must survive goes into globals (§15.4) or
+saves.
+
+### 15.3 Example
+
+```
+func pressed("PlayButton")
+    scene.preload("Level1")     # optional
+    scene.switch("Level1")
+end
+```
+
+### 15.4 Global variables
+
+```
+global score = 0
+global const MAX_LEVEL = 10
+global lives: int = 3
+
+if score == 0 then ...            # bare name: the global (if no local has that name)
+if global.score == 0 then ...     # always the global, even if a local "score" exists
+global.score += 10
+```
+
+Semantics (this is a language change, §20 L10):
+
+- `global` declarations are allowed at the top level of any file. The global is visible in **every
+  file** of the project without `import`.
+- A global lives for the whole game run: it **survives scene switches** (that is its purpose:
+  passing data between scenes). `game.restart()` resets all globals.
+- The value after `=` is used **only the first time** the declaration runs. A scene script that
+  declares `global score = 0` and is started again does not reset `score`. Assign normally to reset
+  it (`score = 0`).
+- The same global may be declared in several files if the declarations agree (same `const` and the
+  same lock type); otherwise it is a compile error.
+- `global.x` reads or writes the global `x` explicitly; it is a compile error if no file declares
+  `x`.
+- Name order: a local, a class member or a file-level variable with the same name hides the global
+  (§2.3); `global.x` always reaches it.
+- Type locks and `const` work as for normal variables (`murkapl.md` §4.3, §5).
+
+[syntax and VM M4.5, survival across scenes M5]
+
+---
+
+## 16. Complete examples
+
+Your two-button game (`main.murka`), with the decided `move` (E6):
+
+```
+class Player
+    self.texture = load.texture("sprites/player.jpg")
+    self.type = dynamic
+end
+
+create.class.Player("Player", 300, 300)
+create.shape.Square("InLeft", -300, -100, 100, 100)
+create.Square("InRight", -150, -100, 100, 100)
+
+func hold("InLeft")
+    Player.move(-5, 0)             # your: move.Player.x -= 5 (stops at walls)
+end
+
+func hold("InRight")
+    Player.move(5, 0)
+end
+```
+
+A tapping cube that fades and jumps:
+
+```
+class Cube
+    var taps = 0
+    texture = load.texture("cube.png")
+    size = 200, 200
+    self.type = dynamic
+
+    func pressed()
+        taps += 1
+        alpha.smooth = 50, 0.3
+        if isGrounded then
+            jump(500)
+        end
+    end
+
+    func collision("Spikes")
+        destroy.object(self)
+    end
+end
+
+create.class.Cube("Cube", 0, 0)
+create.Square("Floor", 0, -500, 720, 40).type = static
+
+func draw()
+    draw.fixed = true
+    draw.rect(-340, 620, Cube.taps * 10, 20, RGB(0, 255, 0))
+end
+
+while true do
+    wait(2)
+    print(f"taps: {Cube.taps}")
+end
+```
+
+---
+
+## 17. Frame loop with the new events (update of `ARCHITECTURE.md` §6.3)
+
+```
+1. INPUT    touch events → pressed / released handlers, input(event)
+2. PHYSICS  per fixed step: hold handlers, physicsUpdate(dt), Box2D step,
+            collision handlers
+3. ANIMATE  animations, smooth changes, wake up waiting code (wait)
+4. UPDATE   update(dt): scene script first, then objects in tree order
+5. FLUSH    destroy objects, switch scene, write saves
+6. GC
+7. DRAW     objects (each followed by its draw() output), the scene's draw() output,
+            fixed objects, fixed drawings
+```
+
+`game.paused` skips steps 2–4 except `hold`; `game.timeScale` scales the `dt` of steps 2–4.
+
+---
+
+## 18. Mapping summary for the class registry [M5]
+
+| Registry class | Parent | Created by |
+|----------------|--------|-----------|
+| `Node` | — | scene roots (not visible to users in v1) |
+| `GameObject` | `Node` | `create.Square`, `create.Circle`, `create.class.X`, editor |
+| `Text` | `GameObject` | `create.Text`, editor |
+| `Camera` | `Node` | automatic, `camera` module |
+| value types: `Texture`, `Font`, `Color`, `Sound`, `Animation` | — | `load.*`, `RGB`, `RGBA`, `create.Animation` |
+| engine modules: `create`, `destroy`, `find`, `load`, `save`, `scene`, `camera`, `draw`, `audio`, `touch`, `screen`, `device`, `hardware`, `game` | — | singleton native objects in the prelude |
+
+Each property in the registry has: name, value type, default, range (for compile-time checks and
+clamping), "can be smooth" flag, "saved in `.mscn`" flag (`xy` is not saved; `x` and `y` are). The
+`.mscn` loader, the editor inspector and the compiler (optional `self`, range checks) all use it.
+
+---
+
+## 19. Requirements for the native interface (M4)
+
+The API needs these mechanisms in `murka-lang`'s native interface (`murkapl.md` §24). They are
+generic (no engine names in the VM):
+
+1. **Engine modules as singleton native objects** with properties (getter and setter), methods and
+   constants, so `game.paused = true` and `camera.zoom = 2` work like object properties.
+2. **Dynamic member hook**: a native object can answer member names that are not in its descriptor
+   (`create.Player` → a constructor for the user class `Player`; `create.class` → an object whose
+   members are class names; `audio.Jump` → the sound named `Jump`).
+3. **Call hook**: a native object can be callable and still have members
+   (`Player.isTouching("a")` and `Player.isTouching.class("A")`).
+4. **Index hook**: `touch[0]`.
+5. **Parts**: a native object that refers to (owner handle, part id), for `obj.texture`,
+   `obj.color`, `obj.animation`, `camera.limit`.
+6. **Host name hook**: `GetHostName(symbol)` asks the host for the value of a known object or sound
+   name at run time (§2).
+7. **Ownership of objects outside the scene**: `Player()` creates a node that is not in the scene;
+   when its VM object is collected, the engine must free the node (a finalizer callback from the
+   GC sweep to the host).
+8. **Compile-time host information** (`CompileEnv`): native class descriptors (members for optional
+   `self`, ranges), the host's default base class for classes without `extends`, the event names
+   for handlers, the "name-defining calls" (`create.*` first argument, `load.audio` first argument)
+   from which the project index collects known names, and the extra known names from `.mscn` files.
+
+---
+
+## 20. Language changes required by this API
+
+None of these changes the implemented language for code that compiles today, except where marked
+**(behavior change)**.
+
+| # | Change | Needed for | Milestone |
+|---|--------|-----------|-----------|
+| L1 | **Project index**: before compiling, read all files of the project (parse only) to know every class (name, file, parent, fields, methods), every `global`, and every known object/sound name. `murka check`, the editor and the game use it. | §2, §3, §15.4 | M4.5 |
+| L2 | **Known host names**: an unresolved bare name that is a known object/sound name compiles to a run-time host lookup; class-vs-object rule (§2.3); object-vs-sound rule with a warning (§2.4). | `Player.jump(500)`, `Music.stop` | M4.5 |
+| L3 | **Optional `self`** in methods: members (fields, methods, constants, engine properties/methods) resolve to `self.<name>`; built-in names are never hidden; assigning to a built-in name in a method is an error. **(behavior change: inside a method, `hp = 5` where `hp` is a field now sets the field instead of making a local.)** | answer 3 | M4.5 |
+| L4 | **Default base class**: the host may give a default parent for classes without `extends` (`GameObject` in games; none in `murka script`). | §3.1 | M4.5 |
+| L5 | **Class-body property lines**: `self.p = v` and `p = v` (when `p` is an inherited or engine member) set per-instance defaults; other statements in a class body are an error. | §3.2 | M4.5 |
+| L6 | **One target, several values makes a list**: `size = 100, 500` → `[100, 500]` (was a compile error). | §4.1 | M4.5 |
+| L7 | **Smooth changes**: `obj.p.smooth = values..., seconds` → AST `Tween` → call of a host built-in. | §8 | M4.5 (engine side M12) |
+| L8 | **Event handlers**: `func name("A", ...)`, `func name.class("A", ...)`, hidden `event` parameter, handler tables in module and class protos; engine callback names extended (`pressed`, `hold`, `released`, `collision`). | §7 | M4.5 (engine side M5/M8/M10) |
+| L9 | **Keywords as member names after `.`**: `create.class`, `find.class`, `destroy.class`, `isTouching.class` (today `expect_ident` rejects `class` after `.`). | §6 | M4.5 |
+| L10 | **`global`**: declarations (`global x = 0`, `global const`, `global x: int`), `global.x` access, a VM-wide globals table that the host can keep across scenes and reset. `global` is already reserved. | §15.4 | M4.5 |
+| L11 | **`static` is no longer reserved** (it is a physics body type). Static methods, if ever needed, get another syntax. | §10.1 | M4.5 |
+| L12 | **Actions without arguments need no `()`** (E4): an expression statement that is only a member access (`Music.pause`, `camera.reset`, `Player.animation.stop`, `self.reset`, `super.ready`) is a call with no arguments. A statement that is only a bare name is a call too when the name is a function or method (`jump` inside a class ≡ `self.jump()`; a local or file-level function `restart` ≡ `restart()`; `wait` ≡ `wait()`). Anywhere else (`f = Music.pause`, an argument) the expression is the method itself, unchanged. Errors: a statement whose value is not callable (`Player.isGrounded`, a known object name alone) says "this line does nothing: 'Player.isGrounded' is a value, not an action" (at compile time when the compiler knows it is a property or field, otherwise at run time); a class name alone is a compile error ("write create.class.Player(...)"). Applies to all methods, engine and user. The parser emits an ordinary `Call` with no arguments (flagged `implicit` for diagnostics), so the compiler, the VM and visual scripts are unaffected. Also a hint for `wait 2 then`: "write wait(2)". Former compile errors only. | §6, §12, §13 | M4.5 |
+| L13 | **camelCase everywhere** (E5), including the language core. Renames (complete list of core names with an underscore): callback `physics_update` → `physicsUpdate` (`vm::CALLBACK_NAMES`); `to_string` → `toString` (used by `str()`, `print`, f-strings); list `remove_at` → `removeAt`, `index_of` → `indexOf`; string `starts_with` → `startsWith`, `ends_with` → `endsWith`. All other core names are single words and stay. No aliases: the old names give "no method 'starts_with' (did you mean 'startsWith'?)". Future core and engine names are camelCase; modules and body-type constants are lowercase. User identifiers may still use any style; examples and tests switch to camelCase. **(behavior change)** | E5 | M4.5 |
+| L14 | **Fibers and `wait`**: one fiber per engine entry, suspending natives, host API to start/resume/cancel fibers, per-resume timeout, `wait` in `murka script`. | §9 | M4.6 |
+| L15 | **Range diagnostics**: a literal out of a registry property's range is a compile error (`alpha = 150`). | §4.3 | M5 (needs the registry) |
+| L16 | **Callbacks never hide built-ins**: a `func` whose name is both a host callback and a built-in (`draw`, `input`) is registered as a callback and does not hide the built-in, at file top level as well as in classes (in classes L3 already ensures this). So `draw.rect(...)` inside `func draw()` is the module. Without a host (`murka script`) nothing changes. | §6.6, §7.2 | M4.5 |
+
+Not needed (decided against): `#` color literals, a `wait ... then ... end` block, a `$Name` syntax
+for objects, Vec2 types in the user API (pairs are lists), `draw.clear()`.
+
+---
+
+## 21. Small fixes to your examples (no decision needed)
+
+- Paths and file names are texts: `load.texture("path/file.png")`, `"cat1.png"`.
+- `if ... then` always needs `then` (`if Player.isTouching.class("Platform") then`).
+- Case matters: `NameText` and `nameText` are different names; `Kinematic` → `kinematic`.
+- `#32a836` → `"#32a836"` (`#` starts a comment). If you prefer, `0x32a836` could also be accepted;
+  quotes are recommended because `.mscn` files already write colors that way.
+- `Name.Obj.body.rounding` → `NameObj.body.rounding`; `animtion` → `animation`; `humber` → `number`.
+- Alpha "more than 100 or more than 0" is read as "more than 100 or less than 0".
+- `name.xy = 0.5, 0.10` is pixels (E1).
+- The comment "`size = 100, 500` — 100 by y and 500 by x" was a slip: pairs are always x, then y
+  (E1).
+
+---
+
+## 22. Decisions by the user (2026-11)
+
+The user answered the questions of draft v0.1. These decisions are final for v1; the sections above
+follow them.
+
+| Id | Topic | Decision | Where |
+|----|-------|----------|-------|
+| E1 | Coordinates | (0, 0) is the **center** of the screen, **y grows up**, units are game pixels (`xy = 0.5, 0.10` are pixels). Pairs are **always x, then y** (`size = 100, 500` is width 100, height 500). Angles in degrees, **positive = clockwise**. | §1.4, §4.1 |
+| E2 | Names | Several objects **may share a name** (tag-like: the bare name means the oldest, handlers react to each). A sound and an object **may** have the same name: `audio.Jump` always means the sound; a bare `Jump` means the sound only when no object of that name is known; when both exist, the bare name means the object and the compiler warns, suggesting `audio.Jump`. | §2.2, §2.4 |
+| E3 | Classes | **Every class is a game object** (default base `GameObject`). Confirmed: inside a class, `x = 5` sets the field / moves the object; `var x = 5` makes a local. | §3 |
+| E4 | Parentheses | Actions **without arguments need no `()`**: `Music.pause`, `camera.reset`, `camera.stop`, `Player.animation.stop`; `()` still works. `()` is required only with arguments (`wait(2)`, `create.Square(...)`). A member access (or a function/method name) that stands alone as a statement is a call; elsewhere `Music.pause` is the method as a value. Applies to all methods. | §20 L12 |
+| E5 | Naming style | **camelCase everywhere**, including the language core (`physicsUpdate`, `toString`, `startsWith`, ...). Modules lowercase (`game.paused`, `touch[0].x`), body types lowercase (`kinematic`). | §20 L13 |
+| E6 | Moving and rotating | `Player.move(-5, 0)` (inside a class `move(-5, 0)`) moves **with collisions**; assigning `x`/`y` teleports. No `move.`/`rotate.` prefixes. Rotation property: **`rotation`**. | §5.1, §10.4 |
+| E7 | Scenes | Scenes are created **in the editor**. Leaving a scene ends it; coming back restarts it. `scene.preload` only prepares. No `create.Scene`, no `load.scene`. | §15 |
+| E8 | Drawing | **Per frame**: drawings live one frame and are made in `func draw()`. `draw.clear()` is removed (nothing to clear). `draw.fixed` for screen-space drawing. | §6.6 |
+| E9 | `save.all()` | Saves every `global` variable under its own name. | §14 |
+| E10 | Physics | v1 automatic collision shape: a **rectangle** with the object's (= by default the texture's) width and height; circles for `create.Circle` objects; explicit `body.shape` options as proposed. Exact texture outline right after v1. Gravity, alpha and volume are **percentages** (gravity 100 = normal, 300 = 3×, 0 = none). | §10 |
+| E11 | New names | All accepted: `.text` (instead of `.edit`), `device.osVersion`, `obj.fixed`, `draw.fixed`, `touch.count`, `body.shape`, `body.canRotate`, `event` / `event.other`, `load.data(name, default)`, `RGB()` / `RGBA()`, `animation.name`, multitouch **on** by default. | throughout |
+
+---
+
+## 23. Rejected alternatives
+
+- **Pure dynamic lookup of every unknown name** (no compile-time check): any typo becomes a run-time
+  "no object" error. The project index keeps "undefined name" errors.
+- **A special syntax for objects** (`$Player`, Godot style): not your style; known names work
+  without it.
+- **Godot-style composition for users** (a `Sprite` child plus a `PhysicsBody` plus a
+  `CollisionShape`): more concepts; your examples treat an object as one thing with a texture, a body
+  and an animation.
+- **`#32a836` as a color literal**: would break `#` comments (decision D6).
+- **Requiring `()` for every call** (draft v0.1): one rule, but the user prefers `Music.pause` for
+  actions without arguments (E4). The statement-level rule keeps `Music.pause` usable as a value
+  elsewhere.
+- **A persistent drawing canvas with `draw.clear()`** (draft v0.1): rejected by the user in favor of
+  per-frame drawing in `func draw()` (E8).
+- **`move.Player.x -= 5` / `rotate.Player.x += 90`**: replaced by `Player.move(dx, dy)` and the
+  `rotation` property (E6); `move.self` would have needed special syntax inside classes.
+- **Sounds and objects with the same name as a compile error** (draft v0.1): rejected by the user
+  (E2); a warning and `audio.Name` replace it.
+- **`every 2 do ... end` / `after 2 do ... end` blocks instead of `wait`**: easier to implement
+  (timers, no fibers), but `wait` is more general and matches Scratch/Pocket Code, which the user's
+  style follows.
+- **Vector value types (`Vec2`) in the user API**: lists cover your examples
+  (`size = 100, 500`, `Player.xy`); fewer concepts.
+- **Tweens as a function only** (`tween(obj, "x", 300, 1)`): kept as the internal form, but
+  `.smooth` is your syntax and reads better.
