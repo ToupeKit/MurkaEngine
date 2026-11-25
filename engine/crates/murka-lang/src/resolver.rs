@@ -6,10 +6,10 @@
 //! up front by [`ModuleScope::collect`], so functions may use module names declared further
 //! down (§4.4).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::ast::{self, Stmt, StmtKind};
-use crate::bytecode::UpvalueDesc;
+use crate::ast::{self, Stmt, StmtKind, TypeRef};
+use crate::bytecode::{LockType, UpvalueDesc};
 use crate::diagnostic::Diagnostic;
 use crate::source::{SourceId, Span};
 
@@ -18,6 +18,8 @@ use crate::source::{SourceId, Span};
 pub struct CompileEnv {
     names: Vec<String>,
     index: HashMap<String, u32>,
+    /// Prelude names whose value is a class (usable as lock types, §5.1).
+    classes: HashSet<String>,
 }
 
 impl CompileEnv {
@@ -37,6 +39,16 @@ impl CompileEnv {
             env.names.push(name);
         }
         env
+    }
+
+    /// Marks prelude name `name` as a class.
+    pub fn with_class(mut self, name: &str) -> Self {
+        self.classes.insert(name.to_owned());
+        self
+    }
+
+    pub fn is_prelude_class(&self, name: &str) -> bool {
+        self.classes.contains(name)
     }
 
     pub fn prelude_index(&self, name: &str) -> Option<u32> {
@@ -71,6 +83,8 @@ pub(crate) struct ModuleVar {
     pub name: String,
     pub kind: DeclKind,
     pub span: Span,
+    /// Lock type of a `var name: T` / `const NAME: T` declaration.
+    pub ty: Option<TypeRef>,
 }
 
 /// All module-level variables of one module.
@@ -98,11 +112,13 @@ impl ModuleScope {
     fn collect_block(&mut self, source: SourceId, block: &[Stmt], diags: &mut Vec<Diagnostic>) {
         for stmt in block {
             match &stmt.kind {
-                StmtKind::Var { name, .. } => {
-                    self.declare(source, &name.name, DeclKind::Var, name.span, diags)
+                StmtKind::Var { name, ty, .. } => {
+                    self.declare(source, &name.name, DeclKind::Var, name.span, diags);
+                    self.set_type(&name.name, ty);
                 }
-                StmtKind::Const { name, .. } => {
-                    self.declare(source, &name.name, DeclKind::Const, name.span, diags)
+                StmtKind::Const { name, ty, .. } => {
+                    self.declare(source, &name.name, DeclKind::Const, name.span, diags);
+                    self.set_type(&name.name, ty);
                 }
                 StmtKind::Func { name, .. } => {
                     self.declare(source, &name.name, DeclKind::Func, name.span, diags)
@@ -177,6 +193,15 @@ impl ModuleScope {
         }
     }
 
+    fn set_type(&mut self, name: &str, ty: &Option<TypeRef>) {
+        if let (Some(ty), Some(&i)) = (ty, self.index.get(name)) {
+            let var = &mut self.vars[i as usize];
+            if var.ty.is_none() {
+                var.ty = Some(ty.clone());
+            }
+        }
+    }
+
     fn declare(
         &mut self,
         source: SourceId,
@@ -211,6 +236,7 @@ impl ModuleScope {
             name: name.to_owned(),
             kind,
             span,
+            ty: None,
         });
     }
 }
@@ -232,11 +258,19 @@ fn is_identifier(name: &str) -> bool {
         && crate::token::keyword(name).is_none()
 }
 
+/// The lock of a variable: its `CheckType` index and the type (for compile-time checks).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LockInfo {
+    pub check: u32,
+    pub lock: LockType,
+}
+
 /// A local variable of one function.
 #[derive(Clone, Debug)]
 pub(crate) struct LocalVar {
     pub slot: u16,
     pub is_const: bool,
+    pub lock: Option<LockInfo>,
 }
 
 /// The locals of one function being compiled. Locals have function scope (§4.1), except
@@ -250,8 +284,12 @@ pub(crate) struct FunctionScope {
     pub upvalues: Vec<UpvalueDesc>,
     /// Constness of each upvalue, so assignments through closures respect `const`.
     upvalue_const: Vec<bool>,
+    /// Lock of each upvalue, so stores through closures are checked too.
+    upvalue_lock: Vec<Option<LockInfo>>,
     /// Hidden slots for the temporaries of one statement, reused by later statements.
     temps: Vec<u16>,
+    /// Slots of ended block variables, free for the next block variable.
+    free_slots: Vec<u16>,
 }
 
 impl FunctionScope {
@@ -261,7 +299,20 @@ impl FunctionScope {
             slot_names: vec![String::new()],
             upvalues: Vec::new(),
             upvalue_const: Vec::new(),
+            upvalue_lock: Vec::new(),
             temps: Vec::new(),
+            free_slots: Vec::new(),
+        }
+    }
+
+    /// A slot for a block-scoped variable: a slot freed by an ended block, else a new one.
+    fn block_slot(&mut self, debug_name: &str) -> Result<u16, String> {
+        match self.free_slots.pop() {
+            Some(slot) => {
+                self.slot_names[usize::from(slot)] = debug_name.to_owned();
+                Ok(slot)
+            }
+            None => self.new_slot(debug_name),
         }
     }
 
@@ -303,6 +354,10 @@ impl<'e> Resolver<'e> {
             env,
             functions: vec![FunctionScope::new()],
         }
+    }
+
+    pub fn env(&self) -> &'e CompileEnv {
+        self.env
     }
 
     pub fn begin_function(&mut self) {
@@ -355,11 +410,14 @@ impl<'e> Resolver<'e> {
             return Ok(None);
         };
         if let Some(local) = self.functions[parent].locals.get(name) {
-            let (slot, is_const) = (local.slot, local.is_const);
-            return self.add_upvalue(f, true, slot, is_const).map(Some);
+            let (slot, is_const, lock) = (local.slot, local.is_const, local.lock.clone());
+            return self.add_upvalue(f, true, slot, is_const, lock).map(Some);
         }
         match self.resolve_upvalue(parent, name)? {
-            Some((index, is_const)) => self.add_upvalue(f, false, index, is_const).map(Some),
+            Some((index, is_const)) => {
+                let lock = self.functions[parent].upvalue_lock[usize::from(index)].clone();
+                self.add_upvalue(f, false, index, is_const, lock).map(Some)
+            }
             None => Ok(None),
         }
     }
@@ -370,6 +428,7 @@ impl<'e> Resolver<'e> {
         is_local: bool,
         index: u16,
         is_const: bool,
+        lock: Option<LockInfo>,
     ) -> Result<(u16, bool), String> {
         let scope = &mut self.functions[f];
         let desc = UpvalueDesc { is_local, index };
@@ -381,7 +440,33 @@ impl<'e> Resolver<'e> {
             .map_err(|_| "too many captured variables in one function (the limit is 65535)")?;
         scope.upvalues.push(desc);
         scope.upvalue_const.push(is_const);
+        scope.upvalue_lock.push(lock);
         Ok((i, is_const))
+    }
+
+    /// The lock of a local or captured variable that `binding` refers to (module variables'
+    /// locks are tracked by the compiler).
+    pub fn binding_lock(&self, name: &str, binding: Binding) -> Option<LockInfo> {
+        let scope = &self.functions[self.functions.len() - 1];
+        match binding {
+            Binding::Local(_) => scope.locals.get(name).and_then(|l| l.lock.clone()),
+            Binding::Upvalue(i) => scope.upvalue_lock.get(usize::from(i)).cloned().flatten(),
+            Binding::Module(_) | Binding::Prelude(_) => None,
+        }
+    }
+
+    /// Makes `self` a constant local in slot 0 of the current function (a method).
+    pub fn declare_self(&mut self) {
+        let scope = self.current();
+        scope.slot_names[0] = "self".to_owned();
+        scope.locals.insert(
+            "self".to_owned(),
+            LocalVar {
+                slot: 0,
+                is_const: true,
+                lock: None,
+            },
+        );
     }
 
     /// Resolves the target of a plain assignment with rules 1–4 of §4.1, declaring a new local
@@ -411,7 +496,7 @@ impl<'e> Resolver<'e> {
             return Err(format!("cannot assign to '{name}': {what}"));
         }
         if self.in_function() {
-            return self.declare_local(name, false).map(Binding::Local);
+            return self.declare_local(name, false, None).map(Binding::Local);
         }
         // Top-level assignments were all collected up front; reaching this point means the
         // collector and the compiler disagree, which is a bug in this crate.
@@ -422,7 +507,12 @@ impl<'e> Resolver<'e> {
 
     /// Declares a new local in the current function (`var`, `const`, parameters, nested
     /// `func`). Declaring a name that already is a local of this function is an error.
-    pub fn declare_local(&mut self, name: &str, is_const: bool) -> Result<u16, String> {
+    pub fn declare_local(
+        &mut self,
+        name: &str,
+        is_const: bool,
+        lock: Option<LockInfo>,
+    ) -> Result<u16, String> {
         if !self.in_function() {
             return Err(format!(
                 "internal error: no function to declare '{name}' in"
@@ -433,22 +523,28 @@ impl<'e> Resolver<'e> {
             return Err(format!("'{name}' is already declared in this function"));
         }
         let slot = scope.new_slot(name)?;
-        scope
-            .locals
-            .insert(name.to_owned(), LocalVar { slot, is_const });
+        scope.locals.insert(
+            name.to_owned(),
+            LocalVar {
+                slot,
+                is_const,
+                lock,
+            },
+        );
         Ok(slot)
     }
 
-    /// Declares a block-scoped variable (a `for` loop variable) in a fresh slot. It shadows
+    /// Declares a block-scoped variable (a `for` loop or `catch` variable) in a free slot. It shadows
     /// any variable with the same name until [`Resolver::end_block_local`] restores it.
     pub fn declare_block_local(&mut self, name: &str) -> Result<(u16, Option<LocalVar>), String> {
         let scope = self.current();
-        let slot = scope.new_slot(name)?;
+        let slot = scope.block_slot(name)?;
         let previous = scope.locals.insert(
             name.to_owned(),
             LocalVar {
                 slot,
                 is_const: false,
+                lock: None,
             },
         );
         Ok((slot, previous))
@@ -456,15 +552,24 @@ impl<'e> Resolver<'e> {
 
     pub fn end_block_local(&mut self, name: &str, previous: Option<LocalVar>) {
         let scope = self.current();
-        match previous {
+        // The variable's block is over (its upvalue is closed): its slot can be reused.
+        let ended = match previous {
             Some(var) => scope.locals.insert(name.to_owned(), var),
             None => scope.locals.remove(name),
         };
+        if let Some(ended) = ended {
+            scope.free_slots.push(ended.slot);
+        }
     }
 
     /// A slot that no name refers to (for example a `for` loop's iterator).
     pub fn hidden_slot(&mut self, debug_name: &str) -> Result<u16, String> {
-        self.current().new_slot(debug_name)
+        self.current().block_slot(debug_name)
+    }
+
+    /// Frees a slot from [`Resolver::hidden_slot`] whose statement is over.
+    pub fn release_hidden_slot(&mut self, slot: u16) {
+        self.current().free_slots.push(slot);
     }
 
     /// Temporary slot number `i` of the current statement (shared with other statements).
@@ -605,7 +710,7 @@ mod tests {
             Err("cannot assign to 'g': top-level functions are constant".to_owned())
         );
         assert_eq!(
-            r.declare_local("bonus", false),
+            r.declare_local("bonus", false, None),
             Err("'bonus' is already declared in this function".to_owned())
         );
         // A nested function captures the outer local as an upvalue (once).
@@ -650,10 +755,11 @@ mod tests {
         r.end_function();
         r.end_block_local("i", prev);
         assert_eq!(r.resolve_read("i"), Ok(Some(Binding::Module(0))));
-        assert_eq!(r.hidden_slot("(for)"), Ok(2));
-        assert_eq!(r.temp_slot(1), Ok(4));
-        assert_eq!(r.temp_slot(0), Ok(3));
-        assert_eq!(r.main_scope().slot_names.len(), 5);
+        // The ended block variable's slot is reused.
+        assert_eq!(r.hidden_slot("(for)"), Ok(1));
+        assert_eq!(r.temp_slot(1), Ok(3));
+        assert_eq!(r.temp_slot(0), Ok(2));
+        assert_eq!(r.main_scope().slot_names.len(), 4);
     }
 
     #[test]
@@ -662,7 +768,7 @@ mod tests {
         let (scope, _) = collect("");
         let mut r = Resolver::new(scope, &env);
         r.begin_function();
-        r.declare_local("k", true).unwrap();
+        r.declare_local("k", true, None).unwrap();
         r.begin_function();
         assert_eq!(
             r.resolve_assign("k"),

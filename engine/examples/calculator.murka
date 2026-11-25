@@ -3,8 +3,8 @@
 # It reads a number, an operator (+ - * / // % **) and another number, prints the result
 # and starts again. An empty line (or the end of the input) quits.
 #
-# MurkaPL has no try/catch yet (planned for milestone M3), so the input is checked before it
-# is converted: float("abc") would stop the script with an error.
+# The input is checked before it is converted: float("abc") would raise an error (which a
+# try/catch could also handle).
 
 OPERATORS = ["+", "-", "*", "/", "//", "%", "**"]
 

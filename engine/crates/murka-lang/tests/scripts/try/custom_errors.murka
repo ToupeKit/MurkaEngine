@@ -1,0 +1,56 @@
+class GameError extends Error
+end
+class LevelError extends GameError
+    var level: int
+    func init(level)
+        super.init(f"level {level} is broken", level)
+        self.level = level
+    end
+end
+class SaveError extends GameError
+end
+
+func risky(kind)
+    if kind == 1 then throw LevelError(3) end
+    if kind == 2 then throw SaveError("disk full") end
+    if kind == 3 then throw "plain" end
+    return "fine"
+end
+
+for kind in range(4) do
+    try
+        print(risky(kind))
+    catch err
+        if err is LevelError then
+            print("level", err.level, err.message, err.value)
+        elif err is GameError then
+            print("game error:", err.message, type(err))
+        else
+            print("other:", err.message, type(err))
+        end
+    end
+end
+# expect: fine
+# expect: level 3 level 3 is broken 3
+# expect: game error: disk full SaveError
+# expect: other: plain Error
+
+# A user class that does not extend Error is wrapped when thrown.
+class Thing
+    func to_string() return "thing" end
+end
+try
+    throw Thing()
+catch e
+    print(e.message, e.value is Thing, e is Error)   # expect: <Thing> true true
+end
+# The trace is set where the error is thrown, not where it is created.
+made = Error("made early")
+func thrower(e)
+    throw e
+end
+try
+    thrower(made)
+catch e
+    print(e.trace[0])                 # expect: try/custom_errors.murka:50 in thrower
+end

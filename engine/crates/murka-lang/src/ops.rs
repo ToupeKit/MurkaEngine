@@ -75,8 +75,8 @@ impl CompareOp {
     }
 }
 
-/// The script-visible type name of a value (`type(v)`).
-pub fn type_name(heap: &Heap, v: Value) -> &'static str {
+/// The script-visible type name of a value (`type(v)`): the class name for instances.
+pub fn type_name(heap: &Heap, v: Value) -> &str {
     match v {
         Value::Nil => "nil",
         Value::Bool(_) => "bool",
@@ -89,6 +89,8 @@ pub fn type_name(heap: &Heap, v: Value) -> &'static str {
             Object::Range(_) => "range",
             Object::Closure(_) | Object::Native(_) | Object::BoundMethod(_) => "func",
             Object::Module(_) | Object::BuiltinModule(_) => "module",
+            Object::Class(_) => "class",
+            Object::Instance(i) => heap.class(i.class).map_or("instance", |c| c.name.as_str()),
             // Internal objects; scripts never hold them as values.
             Object::Upvalue(_) => "upvalue",
             Object::Iterator(_) => "iterator",

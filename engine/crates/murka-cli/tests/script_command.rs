@@ -93,3 +93,47 @@ fn reports_missing_files() {
         "{stderr}"
     );
 }
+
+#[test]
+fn prints_warnings_and_still_runs() {
+    let path = temp_script(
+        "warning.murka",
+        "class Player\n    health = 10\n    func hurt()\n        self.helth = 1\n    end\nend\n\
+         print(\"ran\")\n",
+    );
+    let out = murka()
+        .arg("script")
+        .arg(&path)
+        .output()
+        .expect("run murka");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(":4:14: warning: Player has no field 'helth' (did you mean 'health'?)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn uncaught_custom_errors_name_their_class() {
+    let path = temp_script(
+        "custom_error.murka",
+        "class LevelError extends Error end\nfunc load()\n    throw LevelError(\"broken\")\nend\n\
+         try\n    load()\ncatch e\n    throw e\nend\n",
+    );
+    let out = murka()
+        .args(["script", "--no-timeout"])
+        .arg(&path)
+        .output()
+        .expect("run murka");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // A rethrown error keeps the location where it was first raised.
+    assert!(
+        stderr.contains(":3:5: runtime error: LevelError: broken"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(":3 in load\n"), "{stderr}");
+    assert!(stderr.contains(":6 in <module>\n"), "{stderr}");
+}

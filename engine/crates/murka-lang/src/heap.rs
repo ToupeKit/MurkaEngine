@@ -15,7 +15,8 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::bytecode::{FunctionProto, ModuleProto};
+use crate::bytecode::{FunctionProto, LockType, ModuleProto};
+use crate::diagnostic::TraceEntry;
 use crate::map::{Key, MapObj};
 use crate::value::{GcRef, Value};
 
@@ -170,11 +171,85 @@ pub struct BuiltinModule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeId(pub u32);
 
-/// A built-in method taken as a value (`f = xs.push`): the receiver plus the method.
+/// The function of a bound method.
+#[derive(Clone, Copy, Debug)]
+pub enum BoundTarget {
+    /// A built-in method of lists, maps or strings.
+    Native(NativeId),
+    /// A class method (a closure or native function value).
+    Func(Value),
+}
+
+/// A method taken as a value (`f = xs.push`, `f = player.hit`): the receiver plus the method.
 #[derive(Clone, Copy, Debug)]
 pub struct BoundMethod {
     pub receiver: Value,
-    pub method: NativeId,
+    pub method: BoundTarget,
+}
+
+/// An engine class registered by the host (§24.2). Reserved: engine classes come with the
+/// native interface (milestones M4/M5); no class has one yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NativeClassId(pub u32);
+
+/// The engine object behind an instance of a class with a native base (§24.2), opaque to
+/// the VM. Reserved like [`NativeClassId`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NativeHandle(pub u64);
+
+/// A field slot of a class (§21.3). Inherited fields come first.
+#[derive(Clone, Debug)]
+pub struct FieldDesc {
+    /// Interned field name.
+    pub name: GcRef,
+    pub lock: Option<LockType>,
+    /// The class that declared the field.
+    pub owner: GcRef,
+}
+
+/// A method or constant of a class, with the class that declared it.
+#[derive(Clone, Copy, Debug)]
+pub struct Member {
+    pub value: Value,
+    pub owner: GcRef,
+}
+
+/// A class (§21.3). Methods and constants of the parents are copied into the child when it
+/// is created, so lookups never walk the parent chain; `super` starts from `superclass`.
+#[derive(Debug)]
+pub struct ClassObj {
+    pub name: String,
+    pub superclass: Option<GcRef>,
+    /// Engine base class, inherited from the parent (always `None` until engine classes
+    /// exist).
+    pub native_base: Option<NativeClassId>,
+    /// The module that declared the class; class names in its field locks are looked up
+    /// there.
+    pub module: GcRef,
+    pub fields: Vec<FieldDesc>,
+    /// Interned name to index into `fields` and into the instances' field slots.
+    pub field_index: HashMap<GcRef, u16>,
+    pub methods: HashMap<GcRef, Member>,
+    pub constants: HashMap<GcRef, Member>,
+    /// Closure that stores this class's declared field defaults into a new instance.
+    pub field_init: Option<GcRef>,
+    /// Bit `i` is set when the class (or a parent) defines engine callback `i` (see
+    /// `vm::CALLBACK_NAMES`), so the engine skips calls into the VM for undefined ones.
+    pub callback_mask: u32,
+}
+
+/// An instance of a class.
+#[derive(Debug)]
+pub struct InstanceObj {
+    pub class: GcRef,
+    /// One value per entry of the class's `fields`.
+    pub fields: Vec<Value>,
+    /// Engine object of an instance whose class has a native base (reserved, always `None`).
+    pub native: Option<NativeHandle>,
+    /// For `Error` instances: where the error was first raised. Kept here (not only as the
+    /// script-visible `trace` list of strings) so an error that is caught, rethrown and
+    /// finally not caught is still reported with its original locations.
+    pub origin: Option<Box<Vec<TraceEntry>>>,
 }
 
 /// `range(start, stop, step)`: immutable, `step != 0`.
@@ -260,6 +335,8 @@ pub enum Object {
     BoundMethod(BoundMethod),
     Range(RangeObj),
     Iterator(IterObj),
+    Class(ClassObj),
+    Instance(InstanceObj),
 }
 
 impl Object {
@@ -273,6 +350,16 @@ impl Object {
             Object::Module(m) => (m.vars.len() + m.constants.len()) * VALUE + m.path.len(),
             Object::BuiltinModule(m) => m.members.len() * (VALUE + 32),
             Object::Closure(c) => c.upvalues.len() * std::mem::size_of::<GcRef>(),
+            Object::Class(c) => {
+                c.name.len() + (c.fields.len() + c.methods.len() + c.constants.len()) * 48
+            }
+            Object::Instance(i) => {
+                i.fields.capacity() * VALUE
+                    + i.origin.as_ref().map_or(0, |t| {
+                        t.len() * std::mem::size_of::<TraceEntry>()
+                            + t.iter().map(|e| e.function.len()).sum::<usize>()
+                    })
+            }
             Object::Upvalue(_)
             | Object::Native(_)
             | Object::BoundMethod(_)
@@ -518,6 +605,57 @@ impl Heap {
         }
     }
 
+    pub fn class(&self, r: GcRef) -> Option<&ClassObj> {
+        match self.get(r) {
+            Object::Class(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn class_mut(&mut self, r: GcRef) -> Option<&mut ClassObj> {
+        match self.get_mut(r) {
+            Object::Class(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn instance(&self, r: GcRef) -> Option<&InstanceObj> {
+        match self.get(r) {
+            Object::Instance(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    pub fn instance_mut(&mut self, r: GcRef) -> Option<&mut InstanceObj> {
+        match self.get_mut(r) {
+            Object::Instance(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// True if class `class` is `ancestor` or inherits from it.
+    pub fn is_subclass(&self, class: GcRef, ancestor: GcRef) -> bool {
+        let mut current = Some(class);
+        while let Some(c) = current {
+            if c == ancestor {
+                return true;
+            }
+            current = self.class(c).and_then(|c| c.superclass);
+        }
+        false
+    }
+
+    /// True if `v` is an instance of `class` or of a subclass.
+    pub fn is_instance_of(&self, v: Value, class: GcRef) -> bool {
+        match v {
+            Value::Obj(r) => match self.get(r) {
+                Object::Instance(i) => self.is_subclass(i.class, class),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// The key to look `v` up with, or `None` if no map can contain it (nil, NaN, or a string
     /// that is not interned: every string key in a map is interned).
     pub fn lookup_key(&self, v: Value) -> Option<Key> {
@@ -598,7 +736,30 @@ impl Heap {
                     children.extend_from_slice(&m.constants);
                 }
                 Object::BuiltinModule(m) => children.extend(m.members.values().copied()),
-                Object::BoundMethod(b) => children.push(b.receiver),
+                Object::BoundMethod(b) => {
+                    children.push(b.receiver);
+                    if let BoundTarget::Func(f) = b.method {
+                        children.push(f);
+                    }
+                }
+                Object::Class(c) => {
+                    children.push(Value::Obj(c.module));
+                    children.extend(c.superclass.map(Value::Obj));
+                    children.extend(c.field_init.map(Value::Obj));
+                    for f in &c.fields {
+                        children.push(Value::Obj(f.name));
+                        children.push(Value::Obj(f.owner));
+                    }
+                    for (&name, m) in c.methods.iter().chain(c.constants.iter()) {
+                        children.push(Value::Obj(name));
+                        children.push(m.value);
+                        children.push(Value::Obj(m.owner));
+                    }
+                }
+                Object::Instance(i) => {
+                    children.push(Value::Obj(i.class));
+                    children.extend_from_slice(&i.fields);
+                }
                 Object::Iterator(it) => children.push(Value::Obj(match it.state {
                     IterState::List { list, .. } => list,
                     IterState::Map { map, .. } => map,
@@ -767,7 +928,7 @@ mod tests {
         }));
         let bound = h.alloc(Object::BoundMethod(BoundMethod {
             receiver: Value::Obj(it),
-            method: NativeId(0),
+            method: BoundTarget::Native(NativeId(0)),
         }));
         let proto = Rc::new(FunctionProto::empty("f", crate::source::SourceId(0)));
         let module = empty_module(&mut h);
@@ -799,13 +960,7 @@ mod tests {
     }
 
     fn empty_module(h: &mut Heap) -> GcRef {
-        let proto = Rc::new(ModuleProto {
-            source: crate::source::SourceId(0),
-            main: Rc::new(FunctionProto::empty("<module>", crate::source::SourceId(0))),
-            functions: Vec::new(),
-            constants: Vec::new(),
-            module_vars: Vec::new(),
-        });
+        let proto = Rc::new(ModuleProto::empty(crate::source::SourceId(0)));
         h.alloc(Object::Module(ModuleObj {
             path: "m".into(),
             proto,
@@ -819,11 +974,8 @@ mod tests {
         let mut h = heap();
         let s = h.alloc_string("kept");
         let proto = Rc::new(ModuleProto {
-            source: crate::source::SourceId(0),
-            main: Rc::new(FunctionProto::empty("<module>", crate::source::SourceId(0))),
-            functions: Vec::new(),
-            constants: Vec::new(),
             module_vars: vec!["x".into()],
+            ..ModuleProto::empty(crate::source::SourceId(0))
         });
         let m = h.alloc(Object::Module(ModuleObj {
             path: "m".into(),
@@ -893,5 +1045,72 @@ mod tests {
         assert_eq!(s.char_at(1), Some('о'));
         assert_eq!(s.char_at(3), None);
         assert_eq!(t.byte_offset(2), 2);
+    }
+
+    #[test]
+    fn classes_and_instances_are_traced() {
+        let mut h = heap();
+        let module = empty_module(&mut h);
+        let name = h.intern("hp");
+        let method_name = h.intern("m");
+        let class = h.alloc(Object::Class(ClassObj {
+            name: "P".into(),
+            superclass: None,
+            native_base: None,
+            module,
+            fields: Vec::new(),
+            field_index: HashMap::new(),
+            methods: HashMap::new(),
+            constants: HashMap::new(),
+            field_init: None,
+            callback_mask: 0,
+        }));
+        let proto = Rc::new(FunctionProto::empty("P.m", crate::source::SourceId(0)));
+        let method = h.alloc(Object::Closure(Closure {
+            proto,
+            module,
+            upvalues: Box::new([]),
+        }));
+        if let Some(c) = h.class_mut(class) {
+            c.fields.push(FieldDesc {
+                name,
+                lock: None,
+                owner: class,
+            });
+            c.field_index.insert(name, 0);
+            c.methods.insert(
+                method_name,
+                Member {
+                    value: Value::Obj(method),
+                    owner: class,
+                },
+            );
+        }
+        let child = h.alloc(Object::Class(ClassObj {
+            name: "C".into(),
+            superclass: Some(class),
+            native_base: None,
+            module,
+            fields: Vec::new(),
+            field_index: HashMap::new(),
+            methods: HashMap::new(),
+            constants: HashMap::new(),
+            field_init: None,
+            callback_mask: 0,
+        }));
+        let value = h.alloc_string("field value");
+        let inst = h.alloc(Object::Instance(InstanceObj {
+            class: child,
+            fields: vec![Value::Obj(value)],
+            native: None,
+            origin: None,
+        }));
+        assert!(h.is_instance_of(Value::Obj(inst), class));
+        assert!(!h.is_subclass(class, child));
+        // Instance, both classes, the module, two names, the method and the field value.
+        collect(&mut h, &[Value::Obj(inst)]);
+        assert_eq!(h.stats().live_objects, 8);
+        collect(&mut h, &[]);
+        assert_eq!(h.stats().live_objects, 0);
     }
 }

@@ -1,0 +1,48 @@
+func try_set(f)
+    try
+        f()
+        return "ok"
+    catch e
+        return e.message
+    end
+end
+class Foo
+end
+class Bar extends Foo
+end
+func fn1() end
+
+# each lock type x values: use params for runtime checks
+func p_int(x: int) return x end
+func p_float(x: float) return x end
+func p_bool(x: bool) return x end
+func p_string(x: string) return x end
+func p_list(x: list) return x end
+func p_map(x: map) return x end
+func p_func(x: func) return x end
+func p_any(x: any) return x end
+func p_foo(x: Foo) return x end
+
+vals = [1, 1.5, true, "s", [1], {a: 1}, fn1, nil, Foo(), Bar(), Foo]
+names = ["int", "float", "bool", "string", "list", "map", "func", "any", "Foo"]
+fns = [p_int, p_float, p_bool, p_string, p_list, p_map, p_func, p_any, p_foo]
+for fi in range(len(fns)) do
+    row = ""
+    for v in vals do
+        f = fns[fi]
+        r = try_set(func()
+            f(v)
+        end)
+        if r == "ok" then row += "1" else row += "0" end
+    end
+    print(names[fi], row)
+end
+# expect: int 10000000000
+# expect: float 11000000000
+# expect: bool 00100000000
+# expect: string 00010000000
+# expect: list 00001001000
+# expect: map 00000101000
+# expect: func 00000011000
+# expect: any 11111111111
+# expect: Foo 00000001110

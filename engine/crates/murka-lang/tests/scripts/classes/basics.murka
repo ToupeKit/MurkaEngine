@@ -1,0 +1,54 @@
+# Fields, defaults per instance, methods, init, constants, bound methods (§9).
+class Player
+    var speed: float = 200
+    hp = 100
+    name_tag = ""
+    items = []
+    const MAX_HP = 100
+
+    func init(name)
+        self.name_tag = name
+    end
+
+    func hit(amount: int)
+        self.hp -= amount
+        return self.hp
+    end
+
+    func heal()
+        self.hp = Player.MAX_HP
+        return self.MAX_HP
+    end
+end
+
+p = Player("hero")
+print(p.name_tag, p.hp, p.speed)        # expect: hero 100 200.0
+print(p.hit(30))                         # expect: 70
+print(p.heal(), p.hp)                    # expect: 100 100
+print(Player.MAX_HP, p.MAX_HP)           # expect: 100 100
+
+# Defaults are evaluated per instance: every player has its own list.
+q = Player("other")
+p.items.push("sword")
+print(p.items, q.items)                  # expect: ["sword"] []
+
+# A bound method remembers its receiver.
+f = p.hit
+print(f(10), p.hp)                       # expect: 90 90
+g = q.hit
+print(g(1), q.hp, p.hp)                  # expect: 99 99 90
+
+print(type(p), type(Player), type(f))    # expect: Player class func
+print(Player, f)                         # expect: <class Player> <func Player.hit>
+print(p)                                 # expect: <Player>
+print([p], {k: p})                       # expect: [<Player>] {"k": <Player>}
+print(p == p, p == q)                    # expect: true false
+
+# A class without init takes no arguments; fields can be set after construction.
+class Point
+    x = 0
+    y = 0
+end
+pt = Point()
+pt.x = 3
+print(pt.x, pt.y)                        # expect: 3 0

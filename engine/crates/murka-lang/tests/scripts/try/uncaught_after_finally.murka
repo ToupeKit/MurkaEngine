@@ -1,0 +1,8 @@
+func work()
+    try
+        throw Error("bad thing")      # expect-runtime-error: bad thing
+    finally
+        print("cleanup")              # expect: cleanup
+    end
+end
+work()

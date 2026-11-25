@@ -1,1 +1,0 @@
-var x: int = 1  # expect-error: 1: type-locked variables are not supported yet (planned for milestone M3)

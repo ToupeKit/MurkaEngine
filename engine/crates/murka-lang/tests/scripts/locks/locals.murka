@@ -1,0 +1,89 @@
+# Locked locals and module variables (§5): defaults, int-to-float widening, checks.
+var count: int
+var ratio: float
+var flag: bool
+var label: string
+var items: list
+var table: map
+var callback: func
+var anything: any
+print(count, ratio, flag, label == "", items, table, callback, anything)  # expect: 0 0.0 false true nil nil nil nil
+
+var speed: float = 200
+print(speed, type(speed))         # expect: 200.0 float
+speed = 3
+print(speed)                      # expect: 3.0
+speed += 1
+print(speed)                      # expect: 4.0
+anything = "x"
+anything = 1
+items = [1]
+items = nil
+callback = print
+callback = func() end
+table = {}
+
+func local_locks(v)
+    var n: int = 1
+    var f: float = v
+    var s: string = "a"
+    n += 2
+    s += "b"
+    return [n, f, s]
+end
+print(local_locks(2))             # expect: [3, 2.0, "ab"]
+
+# A function assigning a locked module variable is checked too (declared further down).
+func set_hp(v)
+    hp = v
+end
+var hp: int = 10
+set_hp(20)
+print(hp)                         # expect: 20
+try
+    set_hp("full")
+catch e
+    print(e.message)              # expect: cannot assign string to 'hp' (locked to int)
+end
+try
+    set_hp(nil)
+catch e
+    print(e.message)              # expect: cannot assign nil to 'hp' (locked to int)
+end
+try
+    set_hp(1.5)
+catch e
+    print(e.message)              # expect: cannot assign float to 'hp' (locked to int)
+end
+
+# Through a closure.
+func make()
+    var total: int = 0
+    return func(x)
+        total = x
+        return total
+    end
+end
+setter = make()
+print(setter(5))                  # expect: 5
+try
+    setter("five")
+catch e
+    print(e.message)              # expect: cannot assign string to 'total' (locked to int)
+end
+
+# Parallel assignment checks every target.
+var a: int = 0
+var b: string = ""
+func swap_in(x, y)
+    a, b = x, y
+end
+swap_in(1, "s")
+print(a, b)                       # expect: 1 s
+try
+    swap_in("s", 1)
+catch e
+    print(e.message)              # expect: cannot assign string to 'a' (locked to int)
+end
+const LIMIT: float = 10
+print(LIMIT)                      # expect: 10.0

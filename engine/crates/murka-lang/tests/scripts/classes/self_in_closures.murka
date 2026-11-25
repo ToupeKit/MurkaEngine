@@ -1,0 +1,14 @@
+class Counter
+    n = 0
+    func make()
+        return func()
+            self.n += 1
+            return self.n
+        end
+    end
+end
+c = Counter()
+inc = c.make()
+inc()
+inc()
+print(c.n, inc())          # expect: 2 3

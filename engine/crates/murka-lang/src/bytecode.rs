@@ -115,6 +115,168 @@ pub enum Instr {
     /// Advances the iterator in local slot `.0`: pushes the loop variables (one or two), or
     /// jumps by `.1` when the loop is done.
     IterNext(u16, i32),
+
+    // Type locks (§5, §21.5).
+    /// Checks the value on top against the module's type check number `.0` and replaces it
+    /// with the stored form (an int becomes a float for `float`).
+    CheckType(u32),
+
+    // Classes (§9, §21.3).
+    /// Pops the constants of class prototype number `.0` (and, below them, the superclass if
+    /// the class has one) and pushes the new class.
+    MakeClass(u32),
+    /// `super.name` as a value: pops the lexically enclosing class, then `self`, and pushes a
+    /// bound method of the parent class's method.
+    GetSuper(u32),
+    /// `super.name(args)`: `self` is below the `.1` arguments, the enclosing class on top.
+    SuperInvoke(u32, u8),
+    /// `value is <built-in type>` (pops the value).
+    IsType(TypeTag),
+    /// `value is Class` (pops the class, then the value).
+    IsInstance,
+
+    // Errors (§12).
+    /// Starts a `try` block: an error raised before the matching `TryEnd` resumes at the
+    /// handler (`.0` past the next instruction) with the error object pushed.
+    TryBegin(i32),
+    TryEnd,
+    /// Pops a value and raises it as an error.
+    Throw,
+}
+
+/// The built-in type names that `is` understands (§6.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeTag {
+    Nil,
+    Bool,
+    Int,
+    Float,
+    Str,
+    List,
+    Map,
+    Func,
+    Range,
+    Any,
+}
+
+impl TypeTag {
+    pub fn from_name(name: &str) -> Option<TypeTag> {
+        Some(match name {
+            "nil" => TypeTag::Nil,
+            "bool" => TypeTag::Bool,
+            "int" => TypeTag::Int,
+            "float" => TypeTag::Float,
+            "string" => TypeTag::Str,
+            "list" => TypeTag::List,
+            "map" => TypeTag::Map,
+            "func" => TypeTag::Func,
+            "range" => TypeTag::Range,
+            "any" => TypeTag::Any,
+            _ => return None,
+        })
+    }
+}
+
+/// How a class named in a type lock is found at run time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassBinding {
+    /// A module variable of the module that declares the lock.
+    Module(u32),
+    /// A prelude value (for example the built-in `Error`).
+    Prelude(u32),
+}
+
+/// A class used as a lock type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassLock {
+    pub name: Rc<str>,
+    pub binding: ClassBinding,
+}
+
+/// The type a variable, field or parameter is locked to (§5.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LockType {
+    Int,
+    Float,
+    Bool,
+    Str,
+    List,
+    Map,
+    Func,
+    Any,
+    Class(ClassLock),
+}
+
+impl LockType {
+    /// The built-in lock types by name (class names are resolved by the compiler).
+    pub fn builtin(name: &str) -> Option<LockType> {
+        Some(match name {
+            "int" => LockType::Int,
+            "float" => LockType::Float,
+            "bool" => LockType::Bool,
+            "string" => LockType::Str,
+            "list" => LockType::List,
+            "map" => LockType::Map,
+            "func" => LockType::Func,
+            "any" => LockType::Any,
+            _ => return None,
+        })
+    }
+
+    /// The name used in source and in error messages.
+    pub fn name(&self) -> &str {
+        match self {
+            LockType::Int => "int",
+            LockType::Float => "float",
+            LockType::Bool => "bool",
+            LockType::Str => "string",
+            LockType::List => "list",
+            LockType::Map => "map",
+            LockType::Func => "func",
+            LockType::Any => "any",
+            LockType::Class(c) => &c.name,
+        }
+    }
+
+    /// Primitive types never hold `nil`; reference types (and `any`) may.
+    pub fn is_primitive(&self) -> bool {
+        matches!(
+            self,
+            LockType::Int | LockType::Float | LockType::Bool | LockType::Str
+        )
+    }
+}
+
+/// One store into a locked variable or parameter: the name for the error message and the
+/// lock. Referenced by `Instr::CheckType`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeCheck {
+    pub name: String,
+    pub lock: LockType,
+}
+
+/// A field declared in a class body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldProto {
+    pub name: String,
+    pub lock: Option<LockType>,
+}
+
+/// Compiler output for one `class` declaration, used by `Instr::MakeClass`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassProto {
+    pub name: String,
+    /// The superclass value is on the stack below the constants.
+    pub has_super: bool,
+    /// Fields declared in this class (not inherited ones), in source order.
+    pub fields: Vec<FieldProto>,
+    /// Function (`Name.<fields>`) that stores the declared default values into a new
+    /// instance; `None` when no field of this class has a default expression.
+    pub field_init: Option<u32>,
+    /// Methods: name and function index. They capture nothing (classes are top level only).
+    pub methods: Vec<(String, u32)>,
+    /// Constant names; their values are on the stack, in this order.
+    pub constants: Vec<String>,
 }
 
 // Keeps dispatch cache-friendly (§20.2).
@@ -219,9 +381,29 @@ pub struct ModuleProto {
     pub constants: Vec<Constant>,
     /// Names of the module-level variables, indexed by `GetModule`/`SetModule`.
     pub module_vars: Vec<String>,
+    /// Class declarations, referenced by `Instr::MakeClass`.
+    pub classes: Vec<ClassProto>,
+    /// Type lock checks, referenced by `Instr::CheckType`.
+    pub type_checks: Vec<TypeCheck>,
+    /// Compile warnings of a module that compiled successfully.
+    pub warnings: Vec<crate::diagnostic::Diagnostic>,
 }
 
 impl ModuleProto {
+    /// A module with no code (for tests).
+    pub fn empty(source: SourceId) -> Self {
+        ModuleProto {
+            source,
+            main: Rc::new(FunctionProto::empty("<module>", source)),
+            functions: Vec::new(),
+            constants: Vec::new(),
+            module_vars: Vec::new(),
+            classes: Vec::new(),
+            type_checks: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
     /// A readable listing of all code, for debugging and tests.
     pub fn disassemble(&self) -> String {
         let mut out = String::new();
@@ -247,7 +429,12 @@ fn disassemble_function(out: &mut String, f: &FunctionProto, module: &ModuleProt
         let line = f.lines.span_at(i as u32).line;
         let _ = write!(out, "{i:4} {line:4}  {instr:?}");
         match *instr {
-            Instr::Const(c) | Instr::GetField(c) | Instr::SetField(c) | Instr::Invoke(c, _) => {
+            Instr::Const(c)
+            | Instr::GetField(c)
+            | Instr::SetField(c)
+            | Instr::Invoke(c, _)
+            | Instr::GetSuper(c)
+            | Instr::SuperInvoke(c, _) => {
                 if let Some(k) = module.constants.get(c as usize) {
                     let _ = write!(out, "  ; {k:?}");
                 }
@@ -270,6 +457,19 @@ fn disassemble_function(out: &mut String, f: &FunctionProto, module: &ModuleProt
             }
             Instr::IterNext(_, o) => {
                 let _ = write!(out, "  ; done -> {}", i as i64 + 1 + i64::from(o));
+            }
+            Instr::TryBegin(o) => {
+                let _ = write!(out, "  ; handler -> {}", i as i64 + 1 + i64::from(o));
+            }
+            Instr::CheckType(c) => {
+                if let Some(check) = module.type_checks.get(c as usize) {
+                    let _ = write!(out, "  ; {}: {}", check.name, check.lock.name());
+                }
+            }
+            Instr::MakeClass(c) => {
+                if let Some(class) = module.classes.get(c as usize) {
+                    let _ = write!(out, "  ; {}", class.name);
+                }
             }
             _ => {}
         }

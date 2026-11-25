@@ -1,0 +1,4 @@
+class Player
+    hp = 1
+end
+x = Player().speed                # expect-runtime-error: Player has no field or method 'speed'

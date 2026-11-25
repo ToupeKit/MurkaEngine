@@ -1,0 +1,39 @@
+class Enemy
+    hp = 1
+end
+class Boss extends Enemy
+end
+class Player
+    var speed: float = 200
+    var lives: int
+    var name: string
+    var target: Enemy = nil
+    var on_hit: func
+end
+p = Player()
+print(p.speed, p.lives, p.name == "", p.target, p.on_hit)   # expect: 200.0 0 true nil nil
+p.speed = 5
+print(p.speed)                    # expect: 5.0
+p.target = Enemy()
+p.target = Boss()                 # a subclass fits
+p.target = nil
+print(p.target)                   # expect: nil
+var e: Error = nil
+e = Error("x")
+print(e.message)                  # expect: x
+try
+    p.target = Player()
+catch err
+    print(err.message)            # expect: cannot assign Player to 'target' (locked to Enemy)
+end
+try
+    p.lives = "many"
+catch err
+    print(err.message)            # expect: cannot assign string to 'lives' (locked to int)
+end
+try
+    p.on_hit = 1
+catch err
+    print(err.message)            # expect: cannot assign int to 'on_hit' (locked to func)
+end
+p.speed = "fast"                  # expect-runtime-error: cannot assign string to 'speed' (locked to float)

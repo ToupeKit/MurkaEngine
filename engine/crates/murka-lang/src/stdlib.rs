@@ -72,24 +72,25 @@ pub(crate) fn expect_list<H>(
 }
 
 /// `print(a, b, ...)`: the `str()` forms separated by spaces, then a newline.
-fn print<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
+fn print<H>(vm: &mut Vm<H>, host: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
     let mut line = String::new();
     for (i, &arg) in args.iter().enumerate() {
         if i > 0 {
             line.push(' ');
         }
-        line.push_str(&vm.display(arg));
+        line.push_str(&vm.str_value(host, arg)?);
     }
     line.push('\n');
     vm.write_output(&line);
     Ok(Value::Nil)
 }
 
-fn str_<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
+/// `str(x)`: instances whose class defines `to_string()` are converted by calling it (§9.3).
+fn str_<H>(vm: &mut Vm<H>, host: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
     if vm.as_str(args[0]).is_some() {
         return Ok(args[0]);
     }
-    let text = vm.display(args[0]);
+    let text = vm.str_value(host, args[0])?;
     vm.new_string(text)
 }
 
@@ -144,8 +145,8 @@ fn float<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeE
 }
 
 fn type_<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
-    let name = vm.type_name(args[0]);
-    Ok(vm.intern(name))
+    let name = vm.type_name(args[0]).to_owned();
+    Ok(vm.intern(&name))
 }
 
 /// `len(x)`: characters of a string (§11.2), items of a list, entries of a map, values of a

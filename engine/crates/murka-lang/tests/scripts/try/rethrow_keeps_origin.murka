@@ -1,0 +1,13 @@
+class LevelError extends Error
+end
+func load()
+    throw LevelError("broken")        # expect-runtime-error: LevelError: broken
+end
+try
+    load()
+catch e
+    if e is LevelError then
+        print("filtering")            # expect: filtering
+        throw e
+    end
+end

@@ -1,0 +1,70 @@
+n = 0
+func deep()
+    try
+        try
+            try
+                try
+                    try
+                        try
+                            try
+                                try
+                                    return 1
+                                finally
+                                    try
+                                        throw "x"
+                                    catch e
+                                        n += 1
+                                    end
+                                end
+                            finally
+                                try
+                                    throw "x"
+                                catch e
+                                    n += 1
+                                end
+                            end
+                        finally
+                            try
+                                throw "x"
+                            catch e
+                                n += 1
+                            end
+                        end
+                    finally
+                        try
+                            throw "x"
+                        catch e
+                            n += 1
+                        end
+                    end
+                finally
+                    try
+                        throw "x"
+                    catch e
+                        n += 1
+                    end
+                end
+            finally
+                try
+                    throw "x"
+                catch e
+                    n += 1
+                end
+            end
+        finally
+            try
+                throw "x"
+            catch e
+                n += 1
+            end
+        end
+    finally
+        try
+            throw "x"
+        catch e
+            n += 1
+        end
+    end
+end
+print(deep(), n)
+# expect: 1 8

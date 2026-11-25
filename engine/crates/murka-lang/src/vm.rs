@@ -8,16 +8,27 @@
 //! calls. It never runs inside a native function, except while that native calls back into
 //! the VM with [`Vm::call`]: such a native must keep the values it still needs reachable
 //! (on the stack as its arguments, or with [`Vm::root`]).
+//!
+//! Errors (§12): a runtime error becomes an `Error` object where it is raised (with its
+//! trace), and the innermost `try` handler of the running dispatch loop receives it. Without
+//! one, it leaves the loop as a [`ScriptError`]. A native that called back into the VM passes
+//! such an error on with `?`, and the dispatch loop that called the native raises the same
+//! `Error` object again, so a `try` around `xs.sort(key)` catches errors of the key function.
+//! A script timeout (§21.6) skips every handler.
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use crate::bytecode::{Constant, FunctionProto, Instr};
-use crate::compiler::compile;
-use crate::diagnostic::{MurkaError, ScriptError, TraceEntry};
+use crate::bytecode::Constant;
+use crate::bytecode::{
+    ClassBinding, ClassLock, FunctionProto, Instr, LockType, ModuleProto, TypeTag,
+};
+use crate::compiler::{compile, lock_error};
+use crate::diagnostic::{Diagnostic, MurkaError, ScriptError, TraceEntry};
 use crate::heap::{
-    BoundMethod, BuiltinModule, Closure, GcConfig, Heap, HeapStats, IterObj, IterState, ModuleObj,
-    NativeId, Object, Upvalue,
+    BoundMethod, BoundTarget, BuiltinModule, ClassObj, Closure, FieldDesc, GcConfig, Heap,
+    HeapStats, InstanceObj, IterObj, IterState, Member, ModuleObj, NativeId, Object, Upvalue,
 };
 use crate::io::{InputSource, OutputSink, SourceLoader, StdoutSink};
 use crate::map::MapObj;
@@ -28,12 +39,16 @@ use crate::source::SourceMap;
 use crate::value::{GcRef, Value, format_float};
 
 /// An error raised by a native function. The VM adds the location and trace.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct RuntimeError {
     pub message: String,
     /// Frames of a script call made by the native that failed (innermost first), so the
     /// final trace shows where the error really happened. Empty for the native's own errors.
     pub trace: Vec<TraceEntry>,
+    /// The `Error` object of a failed nested script call, raised again unchanged.
+    pub(crate) error_value: Option<Value>,
+    /// False for a script timeout.
+    pub(crate) catchable: bool,
 }
 
 impl RuntimeError {
@@ -41,16 +56,53 @@ impl RuntimeError {
         RuntimeError {
             message: message.into(),
             trace: Vec::new(),
+            error_value: None,
+            catchable: true,
         }
     }
 }
 
-/// Lets a native pass on the error of a [`Vm::call`] with `?`, keeping its trace.
+/// Lets a native pass on the error of a [`Vm::call`] with `?`, keeping its `Error` object,
+/// its trace and whether it can be caught.
 impl From<ScriptError> for RuntimeError {
     fn from(e: ScriptError) -> Self {
         RuntimeError {
             message: e.message,
             trace: e.trace,
+            error_value: Some(e.error_value).filter(|v| !v.is_nil()),
+            catchable: e.catchable,
+        }
+    }
+}
+
+/// An error on its way to a handler, before it is an `Error` object.
+pub(crate) enum Raise {
+    /// A VM or native error message; becomes a new `Error` with the current trace.
+    Message(String),
+    /// `throw value`, or the `Error` object of a failed nested call.
+    Value(Value),
+    /// A message with a trace that a native already collected.
+    Traced(Box<(String, Vec<TraceEntry>)>),
+    /// A script timeout: skips every handler (§21.6). An empty trace means "here".
+    Uncatchable(Box<(String, Vec<TraceEntry>)>),
+}
+
+impl From<String> for Raise {
+    fn from(message: String) -> Self {
+        Raise::Message(message)
+    }
+}
+
+impl From<RuntimeError> for Raise {
+    fn from(e: RuntimeError) -> Self {
+        if !e.catchable {
+            Raise::Uncatchable(Box::new((e.message, e.trace)))
+        } else if let Some(v) = e.error_value {
+            Raise::Value(v)
+        } else if e.trace.is_empty() {
+            Raise::Message(e.message)
+        } else {
+            Raise::Traced(Box::new((e.message, e.trace)))
         }
     }
 }
@@ -90,6 +142,9 @@ impl MethodOwner {
     }
 }
 
+/// The engine callbacks a class may define (§24.3), in `callback_mask` bit order.
+pub const CALLBACK_NAMES: [&str; 5] = ["ready", "update", "physics_update", "draw", "input"];
+
 /// VM settings.
 #[derive(Clone, Copy, Debug)]
 pub struct VmConfig {
@@ -105,6 +160,12 @@ pub struct VmConfig {
     /// Seed of the `random` module; `None` seeds from the clock (games differ per run,
     /// tests call `random.seed(n)`).
     pub random_seed: Option<u64>,
+    /// Longest a top-level call (one host call into the VM: a module's top-level code or one
+    /// engine callback) may run before an uncatchable "script timeout" error (§21.6).
+    /// `None` disables the check (exported games).
+    pub script_timeout: Option<Duration>,
+    /// The clock is read every this many backward jumps and calls.
+    pub timeout_check_interval: u32,
 }
 
 impl Default for VmConfig {
@@ -115,6 +176,8 @@ impl Default for VmConfig {
             max_source_bytes: 16 * 1024 * 1024,
             gc: GcConfig::default(),
             random_seed: None,
+            script_timeout: None,
+            timeout_check_interval: 65_536,
         }
     }
 }
@@ -123,16 +186,37 @@ impl Default for VmConfig {
 #[derive(Debug, PartialEq, Eq)]
 pub struct RootHandle(usize);
 
+/// How a frame's return is handled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameKind {
+    Normal,
+    /// `init` called by a construction: the call's result is `self`, not the return value.
+    Constructor,
+    /// A class's field initializer during a construction: the result is dropped.
+    FieldInit,
+}
+
 struct CallFrame {
     closure: GcRef,
     // Cached from the closure so the dispatch loop does not look them up per instruction.
     proto: Rc<FunctionProto>,
     module: GcRef,
     ip: usize,
-    /// Stack index of slot 0 (the callee).
+    /// Stack index of slot 0 (the callee, or `self` in a method).
     base: usize,
     /// Number of arguments the caller passed (for default parameters).
     argc: usize,
+    kind: FrameKind,
+}
+
+/// An active `try` block (§21.1).
+#[derive(Clone, Copy, Debug)]
+struct TryHandler {
+    /// `frames.len()` when the block started: the handler belongs to the top frame then.
+    frame_depth: usize,
+    /// The stack is cut back to this height before the handler runs.
+    stack_height: usize,
+    handler_ip: usize,
 }
 
 /// One thread of script execution. v0.1 has exactly one; the struct exists so coroutines can
@@ -143,6 +227,7 @@ struct Fiber {
     frames: Vec<CallFrame>,
     /// Upvalues that still point at stack slots, sorted by slot (§21.2).
     open_upvalues: Vec<GcRef>,
+    handlers: Vec<TryHandler>,
 }
 
 /// What a call instruction started.
@@ -152,6 +237,45 @@ enum CallOutcome {
     /// A native ran; its result is on the stack in place of the callee.
     Done,
 }
+
+/// What a re-entrant call runs.
+enum Target {
+    Func(Value),
+    /// A method by (interned) name on a receiver.
+    Method(Value, Value),
+    /// A method function with its receiver.
+    Bound(Value, Value),
+}
+
+/// A member found on an instance (§21.3 lookup order).
+enum Lookup {
+    Field(Value),
+    Method(Value),
+    Constant(Value),
+    Missing,
+}
+
+/// The built-in classes, written in MurkaPL and compiled when the VM is created. The order
+/// of `Error`'s fields is fixed (see [`ERROR_MESSAGE`]).
+const CORE_SOURCE: &str = "\
+class Error
+    var message: string
+    var value: any
+    var trace: list
+
+    func init(message = \"\", value = nil)
+        self.message = str(message)
+        self.value = value
+    end
+
+    func to_string()
+        return self.message
+    end
+end
+";
+const ERROR_MESSAGE: usize = 0;
+const ERROR_VALUE: usize = 1;
+const ERROR_TRACE: usize = 2;
 
 pub struct Vm<H> {
     config: VmConfig,
@@ -166,10 +290,17 @@ pub struct Vm<H> {
     methods: HashMap<(MethodOwner, GcRef), NativeId>,
     method_names: Vec<(MethodOwner, String)>,
     /// Values the VM itself keeps alive: method names (so the interned copies stay
-    /// canonical) and the one-character ASCII strings.
+    /// canonical), the one-character ASCII strings, the core module and its classes.
     permanent: Vec<Value>,
     /// `ascii_chars[b]` is the string of the ASCII character `b` (fast string indexing).
     ascii_chars: Vec<GcRef>,
+    empty_string: GcRef,
+    sym_init: GcRef,
+    sym_to_string: GcRef,
+    /// Interned [`CALLBACK_NAMES`].
+    callback_syms: Vec<GcRef>,
+    /// The built-in `Error` class (set while the VM is created).
+    error_class: Option<GcRef>,
     /// Loaded modules by path; they are GC roots.
     modules: HashMap<String, GcRef>,
     roots: Vec<Option<Value>>,
@@ -179,19 +310,34 @@ pub struct Vm<H> {
     input: Option<Box<dyn InputSource>>,
     /// Current nesting of [`Vm::call`].
     native_depth: usize,
-    /// Trace of a nested script error passed on by a native, waiting to be prepended.
-    pending_trace: Vec<TraceEntry>,
+    /// End of the running top-level call (§21.6).
+    deadline: Option<Instant>,
+    /// Backward jumps and calls left before the clock is read again.
+    ticks: u32,
+    /// Warnings of the modules compiled so far, until the host takes them.
+    warnings: Vec<Diagnostic>,
     /// State of the `random` module's generator (SplitMix64).
     pub(crate) rng_state: u64,
 }
 
 impl<H> Vm<H> {
-    /// Creates a VM with the core library (`print`, `str`, `len`, `math`, ...) in the
-    /// prelude.
+    /// Creates a VM with the core library (`print`, `str`, `len`, `math`, `Error`, ...) in
+    /// the prelude.
     pub fn new(config: VmConfig) -> Self {
+        let mut heap = Heap::new(config.gc);
+        let empty_string = heap.intern("");
+        let sym_init = heap.intern("init");
+        let sym_to_string = heap.intern("to_string");
+        let callback_syms: Vec<GcRef> = CALLBACK_NAMES.iter().map(|n| heap.intern(n)).collect();
+        let mut permanent: Vec<Value> = vec![
+            Value::Obj(empty_string),
+            Value::Obj(sym_init),
+            Value::Obj(sym_to_string),
+        ];
+        permanent.extend(callback_syms.iter().map(|&s| Value::Obj(s)));
         let mut vm = Vm {
             config,
-            heap: Heap::new(config.gc),
+            heap,
             fiber: Fiber::default(),
             sources: SourceMap::new(),
             natives: Vec::new(),
@@ -200,8 +346,13 @@ impl<H> Vm<H> {
             prelude_index: HashMap::new(),
             methods: HashMap::new(),
             method_names: Vec::new(),
-            permanent: Vec::new(),
+            permanent,
             ascii_chars: Vec::new(),
+            empty_string,
+            sym_init,
+            sym_to_string,
+            callback_syms,
+            error_class: None,
             modules: HashMap::new(),
             roots: Vec::new(),
             free_roots: Vec::new(),
@@ -209,7 +360,9 @@ impl<H> Vm<H> {
             output: Box::new(StdoutSink),
             input: None,
             native_depth: 0,
-            pending_trace: Vec::new(),
+            deadline: None,
+            ticks: config.timeout_check_interval.max(1),
+            warnings: Vec::new(),
             rng_state: config.random_seed.unwrap_or_else(clock_seed),
         };
         for b in 0u8..128 {
@@ -218,7 +371,34 @@ impl<H> Vm<H> {
             vm.permanent.push(Value::Obj(s));
         }
         crate::stdlib::register_core(&mut vm);
+        vm.install_core_classes();
         vm
+    }
+
+    /// Compiles [`CORE_SOURCE`] and builds its classes without running any code (creating
+    /// a class needs no host; `MakeClass` does the same at run time).
+    fn install_core_classes(&mut self) {
+        let source = self.sources.add("<core>", CORE_SOURCE);
+        let env = self.compile_env();
+        // The core source is a constant of this crate; a failure is a bug caught by tests.
+        let proto = parse(source, CORE_SOURCE)
+            .ok()
+            .and_then(|ast| compile(&ast, &env).ok())
+            .expect("the core library compiles");
+        let proto = Rc::new(proto);
+        let module = self.new_module_obj("<core>", proto.clone());
+        self.permanent.push(Value::Obj(module));
+        let class = self
+            .build_class(module, 0, None, &[])
+            .expect("the core classes build");
+        if let Some(i) = proto.module_vars.iter().position(|n| n == "Error") {
+            if let Some(m) = self.heap.module_mut(module) {
+                m.vars[i] = Value::Obj(class);
+            }
+        }
+        self.error_class = Some(class);
+        self.permanent.push(Value::Obj(class));
+        self.set_prelude("Error", Value::Obj(class));
     }
 
     pub fn set_loader(&mut self, loader: Box<dyn SourceLoader>) {
@@ -232,6 +412,11 @@ impl<H> Vm<H> {
     /// Sets where `input()` reads lines. Without one, `input()` returns `nil`.
     pub fn set_input(&mut self, input: Box<dyn InputSource>) {
         self.input = Some(input);
+    }
+
+    /// Sets or clears the script timeout for later top-level calls (§21.6).
+    pub fn set_script_timeout(&mut self, timeout: Option<Duration>) {
+        self.config.script_timeout = timeout;
     }
 
     /// Writes text to the output sink (used by `print`).
@@ -257,9 +442,20 @@ impl<H> Vm<H> {
         self.heap.stats()
     }
 
-    /// The prelude names, in the order the compiler must use.
+    /// Compile warnings of the modules loaded since the last call.
+    pub fn take_warnings(&mut self) -> Vec<Diagnostic> {
+        std::mem::take(&mut self.warnings)
+    }
+
+    /// The prelude names, in the order the compiler must use, with the classes marked.
     pub fn compile_env(&self) -> CompileEnv {
-        CompileEnv::new(self.prelude_names.iter().cloned())
+        let mut env = CompileEnv::new(self.prelude_names.iter().cloned());
+        for (name, &value) in self.prelude_names.iter().zip(&self.prelude_values) {
+            if value.as_obj().is_some_and(|r| self.heap.class(r).is_some()) {
+                env = env.with_class(name);
+            }
+        }
+        env
     }
 
     fn add_native_entry(&mut self, entry: NativeEntry<H>) -> NativeId {
@@ -395,7 +591,8 @@ impl<H> Vm<H> {
         self.heap.list(v.as_obj()?).map(Vec::as_slice)
     }
 
-    pub fn type_name(&self, v: Value) -> &'static str {
+    /// The type name of a value (`type(v)`): the class name for instances.
+    pub fn type_name(&self, v: Value) -> &str {
         ops::type_name(&self.heap, v)
     }
 
@@ -403,11 +600,53 @@ impl<H> Vm<H> {
         ops::values_equal(&self.heap, a, b)
     }
 
-    /// `str(v)`: the text form of a value. Strings inside lists and maps are quoted.
+    /// The engine callbacks a class defines (bit `i` for [`CALLBACK_NAMES`]`[i]`), or
+    /// `None` if `class` is not a class.
+    pub fn class_callback_mask(&self, class: Value) -> Option<u32> {
+        self.heap.class(class.as_obj()?).map(|c| c.callback_mask)
+    }
+
+    /// A field of an instance by name.
+    pub fn instance_field(&self, instance: Value, name: &str) -> Option<Value> {
+        let inst = self.heap.instance(instance.as_obj()?)?;
+        let class = self.heap.class(inst.class)?;
+        let slot = class
+            .fields
+            .iter()
+            .position(|f| self.as_str(Value::Obj(f.name)) == Some(name))?;
+        inst.fields.get(slot).copied()
+    }
+
+    /// `str(v)` without running script code: instances show as `<Player>` even if their
+    /// class defines `to_string()` (see [`Vm::str_value`]). Strings inside lists and maps
+    /// are quoted.
     pub fn display(&self, v: Value) -> String {
         let mut out = String::new();
         self.write_value(&mut out, v, false, &mut Vec::new());
         out
+    }
+
+    /// `str(v)` (§9.3): like [`Vm::display`], but an instance whose class defines
+    /// `to_string()` is converted by calling it, which runs script code (the rules of
+    /// [`Vm::call`] apply). Instances inside lists and maps are not converted.
+    pub fn str_value(&mut self, host: &mut H, v: Value) -> Result<String, RuntimeError> {
+        let Some(method) = self.to_string_method(v) else {
+            return Ok(self.display(v));
+        };
+        let r = self.reenter(host, Target::Bound(v, method), &[])?;
+        match self.as_str(r) {
+            Some(s) => Ok(s.to_owned()),
+            None => Err(RuntimeError::new(format!(
+                "to_string() must return a string, got {}",
+                self.type_name(r)
+            ))),
+        }
+    }
+
+    fn to_string_method(&self, v: Value) -> Option<Value> {
+        let inst = self.heap.instance(v.as_obj()?)?;
+        let class = self.heap.class(inst.class)?;
+        class.methods.get(&self.sym_to_string).map(|m| m.value)
     }
 
     /// Writes `v`; `quoted` for strings inside containers. `open` holds the containers being
@@ -470,10 +709,20 @@ impl<H> Vm<H> {
             Object::Closure(c) => out.push_str(&format!("<func {}>", c.proto.name)),
             Object::Native(id) => out.push_str(&format!("<func {}>", self.native_name(*id))),
             Object::BoundMethod(b) => {
-                out.push_str(&format!("<func {}>", self.native_name(b.method)))
+                let name = match b.method {
+                    BoundTarget::Native(id) => self.native_name(id).to_owned(),
+                    BoundTarget::Func(f) => match f.as_obj().map(|f| self.heap.get(f)) {
+                        Some(Object::Closure(c)) => c.proto.name.clone(),
+                        Some(Object::Native(id)) => self.native_name(*id).to_owned(),
+                        _ => "?".to_owned(),
+                    },
+                };
+                out.push_str(&format!("<func {name}>"));
             }
             Object::Module(m) => out.push_str(&format!("<module {}>", m.path)),
             Object::BuiltinModule(m) => out.push_str(&format!("<module {}>", m.name)),
+            Object::Class(c) => out.push_str(&format!("<class {}>", c.name)),
+            Object::Instance(_) => out.push_str(&format!("<{}>", self.type_name(v))),
             Object::Upvalue(_) => out.push_str("<upvalue>"),
             Object::Iterator(_) => out.push_str("<iterator>"),
         }
@@ -534,6 +783,8 @@ impl<H> Vm<H> {
 
     /// Runs a full collection now. Same rule as [`Vm::collect_garbage_if_needed`].
     pub fn collect_garbage(&mut self) {
+        // The values of active `try` handlers' frames are on the stack; the handlers
+        // themselves hold only positions.
         for &v in &self.fiber.stack {
             self.heap.mark_value(v);
         }
@@ -579,6 +830,25 @@ impl<H> Vm<H> {
         self.run_source(host, path, &text)
     }
 
+    /// A module object for `proto` with its constants materialized (strings interned).
+    fn new_module_obj(&mut self, path: &str, proto: Rc<ModuleProto>) -> GcRef {
+        let constants = proto
+            .constants
+            .iter()
+            .map(|c| match c {
+                Constant::Int(i) => Value::Int(*i),
+                Constant::Float(f) => Value::Float(*f),
+                Constant::Str(s) => Value::Obj(self.heap.intern(s)),
+            })
+            .collect();
+        self.heap.alloc(Object::Module(ModuleObj {
+            path: path.to_owned(),
+            vars: vec![Value::Nil; proto.module_vars.len()],
+            proto,
+            constants,
+        }))
+    }
+
     /// Compiles and runs `text` as a module named `name` (registered like a loaded module).
     pub fn run_source(
         &mut self,
@@ -599,21 +869,8 @@ impl<H> Vm<H> {
         let source = self.sources.add(name, text);
         let ast = parse(source, text).map_err(MurkaError::Compile)?;
         let proto = Rc::new(compile(&ast, &self.compile_env()).map_err(MurkaError::Compile)?);
-        let constants = proto
-            .constants
-            .iter()
-            .map(|c| match c {
-                Constant::Int(i) => Value::Int(*i),
-                Constant::Float(f) => Value::Float(*f),
-                Constant::Str(s) => Value::Obj(self.heap.intern(s)),
-            })
-            .collect();
-        let module = self.heap.alloc(Object::Module(ModuleObj {
-            path: name.to_owned(),
-            proto: proto.clone(),
-            vars: vec![Value::Nil; proto.module_vars.len()],
-            constants,
-        }));
+        self.warnings.extend(proto.warnings.iter().cloned());
+        let module = self.new_module_obj(name, proto.clone());
         // Registered before its code runs, so the module is rooted (and, later, so cyclic
         // imports see the partially initialized module, §13.4).
         self.modules.insert(name.to_owned(), module);
@@ -635,6 +892,28 @@ impl<H> Vm<H> {
     /// A native that calls this must keep the values it still needs reachable: a collection
     /// may run during the call. Its own arguments stay reachable (they are on the stack).
     pub fn call(&mut self, host: &mut H, f: Value, args: &[Value]) -> Result<Value, ScriptError> {
+        self.reenter(host, Target::Func(f), args)
+    }
+
+    /// Calls method `name` of `obj` (a field holding a function, a class method, or a
+    /// built-in method), like `obj.name(args)` in a script. Same rules as [`Vm::call`].
+    pub fn call_method(
+        &mut self,
+        host: &mut H,
+        obj: Value,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, ScriptError> {
+        let name = self.intern(name);
+        self.reenter(host, Target::Method(obj, name), args)
+    }
+
+    fn reenter(
+        &mut self,
+        host: &mut H,
+        target: Target,
+        args: &[Value],
+    ) -> Result<Value, ScriptError> {
         if self.native_depth >= self.config.max_native_depth {
             return Err(ScriptError {
                 error_value: Value::Nil,
@@ -643,67 +922,82 @@ impl<H> Vm<H> {
                     self.config.max_native_depth
                 ),
                 trace: Vec::new(),
+                catchable: true,
             });
         }
+        // The deadline covers one top-level call, including the natives it calls (§21.6).
+        let top = self.native_depth == 0;
+        if top {
+            self.deadline = self
+                .config
+                .script_timeout
+                .and_then(|t| Instant::now().checked_add(t));
+        }
         self.native_depth += 1;
-        let result = self.call_inner(host, f, args);
+        let result = self.call_inner(host, target, args);
         self.native_depth -= 1;
+        if top {
+            self.deadline = None;
+        }
         result
     }
 
-    fn call_inner(&mut self, host: &mut H, f: Value, args: &[Value]) -> Result<Value, ScriptError> {
+    fn call_inner(
+        &mut self,
+        host: &mut H,
+        target: Target,
+        args: &[Value],
+    ) -> Result<Value, ScriptError> {
         let base = self.fiber.stack.len();
         let depth = self.fiber.frames.len();
-        self.fiber.stack.push(f);
+        let first = match target {
+            Target::Func(f) => f,
+            Target::Method(receiver, _) | Target::Bound(receiver, _) => receiver,
+        };
+        self.fiber.stack.push(first);
         self.fiber.stack.extend_from_slice(args);
-        match self.call_value(host, args.len()) {
+        let outcome = match target {
+            Target::Func(_) => self.call_value(host, args.len()),
+            Target::Method(_, name) => self.invoke_symbol(host, name, args.len()),
+            Target::Bound(_, method) => self.call_method_value(host, method, base, args.len()),
+        };
+        match outcome {
             Ok(CallOutcome::Done) => Ok(self.fiber.stack.pop().unwrap_or(Value::Nil)),
-            Ok(CallOutcome::Frame) => self.run(host, depth),
-            Err(message) => {
+            Ok(CallOutcome::Frame) => {
+                let result = self.run(host, depth);
+                if result.is_err() {
+                    self.truncate_stack(base);
+                }
+                result
+            }
+            Err(raise) => {
+                let error = match self.error_object(raise) {
+                    Ok(value) => self.script_error(value),
+                    Err((message, trace)) => ScriptError {
+                        error_value: Value::Nil,
+                        message,
+                        trace,
+                        catchable: false,
+                    },
+                };
+                self.fiber.frames.truncate(depth);
+                self.drop_handlers(depth);
                 self.truncate_stack(base);
-                Err(ScriptError {
-                    error_value: Value::Nil,
-                    message,
-                    trace: std::mem::take(&mut self.pending_trace),
-                })
+                Err(error)
             }
         }
     }
 
     /// Calls the value below the top `argc` stack values.
-    fn call_value(&mut self, host: &mut H, argc: usize) -> Result<CallOutcome, String> {
+    fn call_value(&mut self, host: &mut H, argc: usize) -> Result<CallOutcome, Raise> {
         let base = self.fiber.stack.len() - argc - 1;
         let callee = self.fiber.stack[base];
         let Value::Obj(r) = callee else {
-            return Err(format!("cannot call {}", self.type_name(callee)));
+            return Err(format!("cannot call {}", self.type_name(callee)).into());
         };
         match self.heap.get(r) {
-            Object::Closure(c) => {
-                let proto = c.proto.clone();
-                let module = c.module;
-                check_arity(
-                    &proto.name,
-                    argc,
-                    proto.required.into(),
-                    Some(proto.arity.into()),
-                )?;
-                if self.fiber.frames.len() >= self.config.max_call_depth {
-                    return Err(format!(
-                        "stack overflow (more than {} nested calls)",
-                        self.config.max_call_depth
-                    ));
-                }
-                // Missing parameters and all other locals start as nil (§4.1).
-                let frame_size = base + usize::from(proto.local_count).max(argc + 1);
-                self.fiber.stack.resize(frame_size, Value::Nil);
-                self.fiber.frames.push(CallFrame {
-                    closure: r,
-                    proto,
-                    module,
-                    ip: 0,
-                    base,
-                    argc,
-                });
+            Object::Closure(_) => {
+                self.push_frame(r, base, argc, FrameKind::Normal)?;
                 Ok(CallOutcome::Frame)
             }
             Object::Native(id) => {
@@ -712,11 +1006,151 @@ impl<H> Vm<H> {
             }
             Object::BoundMethod(b) => {
                 let BoundMethod { receiver, method } = *b;
-                // The receiver takes the callee's slot: methods see it as `args[0]`.
+                // The receiver takes the callee's slot: it is `self` (or `args[0]`).
                 self.fiber.stack[base] = receiver;
-                self.call_native(host, method, base, argc)
+                match method {
+                    BoundTarget::Native(id) => self.call_native(host, id, base, argc),
+                    BoundTarget::Func(f) => self.call_method_value(host, f, base, argc),
+                }
             }
-            _ => Err(format!("cannot call {}", self.type_name(callee))),
+            Object::Class(_) => self.construct(r, base, argc),
+            _ => Err(format!("cannot call {}", self.type_name(callee)).into()),
+        }
+    }
+
+    /// Calls a class method; the receiver is in stack slot `base`.
+    fn call_method_value(
+        &mut self,
+        host: &mut H,
+        method: Value,
+        base: usize,
+        argc: usize,
+    ) -> Result<CallOutcome, Raise> {
+        match method.as_obj().map(|r| (r, self.heap.get(r))) {
+            Some((r, Object::Closure(_))) => {
+                self.push_frame(r, base, argc, FrameKind::Normal)?;
+                Ok(CallOutcome::Frame)
+            }
+            Some((_, Object::Native(id))) => {
+                let id = *id;
+                self.call_native(host, id, base, argc)
+            }
+            _ => Err(format!("cannot call {}", self.type_name(method)).into()),
+        }
+    }
+
+    /// Pushes a frame for closure `closure` whose slot 0 is stack index `base`.
+    fn push_frame(
+        &mut self,
+        closure: GcRef,
+        base: usize,
+        argc: usize,
+        kind: FrameKind,
+    ) -> Result<(), Raise> {
+        let Object::Closure(c) = self.heap.get(closure) else {
+            return Err("internal error: not a script function".to_owned().into());
+        };
+        let proto = c.proto.clone();
+        let module = c.module;
+        check_arity(
+            &proto.name,
+            argc,
+            proto.required.into(),
+            Some(proto.arity.into()),
+        )?;
+        if self.fiber.frames.len() >= self.config.max_call_depth {
+            return Err(self.stack_overflow());
+        }
+        self.tick()?;
+        // Missing parameters and all other locals start as nil (§4.1).
+        let frame_size = base + usize::from(proto.local_count).max(argc + 1);
+        self.fiber.stack.resize(frame_size, Value::Nil);
+        self.fiber.frames.push(CallFrame {
+            closure,
+            proto,
+            module,
+            ip: 0,
+            base,
+            argc,
+            kind,
+        });
+        Ok(())
+    }
+
+    fn stack_overflow(&self) -> Raise {
+        Raise::Message(format!(
+            "stack overflow (more than {} nested calls)",
+            self.config.max_call_depth
+        ))
+    }
+
+    /// `ClassName(args)` (§9.2): allocates the instance with lock defaults, then frames run
+    /// the field initializers (base class first) and then `init`.
+    #[inline(never)]
+    fn construct(&mut self, class: GcRef, base: usize, argc: usize) -> Result<CallOutcome, Raise> {
+        let Some(c) = self.heap.class(class) else {
+            return Err("internal error: not a class".to_owned().into());
+        };
+        let init = c.methods.get(&self.sym_init).map(|m| m.value);
+        let fields: Vec<Value> = c
+            .fields
+            .iter()
+            .map(|f| self.lock_default(f.lock.as_ref()))
+            .collect();
+        let init = match init {
+            None => {
+                check_arity(&c.name, argc, 0, Some(0))?;
+                None
+            }
+            Some(Value::Obj(f)) if matches!(self.heap.get(f), Object::Closure(_)) => Some(f),
+            Some(_) => return Err(format!("{}.init must be a script function", c.name).into()),
+        };
+        // Initializers of the class and its parents, the class's own first: pushed in this
+        // order, the base class's runs first.
+        let mut initializers = Vec::new();
+        let mut current = Some(class);
+        while let Some(cr) = current {
+            let Some(co) = self.heap.class(cr) else {
+                break;
+            };
+            initializers.extend(co.field_init);
+            current = co.superclass;
+        }
+        let needed = initializers.len() + usize::from(init.is_some());
+        if self.fiber.frames.len() + needed > self.config.max_call_depth {
+            return Err(self.stack_overflow());
+        }
+        let instance = Value::Obj(self.heap.alloc(Object::Instance(InstanceObj {
+            class,
+            fields,
+            native: None,
+            origin: None,
+        })));
+        self.fiber.stack[base] = instance;
+        match init {
+            Some(f) => self.push_frame(f, base, argc, FrameKind::Constructor)?,
+            None => self.fiber.stack.truncate(base + 1),
+        }
+        for f in initializers {
+            let at = self.fiber.stack.len();
+            self.fiber.stack.push(instance);
+            self.push_frame(f, at, 0, FrameKind::FieldInit)?;
+        }
+        Ok(if needed == 0 {
+            CallOutcome::Done
+        } else {
+            CallOutcome::Frame
+        })
+    }
+
+    /// The value of a declared field without an initializer (§5.1).
+    fn lock_default(&self, lock: Option<&LockType>) -> Value {
+        match lock {
+            Some(LockType::Int) => Value::Int(0),
+            Some(LockType::Float) => Value::Float(0.0),
+            Some(LockType::Bool) => Value::Bool(false),
+            Some(LockType::Str) => Value::Obj(self.empty_string),
+            _ => Value::Nil,
         }
     }
 
@@ -728,9 +1162,9 @@ impl<H> Vm<H> {
         id: NativeId,
         base: usize,
         argc: usize,
-    ) -> Result<CallOutcome, String> {
+    ) -> Result<CallOutcome, Raise> {
         let Some(entry) = self.natives.get(id.0 as usize) else {
-            return Err("internal error: unknown native function".to_owned());
+            return Err("internal error: unknown native function".to_owned().into());
         };
         let func = entry.func;
         check_arity(
@@ -748,33 +1182,250 @@ impl<H> Vm<H> {
                 self.fiber.stack.push(result);
                 Ok(CallOutcome::Done)
             }
-            Err(e) => {
-                self.pending_trace = e.trace;
-                Err(e.message)
-            }
+            Err(e) => Err(e.into()),
         }
     }
 
-    /// Builds the error for a failure in the current frame and unwinds to `entry_depth`.
-    fn unwind_with_error(&mut self, message: String, entry_depth: usize) -> ScriptError {
-        let mut trace = std::mem::take(&mut self.pending_trace);
-        for frame in self.fiber.frames[entry_depth..].iter().rev() {
-            let span = frame.proto.lines.span_at(frame.ip.saturating_sub(1) as u32);
-            trace.push(TraceEntry {
-                function: frame.proto.name.clone(),
-                loc: span.loc(frame.proto.source),
-                len: span.len_on_first_line(),
-            });
+    // ---- errors -----------------------------------------------------------------------------
+
+    /// Delivers a raised error to the innermost handler of this dispatch loop (handlers of
+    /// outer loops belong to frames below `entry_depth`), or unwinds the loop's frames and
+    /// returns the error.
+    #[inline(never)]
+    fn handle_raise(&mut self, raise: Raise, entry_depth: usize) -> Result<(), ScriptError> {
+        let error = match self.error_object(raise) {
+            Ok(v) => v,
+            Err((message, trace)) => {
+                self.unwind_to(entry_depth);
+                return Err(ScriptError {
+                    error_value: Value::Nil,
+                    message,
+                    trace,
+                    catchable: false,
+                });
+            }
+        };
+        let handler = self
+            .fiber
+            .handlers
+            .last()
+            .copied()
+            .filter(|h| h.frame_depth > entry_depth);
+        if let Some(h) = handler {
+            self.fiber.handlers.pop();
+            self.fiber.frames.truncate(h.frame_depth);
+            // Closes the upvalues of every frame and temporary above the handler.
+            self.truncate_stack(h.stack_height);
+            self.push(error);
+            if let Some(frame) = self.fiber.frames.last_mut() {
+                frame.ip = h.handler_ip;
+            }
+            return Ok(());
         }
+        let error = self.script_error(error);
+        self.unwind_to(entry_depth);
+        Err(error)
+    }
+
+    /// Removes the frames of the dispatch loop entered at `entry_depth`.
+    fn unwind_to(&mut self, entry_depth: usize) {
         if let Some(entry) = self.fiber.frames.get(entry_depth) {
             let base = entry.base;
             self.truncate_stack(base);
         }
         self.fiber.frames.truncate(entry_depth);
+        self.drop_handlers(entry_depth);
+    }
+
+    /// Drops the handlers of frames above `depth`.
+    fn drop_handlers(&mut self, depth: usize) {
+        while self
+            .fiber
+            .handlers
+            .last()
+            .is_some_and(|h| h.frame_depth > depth)
+        {
+            self.fiber.handlers.pop();
+        }
+    }
+
+    /// The `Error` object for a raise (§12.1), or the message and trace of an uncatchable
+    /// error.
+    fn error_object(&mut self, raise: Raise) -> Result<Value, (String, Vec<TraceEntry>)> {
+        match raise {
+            Raise::Uncatchable(b) => {
+                let (message, trace) = *b;
+                let trace = if trace.is_empty() {
+                    self.full_trace()
+                } else {
+                    trace
+                };
+                Err((message, trace))
+            }
+            Raise::Message(message) => Ok(self.new_error(message, Value::Nil, None)),
+            Raise::Traced(b) => {
+                let (message, trace) = *b;
+                Ok(self.new_error(message, Value::Nil, Some(trace)))
+            }
+            Raise::Value(v) if self.is_error(v) => {
+                self.ensure_origin(v);
+                Ok(v)
+            }
+            // Any other value is wrapped: Error(message = str(value), value = value).
+            Raise::Value(v) => {
+                let message = self.display(v);
+                Ok(self.new_error(message, v, None))
+            }
+        }
+    }
+
+    fn is_error(&self, v: Value) -> bool {
+        self.error_class
+            .is_some_and(|class| self.heap.is_instance_of(v, class))
+    }
+
+    /// A new `Error` raised here (or with the given trace).
+    fn new_error(
+        &mut self,
+        message: String,
+        value: Value,
+        trace: Option<Vec<TraceEntry>>,
+    ) -> Value {
+        let trace = trace.unwrap_or_else(|| self.full_trace());
+        let list = self.trace_list(&trace);
+        let message = self.alloc_string(message);
+        let class = self
+            .error_class
+            .expect("the Error class is installed when the VM is created");
+        let mut fields = vec![Value::Nil; 3];
+        fields[ERROR_MESSAGE] = message;
+        fields[ERROR_VALUE] = value;
+        fields[ERROR_TRACE] = list;
+        Value::Obj(self.heap.alloc(Object::Instance(InstanceObj {
+            class,
+            fields,
+            native: None,
+            origin: Some(Box::new(trace)),
+        })))
+    }
+
+    /// Records where an `Error` object is raised, the first time only: a rethrown error keeps
+    /// its original trace.
+    fn ensure_origin(&mut self, error: Value) {
+        let Some(r) = error.as_obj() else {
+            return;
+        };
+        let Some(inst) = self.heap.instance(r) else {
+            return;
+        };
+        if inst.origin.is_some() {
+            return;
+        }
+        let needs_list = inst.fields.get(ERROR_TRACE).is_some_and(|t| t.is_nil());
+        let trace = self.full_trace();
+        let list = needs_list.then(|| self.trace_list(&trace));
+        if let Some(inst) = self.heap.instance_mut(r) {
+            if let Some(list) = list {
+                inst.fields[ERROR_TRACE] = list;
+            }
+            inst.origin = Some(Box::new(trace));
+        }
+    }
+
+    /// Every frame of the fiber, innermost first.
+    fn full_trace(&self) -> Vec<TraceEntry> {
+        self.fiber
+            .frames
+            .iter()
+            .rev()
+            .map(|frame| {
+                let span = frame.proto.lines.span_at(frame.ip.saturating_sub(1) as u32);
+                TraceEntry {
+                    function: frame.proto.name.clone(),
+                    loc: span.loc(frame.proto.source),
+                    len: span.len_on_first_line(),
+                }
+            })
+            .collect()
+    }
+
+    /// `Error.trace`: one `"file:line in function"` string per frame.
+    fn trace_list(&mut self, trace: &[TraceEntry]) -> Value {
+        let items = trace
+            .iter()
+            .map(|t| {
+                let text = format!(
+                    "{}:{} in {}",
+                    self.sources.name(t.loc.source),
+                    t.loc.line,
+                    t.function
+                );
+                self.alloc_string(text)
+            })
+            .collect();
+        self.new_list(items)
+    }
+
+    /// The uncaught form of an `Error` object.
+    fn script_error(&self, error: Value) -> ScriptError {
+        let trace = error
+            .as_obj()
+            .and_then(|r| self.heap.instance(r))
+            .and_then(|i| i.origin.as_deref().cloned())
+            .unwrap_or_default();
         ScriptError {
-            error_value: Value::Nil,
-            message,
+            error_value: error,
+            message: self.error_message(error),
             trace,
+            catchable: true,
+        }
+    }
+
+    /// The report text of an `Error` object: its message; for a subclass of `Error` the
+    /// class name comes first (`LevelError: file is broken`).
+    pub fn error_message(&self, error: Value) -> String {
+        let Some(inst) = error.as_obj().and_then(|r| self.heap.instance(r)) else {
+            return self.display(error);
+        };
+        let message = inst
+            .fields
+            .get(ERROR_MESSAGE)
+            .and_then(|&m| self.as_str(m))
+            .unwrap_or("");
+        if Some(inst.class) == self.error_class {
+            return message.to_owned();
+        }
+        let class = self.type_name(error);
+        if message.is_empty() {
+            class.to_owned()
+        } else {
+            format!("{class}: {message}")
+        }
+    }
+
+    /// Counts a backward jump or a call; reads the clock every so often (§21.6).
+    #[inline]
+    fn tick(&mut self) -> Result<(), Raise> {
+        self.ticks = self.ticks.saturating_sub(1);
+        if self.ticks == 0 {
+            return self.check_deadline();
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn check_deadline(&mut self) -> Result<(), Raise> {
+        self.ticks = self.config.timeout_check_interval.max(1);
+        match self.deadline {
+            Some(deadline) if Instant::now() >= deadline => {
+                let limit = self.config.script_timeout.unwrap_or_default();
+                let message = format!(
+                    "script timeout (a script call ran longer than {})",
+                    describe_duration(limit)
+                );
+                Err(Raise::Uncatchable(Box::new((message, Vec::new()))))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -783,6 +1434,8 @@ impl<H> Vm<H> {
         self.close_upvalues(len);
         self.fiber.stack.truncate(len);
     }
+
+    // ---- dispatch ---------------------------------------------------------------------------
 
     /// Runs the dispatch loop until the frame at `entry_depth` returns.
     fn run(&mut self, host: &mut H, entry_depth: usize) -> Result<Value, ScriptError> {
@@ -794,7 +1447,7 @@ impl<H> Vm<H> {
             match self.step(host, entry_depth) {
                 Ok(None) => {}
                 Ok(Some(result)) => return Ok(result),
-                Err(message) => return Err(self.unwind_with_error(message, entry_depth)),
+                Err(raise) => self.handle_raise(raise, entry_depth)?,
             }
         }
     }
@@ -853,10 +1506,12 @@ impl<H> Vm<H> {
     ///
     /// Bulky instructions live in separate `#[inline(never)]` functions: this function is on
     /// the Rust stack once per native re-entry level, so its frame must stay small (§25).
-    fn step(&mut self, host: &mut H, entry_depth: usize) -> Result<Option<Value>, String> {
+    fn step(&mut self, host: &mut H, entry_depth: usize) -> Result<Option<Value>, Raise> {
         let frame = self.current_frame_mut()?;
         let Some(&instr) = frame.proto.code.get(frame.ip) else {
-            return Err("internal error: instruction pointer out of range".to_owned());
+            return Err("internal error: instruction pointer out of range"
+                .to_owned()
+                .into());
         };
         frame.ip += 1;
         let base = frame.base;
@@ -912,7 +1567,7 @@ impl<H> Vm<H> {
                 let v = match self.heap.get(self.upvalue_ref(closure, i)?) {
                     Object::Upvalue(Upvalue::Open(at)) => self.fiber.stack[*at],
                     Object::Upvalue(Upvalue::Closed(v)) => *v,
-                    _ => return Err("internal error: bad upvalue".to_owned()),
+                    _ => return Err("internal error: bad upvalue".to_owned().into()),
                 };
                 self.push(v);
             }
@@ -925,7 +1580,7 @@ impl<H> Vm<H> {
                         self.fiber.stack[at] = v;
                     }
                     Object::Upvalue(Upvalue::Closed(slot)) => *slot = v,
-                    _ => return Err("internal error: bad upvalue".to_owned()),
+                    _ => return Err("internal error: bad upvalue".to_owned().into()),
                 }
             }
             Instr::CloseUpvalue(slot) => self.close_upvalue_at(base + usize::from(slot)),
@@ -988,7 +1643,12 @@ impl<H> Vm<H> {
                 let r = ops::contains(&self.heap, value, container)?;
                 self.push(Value::Bool(r));
             }
-            Instr::Jump(offset) => self.jump(offset)?,
+            Instr::Jump(offset) => {
+                if offset < 0 {
+                    self.tick()?;
+                }
+                self.jump(offset)?;
+            }
             Instr::JumpIfFalse(offset) => {
                 if !self.pop().is_truthy() {
                     self.jump(offset)?;
@@ -1022,16 +1682,7 @@ impl<H> Vm<H> {
                 } else {
                     Value::Nil
                 };
-                let frame = self
-                    .fiber
-                    .frames
-                    .pop()
-                    .ok_or_else(|| "internal error: return without a frame".to_owned())?;
-                self.truncate_stack(frame.base);
-                if self.fiber.frames.len() <= entry_depth {
-                    return Ok(Some(result));
-                }
-                self.push(result);
+                return self.return_from_frame(result, entry_depth);
             }
             Instr::Closure(i) => self.make_closure(module, closure, base, i)?,
             Instr::NewList(n) => {
@@ -1041,14 +1692,92 @@ impl<H> Vm<H> {
                 self.push(list);
             }
             Instr::NewMap(n) => self.new_map(n)?,
-            Instr::BuildString(n) => self.build_string(n)?,
+            Instr::BuildString(n) => self.build_string(host, n)?,
             Instr::IterInit(vars) => self.iter_init(vars)?,
             Instr::IterNext(slot, exit) => {
                 if !self.iter_next(base + usize::from(slot))? {
                     self.jump(exit)?;
                 }
             }
+            Instr::CheckType(i) => self.check_type(module, i)?,
+            Instr::MakeClass(i) => self.make_class(module, i)?,
+            Instr::GetSuper(k) => self.get_super(module, k)?,
+            Instr::SuperInvoke(k, n) => {
+                self.super_invoke(host, module, k, usize::from(n))?;
+            }
+            Instr::IsType(tag) => {
+                let v = self.pop();
+                let r = self.type_matches(v, tag);
+                self.push(Value::Bool(r));
+            }
+            Instr::IsInstance => {
+                let class = self.pop();
+                let v = self.pop();
+                let Some(class) = class.as_obj().filter(|&r| self.heap.class(r).is_some()) else {
+                    return Err(format!(
+                        "'is' needs a class or a type name, got {}",
+                        self.type_name(class)
+                    )
+                    .into());
+                };
+                let r = self.heap.is_instance_of(v, class);
+                self.push(Value::Bool(r));
+            }
+            Instr::TryBegin(offset) => {
+                let frame_depth = self.fiber.frames.len();
+                let ip = self.current_frame_mut()?.ip;
+                let handler_ip = usize::try_from(ip as i64 + i64::from(offset))
+                    .map_err(|_| "internal error: bad handler".to_owned())?;
+                let stack_height = self.fiber.stack.len();
+                self.fiber.handlers.push(TryHandler {
+                    frame_depth,
+                    stack_height,
+                    handler_ip,
+                });
+            }
+            Instr::TryEnd => {
+                self.fiber.handlers.pop();
+            }
+            Instr::Throw => {
+                let v = self.pop();
+                return Err(Raise::Value(v));
+            }
         }
+        Ok(None)
+    }
+
+    /// `return`: pops the frame and hands its result to the caller (or out of the loop).
+    #[inline(never)]
+    fn return_from_frame(
+        &mut self,
+        result: Value,
+        entry_depth: usize,
+    ) -> Result<Option<Value>, Raise> {
+        let frame = self
+            .fiber
+            .frames
+            .pop()
+            .ok_or_else(|| "internal error: return without a frame".to_owned())?;
+        // A frame never returns with its own `try` blocks active (the compiler ends them), so
+        // this only guards against VM bugs.
+        self.drop_handlers(self.fiber.frames.len());
+        let result = match frame.kind {
+            FrameKind::Normal => result,
+            FrameKind::Constructor => self.fiber.stack[frame.base],
+            FrameKind::FieldInit => {
+                self.truncate_stack(frame.base);
+                // The instance being constructed is the call's result, already in place.
+                if self.fiber.frames.len() <= entry_depth {
+                    return Ok(Some(self.pop()));
+                }
+                return Ok(None);
+            }
+        };
+        self.truncate_stack(frame.base);
+        if self.fiber.frames.len() <= entry_depth {
+            return Ok(Some(result));
+        }
+        self.push(result);
         Ok(None)
     }
 
@@ -1111,7 +1840,7 @@ impl<H> Vm<H> {
         }
     }
 
-    /// Closes the open upvalue at exactly stack index `at` (a `for` variable).
+    /// Closes the open upvalue at exactly stack index `at` (a `for` or `catch` variable).
     fn close_upvalue_at(&mut self, at: usize) {
         for i in (0..self.fiber.open_upvalues.len()).rev() {
             let u = self.fiber.open_upvalues[i];
@@ -1157,6 +1886,416 @@ impl<H> Vm<H> {
         }));
         self.push(Value::Obj(r));
         Ok(())
+    }
+
+    // ---- classes ----------------------------------------------------------------------------
+
+    #[inline(never)]
+    fn make_class(&mut self, module: GcRef, i: u32) -> Result<(), String> {
+        let proto = self
+            .heap
+            .module(module)
+            .map(|m| m.proto.clone())
+            .ok_or_else(|| "internal error: no module".to_owned())?;
+        let cp = proto
+            .classes
+            .get(i as usize)
+            .ok_or_else(|| "internal error: bad class index".to_owned())?;
+        let n = cp.constants.len() + usize::from(cp.has_super);
+        let start = self.items_start(u32::try_from(n).unwrap_or(u32::MAX))?;
+        let values: Vec<Value> = self.fiber.stack[start..].to_vec();
+        let (superclass, constants) = if cp.has_super {
+            (Some(values[0]), &values[1..])
+        } else {
+            (None, &values[..])
+        };
+        let class = self.build_class(module, i as usize, superclass, constants)?;
+        self.fiber.stack.truncate(start);
+        self.push(Value::Obj(class));
+        Ok(())
+    }
+
+    /// Creates class number `index` of `module` (§21.3): the parent's fields, methods and
+    /// constants are copied, then this class's own members are added. A name may not be used
+    /// on two lookup levels (field, method, constant), so the lookup order never hides a
+    /// member; methods and constants may override the parent's.
+    fn build_class(
+        &mut self,
+        module: GcRef,
+        index: usize,
+        superclass: Option<Value>,
+        constants: &[Value],
+    ) -> Result<GcRef, String> {
+        let proto = self
+            .heap
+            .module(module)
+            .map(|m| m.proto.clone())
+            .ok_or_else(|| "internal error: no module".to_owned())?;
+        let cp = proto
+            .classes
+            .get(index)
+            .ok_or_else(|| "internal error: bad class index".to_owned())?;
+        let parent = match superclass {
+            None => None,
+            Some(v) => match v.as_obj().filter(|&r| self.heap.class(r).is_some()) {
+                Some(r) => Some(r),
+                None => {
+                    return Err(format!(
+                        "class {} cannot extend {} (expected a class)",
+                        cp.name,
+                        self.type_name(v)
+                    ));
+                }
+            },
+        };
+        let (mut fields, mut field_index, mut methods, mut consts, native_base) =
+            match parent.and_then(|p| self.heap.class(p)) {
+                Some(p) => (
+                    p.fields.clone(),
+                    p.field_index.clone(),
+                    p.methods.clone(),
+                    p.constants.clone(),
+                    p.native_base,
+                ),
+                None => (
+                    Vec::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    None,
+                ),
+            };
+        let class = self.heap.alloc(Object::Class(ClassObj {
+            name: cp.name.clone(),
+            superclass: parent,
+            native_base,
+            module,
+            fields: Vec::new(),
+            field_index: HashMap::new(),
+            methods: HashMap::new(),
+            constants: HashMap::new(),
+            field_init: None,
+            callback_mask: 0,
+        }));
+        let owner = |vm: &Self, owner: GcRef| -> String {
+            vm.heap
+                .class(owner)
+                .map_or_else(|| "?".to_owned(), |c| c.name.clone())
+        };
+        let class_name = &cp.name;
+        for f in &cp.fields {
+            let sym = self.heap.intern(&f.name);
+            if let Some(&slot) = field_index.get(&sym) {
+                let o = owner(self, fields[usize::from(slot)].owner);
+                return Err(format!(
+                    "field '{}' is already declared in class {o}",
+                    f.name
+                ));
+            }
+            if let Some(m) = methods.get(&sym).or_else(|| consts.get(&sym)) {
+                let kind = if methods.contains_key(&sym) {
+                    "method"
+                } else {
+                    "constant"
+                };
+                return Err(format!(
+                    "field '{}' in class {class_name} clashes with {kind} '{}' of class {}",
+                    f.name,
+                    f.name,
+                    owner(self, m.owner)
+                ));
+            }
+            let slot = u16::try_from(fields.len())
+                .map_err(|_| format!("class {class_name} has too many fields"))?;
+            field_index.insert(sym, slot);
+            fields.push(FieldDesc {
+                name: sym,
+                lock: f.lock.clone(),
+                owner: class,
+            });
+        }
+        for (name, function) in &cp.methods {
+            let sym = self.heap.intern(name);
+            if let Some(&slot) = field_index.get(&sym) {
+                let o = owner(self, fields[usize::from(slot)].owner);
+                return Err(format!(
+                    "method '{name}' in class {class_name} clashes with field '{name}' of class {o}"
+                ));
+            }
+            if let Some(k) = consts.get(&sym) {
+                return Err(format!(
+                    "method '{name}' in class {class_name} clashes with constant '{name}' of class {}",
+                    owner(self, k.owner)
+                ));
+            }
+            let f = self.method_closure(module, &proto, *function)?;
+            methods.insert(
+                sym,
+                Member {
+                    value: Value::Obj(f),
+                    owner: class,
+                },
+            );
+        }
+        for (name, &value) in cp.constants.iter().zip(constants) {
+            let sym = self.heap.intern(name);
+            if let Some(&slot) = field_index.get(&sym) {
+                let o = owner(self, fields[usize::from(slot)].owner);
+                return Err(format!(
+                    "constant '{name}' in class {class_name} clashes with field '{name}' of class {o}"
+                ));
+            }
+            if let Some(m) = methods.get(&sym) {
+                return Err(format!(
+                    "constant '{name}' in class {class_name} clashes with method '{name}' of class {}",
+                    owner(self, m.owner)
+                ));
+            }
+            consts.insert(
+                sym,
+                Member {
+                    value,
+                    owner: class,
+                },
+            );
+        }
+        let field_init = match cp.field_init {
+            Some(function) => Some(self.method_closure(module, &proto, function)?),
+            None => None,
+        };
+        let callback_mask = self
+            .callback_syms
+            .iter()
+            .enumerate()
+            .filter(|(_, sym)| methods.contains_key(sym))
+            .fold(0u32, |mask, (bit, _)| mask | (1 << bit));
+        if let Some(c) = self.heap.class_mut(class) {
+            c.fields = fields;
+            c.field_index = field_index;
+            c.methods = methods;
+            c.constants = consts;
+            c.field_init = field_init;
+            c.callback_mask = callback_mask;
+        }
+        Ok(class)
+    }
+
+    /// A method of a class: a closure without captures (classes are top level only).
+    fn method_closure(
+        &mut self,
+        module: GcRef,
+        proto: &ModuleProto,
+        function: u32,
+    ) -> Result<GcRef, String> {
+        let f = proto
+            .functions
+            .get(function as usize)
+            .cloned()
+            .ok_or_else(|| "internal error: bad method index".to_owned())?;
+        Ok(self.heap.alloc(Object::Closure(Closure {
+            proto: f,
+            module,
+            upvalues: Box::new([]),
+        })))
+    }
+
+    /// Looks `name` up on an instance (§21.3): field, method, constant.
+    fn lookup_instance(&self, instance: GcRef, name: Value) -> Lookup {
+        let (Some(name), Some(inst)) = (name.as_obj(), self.heap.instance(instance)) else {
+            return Lookup::Missing;
+        };
+        let Some(class) = self.heap.class(inst.class) else {
+            return Lookup::Missing;
+        };
+        if let Some(&slot) = class.field_index.get(&name) {
+            return Lookup::Field(
+                inst.fields
+                    .get(usize::from(slot))
+                    .copied()
+                    .unwrap_or(Value::Nil),
+            );
+        }
+        if let Some(m) = class.methods.get(&name) {
+            return Lookup::Method(m.value);
+        }
+        if let Some(k) = class.constants.get(&name) {
+            return Lookup::Constant(k.value);
+        }
+        Lookup::Missing
+    }
+
+    /// "Player has no field or method 'x' (did you mean 'y'?)".
+    fn missing_member(&self, class: GcRef, name: Value, what: &str, fields_only: bool) -> String {
+        let name = self.as_str(name).unwrap_or("?");
+        let Some(c) = self.heap.class(class) else {
+            return format!("no {what} '{name}'");
+        };
+        let mut candidates: Vec<&str> = c
+            .fields
+            .iter()
+            .filter_map(|f| self.as_str(Value::Obj(f.name)))
+            .collect();
+        if !fields_only {
+            candidates.extend(
+                c.methods
+                    .keys()
+                    .chain(c.constants.keys())
+                    .filter_map(|&k| self.as_str(Value::Obj(k))),
+            );
+        }
+        let hint = crate::resolver::suggest(name, candidates)
+            .map(|s| format!(" (did you mean '{s}'?)"))
+            .unwrap_or_default();
+        format!("{} has no {what} '{name}'{hint}", c.name)
+    }
+
+    /// `Class.NAME`: a class constant.
+    fn class_constant(&self, class: GcRef, name: Value) -> Result<Value, String> {
+        let c = self
+            .heap
+            .class(class)
+            .ok_or_else(|| "internal error: not a class".to_owned())?;
+        if let Some(k) = name.as_obj().and_then(|n| c.constants.get(&n)) {
+            return Ok(k.value);
+        }
+        let text = self.as_str(name).unwrap_or("?");
+        let candidates = c
+            .constants
+            .keys()
+            .filter_map(|&k| self.as_str(Value::Obj(k)));
+        let hint = crate::resolver::suggest(text, candidates)
+            .map(|s| format!(" (did you mean '{s}'?)"))
+            .unwrap_or_default();
+        Err(format!("class {} has no constant '{text}'{hint}", c.name))
+    }
+
+    /// The parent's method `name` for `super.name` in a method of `class`.
+    fn super_method(&self, class: Value, name: Value) -> Result<Value, String> {
+        let c = class
+            .as_obj()
+            .and_then(|r| self.heap.class(r))
+            .ok_or_else(|| "internal error: 'super' outside a class".to_owned())?;
+        let Some(parent) = c.superclass.and_then(|p| self.heap.class(p)) else {
+            return Err(format!("class {} has no parent class", c.name));
+        };
+        name.as_obj()
+            .and_then(|n| parent.methods.get(&n))
+            .map(|m| m.value)
+            .ok_or_else(|| {
+                format!(
+                    "{} has no method '{}'",
+                    parent.name,
+                    self.as_str(name).unwrap_or("?")
+                )
+            })
+    }
+
+    #[inline(never)]
+    fn get_super(&mut self, module: GcRef, k: u32) -> Result<(), String> {
+        let name = self.constant(module, k)?;
+        let class = self.pop();
+        let receiver = self.pop();
+        let method = self.super_method(class, name)?;
+        let r = self.heap.alloc(Object::BoundMethod(BoundMethod {
+            receiver,
+            method: BoundTarget::Func(method),
+        }));
+        self.push(Value::Obj(r));
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn super_invoke(
+        &mut self,
+        host: &mut H,
+        module: GcRef,
+        k: u32,
+        argc: usize,
+    ) -> Result<CallOutcome, Raise> {
+        let name = self.constant(module, k)?;
+        let class = self.pop();
+        let method = self.super_method(class, name)?;
+        let base = self.fiber.stack.len() - argc - 1;
+        self.call_method_value(host, method, base, argc)
+    }
+
+    // ---- type locks -------------------------------------------------------------------------
+
+    #[inline(never)]
+    fn check_type(&mut self, module: GcRef, i: u32) -> Result<(), String> {
+        let proto = self
+            .heap
+            .module(module)
+            .map(|m| m.proto.clone())
+            .ok_or_else(|| "internal error: no module".to_owned())?;
+        let check = proto
+            .type_checks
+            .get(i as usize)
+            .ok_or_else(|| "internal error: bad type check".to_owned())?;
+        let v = self.pop();
+        let v = self
+            .check_lock(v, &check.lock, module)
+            .map_err(|found| lock_error(&found, &check.name, check.lock.name()))?;
+        self.push(v);
+        Ok(())
+    }
+
+    /// The value to store under `lock` (an int becomes a float for `float`), or the type
+    /// name of a value that does not fit (§5.1). Class names in the lock are looked up in
+    /// `module`.
+    fn check_lock(&self, v: Value, lock: &LockType, module: GcRef) -> Result<Value, String> {
+        let fits = match (lock, v) {
+            (LockType::Any, _) => true,
+            (LockType::Float, Value::Int(i)) => return Ok(Value::Float(i as f64)),
+            (LockType::Int, Value::Int(_))
+            | (LockType::Float, Value::Float(_))
+            | (LockType::Bool, Value::Bool(_)) => true,
+            (LockType::Str, v) => self.heap.as_string(v).is_some(),
+            (LockType::List | LockType::Map | LockType::Func | LockType::Class(_), Value::Nil) => {
+                true
+            }
+            (LockType::List, Value::Obj(r)) => matches!(self.heap.get(r), Object::List(_)),
+            (LockType::Map, Value::Obj(r)) => matches!(self.heap.get(r), Object::Map(_)),
+            (LockType::Func, v) => self.type_matches(v, TypeTag::Func),
+            (LockType::Class(c), v) => self
+                .lock_class(c, module)
+                .is_some_and(|class| self.heap.is_instance_of(v, class)),
+            _ => false,
+        };
+        if fits {
+            Ok(v)
+        } else {
+            Err(self.type_name(v).to_owned())
+        }
+    }
+
+    /// The class a lock names, if it exists yet.
+    fn lock_class(&self, lock: &ClassLock, module: GcRef) -> Option<GcRef> {
+        let v = match lock.binding {
+            ClassBinding::Module(i) => *self.heap.module(module)?.vars.get(i as usize)?,
+            ClassBinding::Prelude(i) => *self.prelude_values.get(i as usize)?,
+        };
+        v.as_obj().filter(|&r| self.heap.class(r).is_some())
+    }
+
+    /// `v is <built-in type>`.
+    fn type_matches(&self, v: Value, tag: TypeTag) -> bool {
+        let object = v.as_obj().map(|r| self.heap.get(r));
+        match tag {
+            TypeTag::Any => true,
+            TypeTag::Nil => v.is_nil(),
+            TypeTag::Bool => matches!(v, Value::Bool(_)),
+            TypeTag::Int => matches!(v, Value::Int(_)),
+            TypeTag::Float => matches!(v, Value::Float(_)),
+            TypeTag::Str => matches!(object, Some(Object::String(_))),
+            TypeTag::List => matches!(object, Some(Object::List(_))),
+            TypeTag::Map => matches!(object, Some(Object::Map(_))),
+            TypeTag::Range => matches!(object, Some(Object::Range(_))),
+            TypeTag::Func => matches!(
+                object,
+                Some(Object::Closure(_) | Object::Native(_) | Object::BoundMethod(_))
+            ),
+        }
     }
 
     // ---- fields, methods and indexing -------------------------------------------------------
@@ -1221,12 +2360,39 @@ impl<H> Vm<H> {
     fn get_field(&mut self, module: GcRef, k: u32) -> Result<(), String> {
         let name = self.constant(module, k)?;
         let object = self.pop();
+        if let Some(r) = object.as_obj() {
+            match self.heap.get(r) {
+                Object::Instance(inst) => {
+                    let class = inst.class;
+                    let v = match self.lookup_instance(r, name) {
+                        Lookup::Field(v) | Lookup::Constant(v) => v,
+                        Lookup::Method(method) => {
+                            Value::Obj(self.heap.alloc(Object::BoundMethod(BoundMethod {
+                                receiver: object,
+                                method: BoundTarget::Func(method),
+                            })))
+                        }
+                        Lookup::Missing => {
+                            return Err(self.missing_member(class, name, "field or method", false));
+                        }
+                    };
+                    self.push(v);
+                    return Ok(());
+                }
+                Object::Class(_) => {
+                    let v = self.class_constant(r, name)?;
+                    self.push(v);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         let name_text = self.as_str(name).unwrap_or("?").to_owned();
         if let Some(owner) = self.method_owner(object) {
             if let Some(method) = self.find_method(owner, name) {
                 let r = self.heap.alloc(Object::BoundMethod(BoundMethod {
                     receiver: object,
-                    method,
+                    method: BoundTarget::Native(method),
                 }));
                 self.push(Value::Obj(r));
                 return Ok(());
@@ -1265,14 +2431,25 @@ impl<H> Vm<H> {
     fn set_field(&mut self, module: GcRef, k: u32) -> Result<(), String> {
         let name = self.constant(module, k)?;
         let object = self.pop();
-        let _value = self.pop();
+        let value = self.pop();
         let name_text = self.as_str(name).unwrap_or("?").to_owned();
+        if let Some(r) = object.as_obj() {
+            if let Some(inst) = self.heap.instance(r) {
+                return self.set_instance_field(r, inst.class, name, &name_text, value);
+            }
+        }
         Err(match object.as_obj().map(|r| self.heap.get(r)) {
             Some(Object::Map(_)) => self.map_field_error(module, &name_text),
             Some(Object::BuiltinModule(m)) => {
                 format!(
                     "cannot assign to '{}.{name_text}': modules are read-only",
                     m.name
+                )
+            }
+            Some(Object::Class(c)) => {
+                format!(
+                    "cannot assign to '{}.{name_text}': classes are read-only",
+                    c.name
                 )
             }
             _ => format!(
@@ -1282,7 +2459,49 @@ impl<H> Vm<H> {
         })
     }
 
-    /// `receiver.name(args)`: a built-in method, or a member of a built-in module.
+    /// Stores a field of an instance, checking its lock (§21.5).
+    fn set_instance_field(
+        &mut self,
+        instance: GcRef,
+        class: GcRef,
+        name: Value,
+        name_text: &str,
+        value: Value,
+    ) -> Result<(), String> {
+        let c = self
+            .heap
+            .class(class)
+            .ok_or_else(|| "internal error: instance without a class".to_owned())?;
+        let slot = name.as_obj().and_then(|n| c.field_index.get(&n).copied());
+        let Some(slot) = slot else {
+            let sym = name.as_obj();
+            let kind = if sym.is_some_and(|n| c.methods.contains_key(&n)) {
+                "method"
+            } else if sym.is_some_and(|n| c.constants.contains_key(&n)) {
+                "constant"
+            } else {
+                return Err(self.missing_member(class, name, "field", true));
+            };
+            return Err(format!(
+                "cannot assign to {kind} '{name_text}' of {}",
+                c.name
+            ));
+        };
+        let value = match &c.fields[usize::from(slot)].lock {
+            Some(lock) => self
+                .check_lock(value, lock, c.module)
+                .map_err(|found| lock_error(&found, name_text, lock.name()))?,
+            None => value,
+        };
+        if let Some(inst) = self.heap.instance_mut(instance) {
+            if let Some(field) = inst.fields.get_mut(usize::from(slot)) {
+                *field = value;
+            }
+        }
+        Ok(())
+    }
+
+    /// `receiver.name(args)`.
     #[inline(never)]
     fn invoke(
         &mut self,
@@ -1290,10 +2509,45 @@ impl<H> Vm<H> {
         module: GcRef,
         k: u32,
         argc: usize,
-    ) -> Result<CallOutcome, String> {
+    ) -> Result<CallOutcome, Raise> {
         let name = self.constant(module, k)?;
+        self.invoke_symbol(host, name, argc)
+    }
+
+    /// Calls method `name` (an interned string) of the receiver below the `argc` arguments:
+    /// a class member, a built-in method or a member of a built-in module.
+    fn invoke_symbol(
+        &mut self,
+        host: &mut H,
+        name: Value,
+        argc: usize,
+    ) -> Result<CallOutcome, Raise> {
         let base = self.fiber.stack.len() - argc - 1;
         let receiver = self.fiber.stack[base];
+        if let Some(r) = receiver.as_obj() {
+            match self.heap.get(r) {
+                Object::Instance(inst) => {
+                    let class = inst.class;
+                    return match self.lookup_instance(r, name) {
+                        Lookup::Method(method) => self.call_method_value(host, method, base, argc),
+                        // A field (or constant) holding a function is called without `self`.
+                        Lookup::Field(f) | Lookup::Constant(f) => {
+                            self.fiber.stack[base] = f;
+                            self.call_value(host, argc)
+                        }
+                        Lookup::Missing => {
+                            Err(self.missing_member(class, name, "method", false).into())
+                        }
+                    };
+                }
+                Object::Class(_) => {
+                    let f = self.class_constant(r, name)?;
+                    self.fiber.stack[base] = f;
+                    return self.call_value(host, argc);
+                }
+                _ => {}
+            }
+        }
         if let Some(owner) = self.method_owner(receiver) {
             if let Some(method) = self.find_method(owner, name) {
                 return self.call_native(host, method, base, argc);
@@ -1303,7 +2557,8 @@ impl<H> Vm<H> {
                 "{} has no method '{name_text}'{}",
                 owner.name(),
                 self.method_suggestion(owner, name_text)
-            ));
+            )
+            .into());
         }
         let name_text = self.as_str(name).unwrap_or("?").to_owned();
         let is_module = matches!(
@@ -1311,10 +2566,7 @@ impl<H> Vm<H> {
             Some(Object::BuiltinModule(_))
         );
         if !is_module {
-            return Err(format!(
-                "{} has no method '{name_text}'",
-                self.type_name(receiver)
-            ));
+            return Err(format!("{} has no method '{name_text}'", self.type_name(receiver)).into());
         }
         let member = self.module_member(receiver, &name_text)?;
         self.fiber.stack[base] = member;
@@ -1416,19 +2668,27 @@ impl<H> Vm<H> {
         Ok(())
     }
 
+    /// f-strings: `str()` of every part (calling `to_string()` where defined).
     #[inline(never)]
-    fn build_string(&mut self, n: u32) -> Result<(), String> {
+    fn build_string(&mut self, host: &mut H, n: u32) -> Result<(), Raise> {
         let start = self.items_start(n)?;
+        let end = self.fiber.stack.len();
         let mut text = String::new();
-        for i in start..self.fiber.stack.len() {
+        for i in start..end {
+            // The parts stay on the stack (rooted) while `to_string()` runs.
             let v = self.fiber.stack[i];
-            self.write_value(&mut text, v, false, &mut Vec::new());
+            if self.to_string_method(v).is_some() {
+                let s = self.str_value(host, v)?;
+                text.push_str(&s);
+            } else {
+                self.write_value(&mut text, v, false, &mut Vec::new());
+            }
             if text.len() > MAX_STRING_BYTES {
-                return Err("string is too long".to_owned());
+                return Err("string is too long".to_owned().into());
             }
         }
         self.fiber.stack.truncate(start);
-        let s = self.new_string(text).map_err(|e| e.message)?;
+        let s = self.new_string(text)?;
         self.push(s);
         Ok(())
     }
@@ -1565,6 +2825,15 @@ impl<H> Vm<H> {
             self.push(second);
         }
         Ok(true)
+    }
+}
+
+/// `5 s` or `250 ms`, for the timeout message.
+fn describe_duration(d: Duration) -> String {
+    if d.subsec_nanos() == 0 {
+        format!("{} s", d.as_secs())
+    } else {
+        format!("{} ms", d.as_millis())
     }
 }
 
@@ -1845,7 +3114,7 @@ mod tests {
             .map(|t| (t.function.clone(), t.loc.line))
             .collect();
         assert_eq!(lines, vec![("bad".into(), 2), ("<module>".into(), 4)]);
-        assert!(vm.pending_trace.is_empty());
+        assert!(vm.fiber.stack.is_empty() && vm.fiber.handlers.is_empty());
     }
 
     #[test]
@@ -1883,5 +3152,39 @@ mod tests {
             after_clear < fresh.heap_stats().live_objects + 50,
             "{after_clear} live objects"
         );
+    }
+
+    #[test]
+    fn core_error_class_has_the_expected_layout() {
+        let (vm, _) = vm();
+        let error = vm.error_class.unwrap();
+        let class = vm.heap.class(error).unwrap();
+        let fields: Vec<&str> = class
+            .fields
+            .iter()
+            .map(|f| vm.as_str(Value::Obj(f.name)).unwrap())
+            .collect();
+        assert_eq!(fields[ERROR_MESSAGE], "message");
+        assert_eq!(fields[ERROR_VALUE], "value");
+        assert_eq!(fields[ERROR_TRACE], "trace");
+        assert_eq!(fields.len(), 3);
+        assert!(class.methods.contains_key(&vm.sym_init));
+        assert!(class.methods.contains_key(&vm.sym_to_string));
+        assert!(vm.compile_env().is_prelude_class("Error"));
+    }
+
+    #[test]
+    fn script_errors_carry_their_error_object() {
+        let (mut vm, _) = vm();
+        let err = vm.run_source(&mut (), "e.murka", "x = [1][2]").unwrap_err();
+        let MurkaError::Runtime(err) = err else {
+            panic!("{err:?}")
+        };
+        assert!(err.catchable);
+        assert_eq!(vm.type_name(err.error_value), "Error");
+        assert_eq!(vm.error_message(err.error_value), err.message);
+        // Passing it through a native keeps the object.
+        let back = Raise::from(RuntimeError::from(err.clone()));
+        assert!(matches!(back, Raise::Value(v) if vm.values_equal(v, err.error_value)));
     }
 }

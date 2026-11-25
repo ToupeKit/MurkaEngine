@@ -1,0 +1,10 @@
+func move(dx: float, dy: float = 0)
+    return [dx, dy]
+end
+print(move(1), move(1.5, 2))      # expect: [1.0, 0.0] [1.5, 2.0]
+
+func hit(amount: int)             # expect-runtime-error: cannot assign string to 'amount' (locked to int)
+    return amount
+end
+print(hit(3))                     # expect: 3
+hit("lots")

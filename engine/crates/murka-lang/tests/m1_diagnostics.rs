@@ -245,8 +245,9 @@ fn nesting_up_to_the_limit_on_a_1_mib_stack() {
                     Err(other) => panic!("{name} {n}: {other:?}"),
                 }
             }
-            if matches!(name, "try" | "classes") {
-                // Not compiled yet (M3), but the parser must still stop cleanly.
+            if name == "classes" {
+                // A class inside a method is an error, but the parser must still stop
+                // cleanly.
                 assert!(too_deep_at.is_some_and(|n| n <= 300), "{name}");
                 continue;
             }

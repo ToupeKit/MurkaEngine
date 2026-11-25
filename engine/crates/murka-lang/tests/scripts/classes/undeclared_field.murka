@@ -1,0 +1,7 @@
+class Player
+    health = 10
+end
+p = Player()
+p.health = 5
+print(p.health)      # expect: 5
+p.helth = 1          # expect-runtime-error: Player has no field 'helth' (did you mean 'health'?)

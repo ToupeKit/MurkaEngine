@@ -142,7 +142,8 @@ Reserved for future use (they are errors as identifiers now): `await`, `enum`, `
 | *class name* | Instances of a user class or an engine class | Reference type. |
 | `module` | Imported module object | |
 
-`type(v)` returns the type name as a string (for instances: the class name).
+`type(v)` returns the type name as a string (for instances: the class name; for a class
+itself: `"class"`; bound methods are `"func"`).
 
 ### 3.1 Truthiness
 
@@ -285,7 +286,9 @@ parameters (`func hit(amount: int)`).
 | *ClassName* | instance of that class or a subclass, or `nil` | `nil` |
 
 Primitive types (`int`, `float`, `bool`, `string`) never accept `nil`. Reference types accept
-`nil`. Class names may be qualified: `var e: enemy.Enemy`. Engine classes (for example node types)
+`nil`. `func` accepts exactly what `x is func` is true for (functions, closures, bound methods;
+not classes). `nil` is not a lock type. A module variable reads as `nil` until its declaration
+runs, even if it is locked. Class names may be qualified: `var e: enemy.Enemy`. Engine classes (for example node types)
 can be used as lock types the same way as user classes.
 
 Typed lists and maps (`list[int]`) and return type annotations (`-> int`) are reserved for later.
@@ -301,6 +304,11 @@ Typed lists and maps (`list[int]`) and return type annotations (`-> int`) are re
 
 The compiler never rejects a program just because it cannot prove a type: dynamic code always works,
 and the check moves to runtime.
+
+Resolved in M3: the compiler knows the type of literals, f-strings, list/map/function literals,
+the results of `not`, comparisons, `is` and `in`, and locked locals and parameters (not module
+variables). A parallel assignment with a locked target stores left to right, so the first
+failing target is the one reported.
 
 ### 5.3 Why locked types matter to the engine
 
@@ -331,7 +339,10 @@ From lowest to highest. All binary operators are left-associative except `**`.
 | 13 | call `f(x)`, index `a[i]`, field `a.b` | Postfix. |
 
 - `x is T` checks the type: `T` is a class (user or engine) or a built-in type name
-  (`x is int`, `x is list`). It is true for subclasses.
+  (`x is int`, `x is list`). It is true for subclasses. The built-in names are `nil`, `bool`,
+  `int`, `float`, `string`, `list`, `map`, `func`, `range` and `any` (always true); they always
+  mean the type, even if a variable of that name exists. Anything else is evaluated as an
+  expression that must give a class (otherwise a runtime error).
 - `x in c` checks membership: an element of a list, a key of a map, a substring of a string, a value
   in a range.
 - There is no implicit string conversion: `"hp: " + 5` is an error. Use `str(5)` or an f-string.
@@ -478,6 +489,11 @@ p = Player("hero")                     # calling a class creates an instance
 - Assigning to a field that is not declared in the class (or its parents) is a runtime error
   (`Player has no field 'helth'`). The compiler warns when it can see the mistake. Use a map for
   free-form data. This catches typos and gives instances a fixed, fast layout.
+- Resolved in M3: the warning is given for `self.name = ...` in a method when every parent of
+  the class is declared in the same file (otherwise the full field set is only known at run
+  time). `Player.NAME` reads constants only; classes are read-only (`Player.X = 1` and
+  assigning to a method or constant through an instance are runtime errors). A field that
+  holds a function is called with `obj.field(args)` without `self` (fields are looked up first).
 
 ### 9.2 Construction
 
@@ -489,6 +505,10 @@ p = Player("hero")                     # calling a class creates an instance
 3. Calls `init(args...)` if the class (or a parent) defines it. A child `init` does **not** call the
    parent `init` automatically; call `super.init(...)` explicitly when needed.
 
+Resolved in M3: default expressions may use `self` (fields declared earlier, and all parent
+fields, are already set). Fields without a default get the lock default (§5.1) or `nil`. The
+value `init` returns is ignored; a class without `init` takes no arguments.
+
 ### 9.3 Inheritance and `super`
 
 - Single inheritance: `class B extends A`. `A` is a user class (possibly from another module:
@@ -498,6 +518,13 @@ p = Player("hero")                     # calling a class creates an instance
   class, is a compile error (when the engine class is known at compile time) or a load-time error.
 - `x is Player` is true for `Player` and all subclasses.
 - `str(obj)` calls `obj.to_string()` if defined, otherwise gives `<Player>`.
+- Resolved in M3: in one file, a parent class must be declared before its child. The compiler
+  reports a duplicate member name in one class body and a field that a parent of the same file
+  already declares; every other clash (for example a method named like a parent's field, or a
+  field of a parent from elsewhere such as `Error`) is an error when the class is created.
+  Methods and constants may override the parent's. `print`, `str()` and f-strings call
+  `to_string()` (it must return a string); instances inside lists and maps are shown as
+  `<Player>`.
 
 Operator overloading for user classes is reserved for later. Engine-provided value types may define
 operators natively (section 24.4).
@@ -587,6 +614,13 @@ throw "short message"          # any value can be thrown
   `"scripts/player.murka:12 in Player.update"`). User classes may extend `Error`; use
   `if err is MyError then ... else throw err end` to filter.
 - `catch` without a name is allowed. `catch` may be omitted when `finally` is present.
+- Resolved in M3: `Error(message = "", value = nil)` converts the message with `str()`;
+  `str(err)` (and so `print(err)`) gives the message. Runtime errors of the VM have `value =
+  nil`. `trace` is set where the error is first **thrown** (not where it is created), and a
+  rethrown error keeps it, also in the uncaught-error report. A thrown non-`Error` value is
+  wrapped with its plain text form (`<Player>`, without calling `to_string()`). An uncaught
+  instance of a subclass is reported as `LevelError: message`. An error raised inside a native's
+  call back into scripts (for example a `sort` key function) keeps its class and trace.
 - `finally` runs when the `try` block finishes normally, by an error, or by `return`, `break` or
   `continue`.
 - Runtime errors raised by the VM or by engine functions (type errors, out-of-range index,
@@ -859,13 +893,14 @@ Instruction groups (sketch, not final):
 | Closures | `Closure(u32)` (proto index; upvalue capture list is in the proto) |
 | Containers | `NewList(u32)`, `NewMap(u32)`, `BuildString(u32)` (f-strings) |
 | Iteration | `IterInit`, `IterNext(u8 vars, i32 exit)` (fast paths for list, map, range, string) |
-| Classes | `MakeClass(u32)` (class proto: name, field list with lock types and default thunks, methods, constants; superclass value on the stack) |
+| Classes | `MakeClass(u32)` (class proto: name, field list with lock types, a `Name.<fields>` initializer function, methods, constants; superclass value and constant values on the stack), `IsType(tag)`, `IsInstance`. `GetSuper`/`SuperInvoke` find the lexically enclosing class through its module variable, pushed above the arguments |
 | Errors | `TryBegin(i32 handler)`, `TryEnd`, `Throw` |
 | Modules | `Import(u32)`, `ImportName(Symbol)` |
 
 `finally` blocks are compiled by duplicating the finally code at each exit path (normal end,
 `return`, `break`, `continue`) plus once in the error handler. Simple and fast; code size is not a
-concern.
+concern. (A function is limited to 4 Mi instructions, so finally blocks nested inside finally
+blocks dozens of levels deep fail with "function is too large to compile".)
 
 ### 20.3 Function prototypes
 
@@ -915,6 +950,11 @@ Lua-style: an upvalue is "open" (points at a stack slot) while the enclosing fun
   when the class is created (section 9.3), so the order never hides anything.
 - `callback_mask` records at class creation which engine callbacks the class defines (for example
   `update`), so the engine never calls into the VM for nodes whose script has no such method.
+  Bits follow `vm::CALLBACK_NAMES` (`ready`, `update`, `physics_update`, `draw`, `input`).
+- Resolved in M3: a class copies its parent's fields, methods and constants when it is created,
+  so lookups never walk the chain. Construction runs as frames of the dispatch loop (one per
+  field initializer, then `init`), not as nested native calls. `Error` is a class of the core
+  library (written in MurkaPL, compiled when the VM is created).
 - Inline caches for `GetField`/`Invoke` are a later optimization; the symbol-keyed maps are
   correct first.
 
@@ -946,6 +986,12 @@ deadline).
 The timeout error is **not catchable** by `try`/`catch` (otherwise `while true do try ... catch
 end end` would defeat it): it unwinds the whole top-level call, skipping `catch` and `finally`
 blocks, and is reported as an uncaught error (section 12.2).
+
+Resolved in M3: the host sets the limit with `VmConfig::script_timeout` (or
+`Vm::set_script_timeout`); the deadline starts when a call from the host enters the VM (native
+re-entry belongs to the same call). The clock is read every `VmConfig::timeout_check_interval`
+backward jumps and calls (65 536). The error has `ScriptError::catchable == false`. `murka
+script` uses 5 s unless `--no-timeout` is given.
 
 ## 22. Diagnostics
 

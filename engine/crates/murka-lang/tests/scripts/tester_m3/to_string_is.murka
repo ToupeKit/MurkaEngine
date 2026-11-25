@@ -1,0 +1,86 @@
+func try_set(f)
+    try
+        f()
+        return "ok"
+    catch e
+        return e.message
+    end
+end
+# is with builtins and shadowing
+int = 5
+print(3 is int, 3 is not int)
+print(range(3) is range, 5 is any, nil is any, nil is nil, 0 is nil)
+print(print is func, nil is not nil)
+x = nil
+print(x is nil)
+class W
+    func to_string()
+        return "W!"
+    end
+end
+print(W(), str(W()), f"{W()}")
+print([W()], {a: W()})
+class BadStr
+    func to_string()
+        return 5
+    end
+end
+print(try_set(func()
+    str(BadStr())
+end))
+print(try_set(func()
+    print(BadStr())
+end))
+class ThrowStr
+    func to_string()
+        throw "no str"
+    end
+end
+print(try_set(func()
+    str(ThrowStr())
+end))
+print(try_set(func()
+    print(f"{ThrowStr()}")
+end))
+class RecStr
+    func to_string()
+        return "r" + str(self)
+    end
+end
+print(try_set(func()
+    str(RecStr())
+end))
+print(str(W) )
+print(str(W().to_string))
+# plain
+class Plain
+end
+print(Plain(), [Plain()])
+# throw wrapping does not call to_string
+try
+    throw W()
+catch e
+    print(e.message, type(e.value))
+end
+# bound method equality/identity
+w = W()
+m1 = w.to_string
+print(type(m1), m1 is func)
+print(m1())
+# expect: true false
+# expect: true true true true false
+# expect: true false
+# expect: true
+# expect: W! W! W!
+# expect: [<W>] {"a": <W>}
+# expect: to_string() must return a string, got int
+# expect: to_string() must return a string, got int
+# expect: no str
+# expect: no str
+# expect: stack overflow (more than 200 nested calls through native functions)
+# expect: <class W>
+# expect: <func W.to_string>
+# expect: <Plain> [<Plain>]
+# expect: <W> W
+# expect: func true
+# expect: W!

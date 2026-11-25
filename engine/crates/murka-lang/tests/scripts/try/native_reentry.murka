@@ -1,0 +1,47 @@
+# Errors thrown inside a native call back (a sort key function) are catchable outside,
+# with their original class and trace.
+class KeyError extends Error
+end
+xs = [3, 1, 2]
+try
+    xs.sort(func(x)
+        if x == 1 then throw KeyError("bad key") end
+        return x
+    end)
+catch e
+    print(e is KeyError, e.message)     # expect: true bad key
+    print(e.trace[0])                   # expect: try/native_reentry.murka:8 in <anonymous>
+end
+print(xs)                               # expect: [3, 1, 2]
+
+# A try inside the key function handles its own errors.
+ys = ["b", "a", "c"]
+ys.sort(func(s)
+    try
+        throw s
+    catch e
+        return e.value
+    end
+end)
+print(ys)                               # expect: ["a", "b", "c"]
+
+# The limit on nested native re-entry is a catchable error too.
+func key(x)
+    return [x, 2, 1].sort(key)
+end
+try
+    [2, 1].sort(key)
+catch e
+    print(e.message)   # expect: stack overflow (more than 200 nested calls through native functions)
+end
+# to_string() errors inside print are catchable.
+class Loud
+    func to_string()
+        throw "no text"
+    end
+end
+try
+    print(Loud())
+catch e
+    print("caught", e.message)          # expect: caught no text
+end

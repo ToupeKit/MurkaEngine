@@ -1,0 +1,12 @@
+# A field holding a function is called without `self` (lookup order: field first, §21.3).
+class Button
+    on_click = nil
+    label = "ok"
+    func click()
+        return self.on_click(self.label)
+    end
+end
+b = Button()
+b.on_click = func(text) return "clicked " + text end
+print(b.click())          # expect: clicked ok
+print(b.on_click("x"))    # expect: clicked x

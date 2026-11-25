@@ -3,25 +3,35 @@
 //! One pass over the AST in source order, driving the [`Resolver`] for names. Errors are
 //! collected (not fatal), so one compile reports as many problems as possible.
 //!
-//! Milestones M1 and M2 compile expressions, variables, `if`/`while`/`for`, functions and
-//! closures, calls, lists, maps, f-strings, indexing and built-in methods. Constructs that
-//! parse but belong to later milestones (classes, `try`, imports, type locks) produce a
-//! "not supported yet" diagnostic.
+//! Compiles the whole language of milestones M1–M3 (expressions, variables, control flow,
+//! functions and closures, containers, classes, type locks, `try`/`throw`). Imports
+//! (milestone M4) parse but produce a "not supported yet" diagnostic.
+//!
+//! `finally` blocks are compiled by duplication (§20.2): one copy on the normal path, one in
+//! the error handler (which rethrows) and one before every `return`, `break` and `continue`
+//! that leaves the `try`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::bytecode::{Constant, FunctionProto, Instr, LineTable, ModuleProto};
+use crate::bytecode::{
+    ClassBinding, ClassLock, ClassProto, Constant, FieldProto, FunctionProto, Instr, LineTable,
+    LockType, ModuleProto, TypeCheck, TypeTag,
+};
 use crate::diagnostic::{Diagnostic, MAX_ERRORS, limit_errors};
-use crate::resolver::LocalVar;
-use crate::resolver::{Binding, CompileEnv, ModuleScope, Resolver};
+use crate::resolver::{Binding, CompileEnv, DeclKind, LocalVar, LockInfo, ModuleScope, Resolver};
 use crate::source::{SourceId, Span};
 
 /// Maximum number of arguments in a call and parameters of a function (`Call(u8)`).
 pub const MAX_ARGS: usize = 255;
 
-/// Compiles a parsed module. Returns every error found, sorted by position.
+/// Most instructions in one function. Duplicated `finally` blocks nested inside each other
+/// grow exponentially; this stops such a program with an error instead of exhausting memory.
+const MAX_CODE: usize = 1 << 22;
+
+/// Compiles a parsed module. Returns every error found, sorted by position. Warnings of a
+/// successful compile are in [`ModuleProto::warnings`].
 pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
     let scope = ModuleScope::collect(module, &mut diagnostics);
@@ -29,9 +39,15 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
         source: module.source,
         resolver: Resolver::new(scope, env),
         diagnostics,
+        warnings: Vec::new(),
         constants: Vec::new(),
         constant_index: HashMap::new(),
         functions: Vec::new(),
+        classes: Vec::new(),
+        type_checks: Vec::new(),
+        module_locks: HashMap::new(),
+        class_infos: collect_class_infos(module),
+        class_ctx: None,
         states: vec![FnState::new("<module>".to_owned())],
         depth: 0,
         too_deep: false,
@@ -49,7 +65,7 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
         .states
         .pop()
         .unwrap_or_else(|| FnState::new(String::new()));
-    // Top-level code has locals too: `for` variables and hidden slots.
+    // Top-level code has locals too: `for` and `catch` variables and hidden slots.
     let local_names = compiler.resolver.main_scope().slot_names.clone();
     let main = FunctionProto {
         name: main_state.name,
@@ -62,6 +78,8 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
         local_names,
         upvalues: Vec::new(),
     };
+    let mut warnings = compiler.warnings;
+    warnings.sort_by_key(|d| (d.loc.line, d.loc.col));
     Ok(ModuleProto {
         source: module.source,
         main: Rc::new(main),
@@ -74,6 +92,9 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
             .iter()
             .map(|v| v.name.clone())
             .collect(),
+        classes: compiler.classes,
+        type_checks: compiler.type_checks,
+        warnings,
     })
 }
 
@@ -93,12 +114,38 @@ struct LoopCtx {
     close_slots: Vec<u16>,
 }
 
+/// A region of code inside a `try` statement that a `return`, `break` or `continue` may
+/// leave: the `try` body, or the `catch` body.
+#[derive(Clone)]
+struct TryCtx {
+    /// Copied before leaving the region.
+    finally: Option<Rc<Vec<Stmt>>>,
+    /// A handler is active in the region (it must be popped with `TryEnd` when leaving).
+    handler: bool,
+    /// `loops.len()` when the `try` started: `break`/`continue` leave the region only if
+    /// it is inside their loop.
+    loop_depth: usize,
+    /// The `catch` variable, whose upvalue is closed when leaving the region.
+    catch_slot: Option<u16>,
+}
+
 /// Code being generated for one function.
 struct FnState {
     name: String,
     code: Vec<Instr>,
     lines: LineTable,
     loops: Vec<LoopCtx>,
+    tries: Vec<TryCtx>,
+    /// Every block-scoped slot (`for` and `catch` variables) declared so far. When an error
+    /// jumps out of a `try` body, the upvalues of the block variables declared inside it are
+    /// closed (normal exits close them with `CloseUpvalue` already).
+    block_slots: Vec<u16>,
+    /// `try` statements being compiled around the current point.
+    try_depth: usize,
+    /// The hidden slot that holds a pending error while `finally` runs, one per `try`
+    /// nesting level: only nested `try` statements can be in their error handlers at the
+    /// same time, and reusing the slots keeps duplicated `finally` code from using up slots.
+    error_slots: Vec<u16>,
 }
 
 impl FnState {
@@ -108,24 +155,161 @@ impl FnState {
             code: Vec::new(),
             lines: LineTable::default(),
             loops: Vec::new(),
+            tries: Vec::new(),
+            block_slots: Vec::new(),
+            try_depth: 0,
+            error_slots: Vec::new(),
         }
     }
+}
+
+/// What the compiler knows in advance about a class declared in this module.
+struct ClassInfo {
+    /// The `extends` path, if any.
+    extends: Option<Vec<String>>,
+    /// Declared fields with their lock annotations.
+    fields: Vec<(String, Option<TypeRef>)>,
+}
+
+fn collect_class_infos(module: &Module) -> HashMap<String, ClassInfo> {
+    let mut infos = HashMap::new();
+    for stmt in &module.body {
+        if let StmtKind::Class(class) = &stmt.kind {
+            let fields = class
+                .members
+                .iter()
+                .filter_map(|m| match m {
+                    ClassMember::Field { name, ty, .. } => Some((name.name.clone(), ty.clone())),
+                    _ => None,
+                })
+                .collect();
+            infos
+                .entry(class.name.name.clone())
+                .or_insert_with(|| ClassInfo {
+                    extends: class
+                        .extends
+                        .as_ref()
+                        .map(|t| t.path.iter().map(|i| i.name.clone()).collect()),
+                    fields,
+                });
+        }
+    }
+    infos
+}
+
+/// The class whose methods (or field initializer) are being compiled.
+struct ClassCtx {
+    name: String,
+    /// The module variable that holds the class (for `super`).
+    var: u32,
+    has_parent: bool,
+    /// Fields of the class and all its parents, when every parent is a class of this module
+    /// (otherwise the full set is only known at run time and nothing is checked).
+    fields: Option<HashMap<String, Option<TypeRef>>>,
+}
+
+/// The type of an expression where the compiler can see it (§5.2).
+#[derive(Clone, Debug, PartialEq)]
+enum StaticType {
+    Nil,
+    Bool,
+    Int,
+    Float,
+    Str,
+    List,
+    Map,
+    Func,
+    /// A locked local or parameter (its value always fits the lock).
+    Locked(LockType),
+}
+
+impl StaticType {
+    fn name(&self) -> &str {
+        match self {
+            StaticType::Nil => "nil",
+            StaticType::Bool => "bool",
+            StaticType::Int => "int",
+            StaticType::Float => "float",
+            StaticType::Str => "string",
+            StaticType::List => "list",
+            StaticType::Map => "map",
+            StaticType::Func => "func",
+            StaticType::Locked(l) => l.name(),
+        }
+    }
+}
+
+/// The outcome of checking a store at compile time.
+enum Compat {
+    /// The value always fits: no runtime check.
+    Proven,
+    /// Needs `CheckType` (the type is unknown, or an int must become a float).
+    Runtime,
+    /// Never fits; the payload names the value's type.
+    Mismatch(String),
+}
+
+fn compat(st: &StaticType, lock: &LockType) -> Compat {
+    if *lock == LockType::Any {
+        return Compat::Proven;
+    }
+    let kind = match st {
+        StaticType::Locked(l) if l == lock => return Compat::Proven,
+        StaticType::Locked(LockType::Int) => StaticType::Int,
+        StaticType::Locked(LockType::Float) => StaticType::Float,
+        StaticType::Locked(LockType::Bool) => StaticType::Bool,
+        StaticType::Locked(LockType::Str) => StaticType::Str,
+        // A reference lock may also hold nil, which fits every other reference lock but
+        // never a primitive one.
+        StaticType::Locked(l) if l != &LockType::Any && lock.is_primitive() => {
+            return Compat::Mismatch(l.name().to_owned());
+        }
+        StaticType::Locked(_) => return Compat::Runtime,
+        other => other.clone(),
+    };
+    match (&kind, lock) {
+        (StaticType::Nil, l) if l.is_primitive() => Compat::Mismatch("nil".to_owned()),
+        (StaticType::Nil, _)
+        | (StaticType::Int, LockType::Int)
+        | (StaticType::Float, LockType::Float)
+        | (StaticType::Bool, LockType::Bool)
+        | (StaticType::Str, LockType::Str)
+        | (StaticType::List, LockType::List)
+        | (StaticType::Map, LockType::Map)
+        | (StaticType::Func, LockType::Func) => Compat::Proven,
+        // Converted to a float by the check.
+        (StaticType::Int, LockType::Float) => Compat::Runtime,
+        (k, _) => Compat::Mismatch(k.name().to_owned()),
+    }
+}
+
+/// The error for a store that does not fit a lock (the same text at compile and run time).
+pub(crate) fn lock_error(found: &str, name: &str, lock: &str) -> String {
+    format!("cannot assign {found} to '{name}' (locked to {lock})")
 }
 
 struct Compiler<'e> {
     source: SourceId,
     resolver: Resolver<'e>,
     diagnostics: Vec<Diagnostic>,
+    warnings: Vec<Diagnostic>,
     constants: Vec<Constant>,
     constant_index: HashMap<ConstantKey, u32>,
     functions: Vec<Rc<FunctionProto>>,
+    classes: Vec<ClassProto>,
+    type_checks: Vec<TypeCheck>,
+    /// Lock of each module variable, resolved on first use (`None` inside: not locked).
+    module_locks: HashMap<u32, Option<LockInfo>>,
+    class_infos: HashMap<String, ClassInfo>,
+    class_ctx: Option<ClassCtx>,
     /// Functions being compiled, innermost last; `states[0]` is the module's top-level code.
     states: Vec<FnState>,
     /// Current recursion depth over statements and expressions.
     depth: u32,
-    /// Set once the tree was found to be nested more than [`MAX_NESTING`] levels; the rest of
-    /// the module is skipped. A parsed file never gets here, but other front-ends could build
-    /// any tree, and the compiler must not overflow the stack on one.
+    /// Set once the tree was found to be nested more than [`MAX_NESTING`] levels (or a
+    /// function grew past [`MAX_CODE`]); the rest of the module is skipped. A parsed file
+    /// never nests too deeply, but other front-ends could build any tree, and the compiler
+    /// must not overflow the stack on one.
     too_deep: bool,
 }
 
@@ -143,6 +327,10 @@ impl Compiler<'_> {
         let at = state.code.len();
         state.lines.push(at as u32, span);
         state.code.push(instr);
+        if at == MAX_CODE && !self.too_deep {
+            self.too_deep = true;
+            self.error(span, "function is too large to compile");
+        }
         at
     }
 
@@ -153,6 +341,13 @@ impl Compiler<'_> {
         }
         self.diagnostics
             .push(Diagnostic::error(self.source, span, message));
+    }
+
+    fn warn(&mut self, span: Span, message: impl Into<String>) {
+        if self.warnings.len() < MAX_ERRORS {
+            self.warnings
+                .push(Diagnostic::warning(self.source, span, message));
+        }
     }
 
     fn unsupported(&mut self, span: Span, what: &str, milestone: &str) {
@@ -186,6 +381,7 @@ impl Compiler<'_> {
             Instr::JumpIfTrueKeep(_) => Instr::JumpIfTrueKeep(offset),
             Instr::DefaultArg(param, _) => Instr::DefaultArg(param, offset),
             Instr::IterNext(slot, _) => Instr::IterNext(slot, offset),
+            Instr::TryBegin(_) => Instr::TryBegin(offset),
             other => other,
         };
     }
@@ -236,6 +432,200 @@ impl Compiler<'_> {
                 None
             }
         }
+    }
+
+    /// Declares a block-scoped variable and records its slot (see `FnState::block_slots`).
+    fn declare_block_local(&mut self, name: &Ident) -> Option<(u16, Option<LocalVar>)> {
+        let result = self.resolver.declare_block_local(&name.name);
+        let declared = self.check(result, name.span)?;
+        self.state().block_slots.push(declared.0);
+        Some(declared)
+    }
+
+    // ---- type locks ---------------------------------------------------------------------------
+
+    /// Resolves a lock annotation (§5.1). Errors are reported only with `report`.
+    fn resolve_lock(&mut self, ty: &TypeRef, report: bool) -> Option<LockType> {
+        if ty.path.len() > 1 {
+            if report {
+                self.unsupported(ty.span, "qualified type names are", "M4");
+            }
+            return None;
+        }
+        let name = &ty.path[0].name;
+        if let Some(lock) = LockType::builtin(name) {
+            return Some(lock);
+        }
+        if name == "nil" {
+            if report {
+                self.error(ty.span, "a variable cannot be locked to nil");
+            }
+            return None;
+        }
+        let module_var = self
+            .resolver
+            .module
+            .lookup(name)
+            .map(|(i, var)| (i, var.kind));
+        let found = match module_var {
+            Some((i, DeclKind::Class)) => Ok(ClassBinding::Module(i)),
+            Some(_) => Err(format!("'{name}' is not a class or a lockable type")),
+            None => match self.resolver.env().prelude_index(name) {
+                Some(i) if self.resolver.env().is_prelude_class(name) => {
+                    Ok(ClassBinding::Prelude(i))
+                }
+                Some(_) => Err(format!("'{name}' is not a class or a lockable type")),
+                None => {
+                    let mut candidates: Vec<String> = [
+                        "int", "float", "bool", "string", "list", "map", "func", "any",
+                    ]
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect();
+                    candidates.extend(
+                        self.resolver
+                            .module
+                            .vars
+                            .iter()
+                            .filter(|v| v.kind == DeclKind::Class)
+                            .map(|v| v.name.clone()),
+                    );
+                    let hint =
+                        crate::resolver::suggest(name, candidates.iter().map(String::as_str))
+                            .map(|s| format!(" (did you mean '{s}'?)"))
+                            .unwrap_or_default();
+                    Err(format!("unknown type '{name}'{hint}"))
+                }
+            },
+        };
+        match found {
+            Ok(binding) => Some(LockType::Class(ClassLock {
+                name: name.as_str().into(),
+                binding,
+            })),
+            Err(message) => {
+                if report {
+                    self.error(ty.span, message);
+                }
+                None
+            }
+        }
+    }
+
+    /// A new `CheckType` entry for stores into `name`.
+    fn new_check(&mut self, name: &str, lock: LockType) -> LockInfo {
+        let check = u32::try_from(self.type_checks.len()).unwrap_or(u32::MAX);
+        self.type_checks.push(TypeCheck {
+            name: name.to_owned(),
+            lock: lock.clone(),
+        });
+        LockInfo { check, lock }
+    }
+
+    fn lock_info(&mut self, name: &str, ty: &Option<TypeRef>) -> Option<LockInfo> {
+        let lock = self.resolve_lock(ty.as_ref()?, true)?;
+        Some(self.new_check(name, lock))
+    }
+
+    /// The lock of module variable `i` (resolved and reported once).
+    fn module_lock(&mut self, i: u32) -> Option<LockInfo> {
+        if let Some(cached) = self.module_locks.get(&i) {
+            return cached.clone();
+        }
+        let var = self.resolver.module.vars.get(i as usize)?;
+        let (name, ty) = (var.name.clone(), var.ty.clone());
+        let info = self.lock_info(&name, &ty);
+        self.module_locks.insert(i, info.clone());
+        info
+    }
+
+    /// The type of `expr` if the compiler can see it. Call after compiling `expr`.
+    fn static_type(&mut self, expr: &Expr) -> Option<StaticType> {
+        Some(match &expr.kind {
+            ExprKind::Nil => StaticType::Nil,
+            ExprKind::Bool(_) => StaticType::Bool,
+            ExprKind::Int(_) => StaticType::Int,
+            ExprKind::Float(_) => StaticType::Float,
+            ExprKind::Str(_) | ExprKind::FString(_) => StaticType::Str,
+            ExprKind::List(_) => StaticType::List,
+            ExprKind::Map(_) => StaticType::Map,
+            ExprKind::Func(_) => StaticType::Func,
+            ExprKind::Unary {
+                op: UnaryOp::Not, ..
+            }
+            | ExprKind::Is { .. }
+            | ExprKind::In { .. } => StaticType::Bool,
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => match self.static_type(operand)? {
+                t @ (StaticType::Int | StaticType::Float) => t,
+                _ => return None,
+            },
+            ExprKind::Binary {
+                op:
+                    BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge,
+                ..
+            } => StaticType::Bool,
+            // Only locals and parameters: a module variable may still be nil before its
+            // declaration runs.
+            ExprKind::Name(name) => {
+                let binding = self.resolver.resolve_read(name).ok().flatten()?;
+                match self.resolver.binding_lock(name, binding)?.lock {
+                    LockType::Any => return None,
+                    lock => StaticType::Locked(lock),
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The value for a store into `name` is on the stack: emits the lock check unless the
+    /// compiler can prove it (or reports a store that never fits).
+    fn emit_check(&mut self, name: &str, lock: &LockInfo, value: Option<&Expr>, span: Span) {
+        if lock.lock == LockType::Any {
+            return;
+        }
+        let result = value
+            .and_then(|v| self.static_type(v))
+            .map(|t| compat(&t, &lock.lock));
+        match result {
+            Some(Compat::Proven) => {}
+            Some(Compat::Mismatch(found)) => {
+                self.error(span, lock_error(&found, name, lock.lock.name()))
+            }
+            Some(Compat::Runtime) | None => {
+                self.emit(Instr::CheckType(lock.check), span);
+            }
+        }
+    }
+
+    /// Reports a store of `value` into `name` that can never fit `lock` (no code).
+    fn static_check_only(&mut self, name: &str, lock: &LockType, value: &Expr) {
+        if let Some(t) = self.static_type(value) {
+            if let Compat::Mismatch(found) = compat(&t, lock) {
+                self.error(value.span, lock_error(&found, name, lock.name()));
+            }
+        }
+    }
+
+    /// Pushes the default value of a declaration without an initializer (§5.1).
+    fn emit_default(&mut self, lock: Option<&LockInfo>, span: Span) {
+        let instr = match lock.map(|l| &l.lock) {
+            Some(LockType::Int) => Instr::SmallInt(0),
+            Some(LockType::Float) => Instr::Const(
+                self.constant(ConstantKey::Float(0f64.to_bits()), Constant::Float(0.0)),
+            ),
+            Some(LockType::Bool) => Instr::False,
+            Some(LockType::Str) => Instr::Const(self.string_constant("")),
+            _ => Instr::Nil,
+        };
+        self.emit(instr, span);
     }
 
     // ---- statements -------------------------------------------------------------------------
@@ -289,29 +679,31 @@ impl Compiler<'_> {
                 self.compile_compound_assign(target, *op, value, span)
             }
             StmtKind::Var { name, ty, value } => {
-                if let Some(ty) = ty {
-                    self.unsupported(ty.span, "type-locked variables are", "M3");
-                }
+                let lock = self.declaration_lock(name, ty);
                 match value {
-                    Some(v) => self.compile_expr(v),
-                    None => {
-                        self.emit(Instr::Nil, span);
+                    Some(v) => {
+                        self.compile_expr(v);
+                        if let Some(lock) = &lock {
+                            self.emit_check(&name.name, lock, Some(v), v.span);
+                        }
                     }
+                    None => self.emit_default(lock.as_ref(), span),
                 }
-                self.declare_and_store(name, false, span);
+                self.declare_and_store(name, false, lock, span);
             }
             StmtKind::Const { name, ty, value } => {
-                if let Some(ty) = ty {
-                    self.unsupported(ty.span, "type-locked constants are", "M3");
-                }
+                let lock = self.declaration_lock(name, ty);
                 self.compile_expr(value);
-                self.declare_and_store(name, true, span);
+                if let Some(lock) = &lock {
+                    self.emit_check(&name.name, lock, Some(value), value.span);
+                }
+                self.declare_and_store(name, true, lock, span);
             }
             StmtKind::Func { name, func } => {
                 // Declared before the body is compiled, so the function can refer to itself
                 // (a nested function does that through a closure, M2).
                 let slot = if self.resolver.in_function() {
-                    match self.resolver.declare_local(&name.name, false) {
+                    match self.resolver.declare_local(&name.name, false, None) {
                         Ok(slot) => Some(slot),
                         Err(message) => {
                             self.error(name.span, message);
@@ -321,7 +713,7 @@ impl Compiler<'_> {
                 } else {
                     None
                 };
-                let index = self.compile_function(name.name.clone(), func);
+                let index = self.compile_function(name.name.clone(), func, false);
                 self.emit(Instr::Closure(index), span);
                 match slot {
                     Some(slot) => {
@@ -333,7 +725,7 @@ impl Compiler<'_> {
                     None => self.store_module(&name.name, name.span, span),
                 }
             }
-            StmtKind::Class(class) => self.unsupported(class.name.span, "classes are", "M3"),
+            StmtKind::Class(class) => self.compile_class(class, span),
             StmtKind::Import { .. } | StmtKind::FromImport { .. } => {
                 self.unsupported(span, "imports are", "M4")
             }
@@ -364,28 +756,37 @@ impl Compiler<'_> {
                 iterable,
                 body,
             } => self.compile_for(vars, iterable, body, span),
-            StmtKind::Try { .. } => self.unsupported(span, "'try' blocks are", "M3"),
-            StmtKind::Throw(_) => self.unsupported(span, "'throw' is", "M3"),
+            StmtKind::Try {
+                body,
+                catch,
+                finally,
+            } => self.compile_try(body, catch.as_ref(), finally.as_deref(), span),
+            StmtKind::Throw(value) => {
+                self.compile_expr(value);
+                self.emit(Instr::Throw, span);
+            }
             StmtKind::Return(value) => {
                 if !self.resolver.in_function() {
                     self.error(span, "'return' outside a function");
                     return;
                 }
-                match value {
-                    Some(v) => {
-                        self.compile_expr(v);
-                        self.emit(Instr::Return, span);
-                    }
-                    None => {
-                        self.emit(Instr::ReturnNil, span);
-                    }
+                // The value stays on the stack while the `finally` copies run.
+                if let Some(v) = value {
+                    self.compile_expr(v);
                 }
+                self.exit_tries(0, span);
+                match value {
+                    Some(_) => self.emit(Instr::Return, span),
+                    None => self.emit(Instr::ReturnNil, span),
+                };
             }
             StmtKind::Break => {
                 let Some(close) = self.state().loops.last().map(|l| l.close_slots.clone()) else {
                     self.error(span, "'break' outside a loop");
                     return;
                 };
+                let keep = self.tries_outside_loop();
+                self.exit_tries(keep, span);
                 for slot in close {
                     self.emit(Instr::CloseUpvalue(slot), span);
                 }
@@ -404,11 +805,23 @@ impl Compiler<'_> {
                     self.error(span, "'continue' outside a loop");
                     return;
                 };
+                let keep = self.tries_outside_loop();
+                self.exit_tries(keep, span);
                 for slot in close {
                     self.emit(Instr::CloseUpvalue(slot), span);
                 }
                 self.emit_loop(start, span);
             }
+        }
+    }
+
+    /// The lock of a `var`/`const` declaration.
+    fn declaration_lock(&mut self, name: &Ident, ty: &Option<TypeRef>) -> Option<LockInfo> {
+        if self.resolver.in_function() {
+            self.lock_info(&name.name, ty)
+        } else {
+            let (i, _) = self.resolver.module.lookup(&name.name)?;
+            self.module_lock(i)
         }
     }
 
@@ -433,9 +846,15 @@ impl Compiler<'_> {
     }
 
     /// `var`/`const`: the value is on the stack; declare the name and store it.
-    fn declare_and_store(&mut self, name: &Ident, is_const: bool, span: Span) {
+    fn declare_and_store(
+        &mut self,
+        name: &Ident,
+        is_const: bool,
+        lock: Option<LockInfo>,
+        span: Span,
+    ) {
         if self.resolver.in_function() {
-            match self.resolver.declare_local(&name.name, is_const) {
+            match self.resolver.declare_local(&name.name, is_const, lock) {
                 Ok(slot) => {
                     self.emit(Instr::SetLocal(slot), span);
                 }
@@ -485,8 +904,7 @@ impl Compiler<'_> {
         self.emit(Instr::SetLocal(iter_slot), span);
         let mut declared: Vec<(String, u16, Option<LocalVar>)> = Vec::new();
         for var in vars {
-            let result = self.resolver.declare_block_local(&var.name);
-            if let Some((slot, previous)) = self.check(result, var.span) {
+            if let Some((slot, previous)) = self.declare_block_local(var) {
                 declared.push((var.name.clone(), slot, previous));
             }
         }
@@ -519,16 +937,202 @@ impl Compiler<'_> {
         for (name, _, previous) in declared.into_iter().rev() {
             self.resolver.end_block_local(&name, previous);
         }
+        self.resolver.release_hidden_slot(iter_slot);
     }
+
+    // ---- try / catch / finally ----------------------------------------------------------------
+
+    /// Number of `try` regions of the current function that enclose the innermost loop (a
+    /// `break` or `continue` does not leave them).
+    fn tries_outside_loop(&mut self) -> usize {
+        let state = self.state();
+        let loops = state.loops.len();
+        state
+            .tries
+            .iter()
+            .take_while(|t| t.loop_depth < loops)
+            .count()
+    }
+
+    /// Emits what leaving every `try` region above the first `keep` needs, innermost first:
+    /// close the `catch` variable, pop the handler, run the `finally` copy. While a
+    /// `finally` copy is compiled only the regions outside it are active, so a `return` in a
+    /// `finally` block does not run that block again.
+    fn exit_tries(&mut self, keep: usize, span: Span) {
+        if self.state().tries.len() <= keep {
+            return;
+        }
+        let leaving = self.state().tries.split_off(keep);
+        let loops_len = self.state().loops.len();
+        for j in (0..leaving.len()).rev() {
+            let state = self.state();
+            state.tries.truncate(keep);
+            state.tries.extend(leaving[..j].iter().cloned());
+            let ctx = &leaving[j];
+            if let Some(slot) = ctx.catch_slot {
+                self.emit(Instr::CloseUpvalue(slot), span);
+            }
+            if ctx.handler {
+                self.emit(Instr::TryEnd, span);
+            }
+            if let Some(finally) = &ctx.finally {
+                // Loops entered inside the `try` are left: `break`/`continue` in the copy
+                // belong to the loops around the `try`. Their `for` variables are closed.
+                let skipped = self.state().loops.split_off(ctx.loop_depth.min(loops_len));
+                for slot in skipped.iter().flat_map(|l| l.close_slots.iter()) {
+                    self.emit(Instr::CloseUpvalue(*slot), span);
+                }
+                self.compile_block(finally);
+                self.state().loops.extend(skipped);
+            }
+        }
+        let state = self.state();
+        state.tries.truncate(keep);
+        state.tries.extend(leaving);
+    }
+
+    /// Closes the upvalues of the block variables declared since `mark` (an error left
+    /// their blocks without the normal `CloseUpvalue`).
+    fn close_block_slots(&mut self, mark: usize, span: Span) {
+        let slots: Vec<u16> = self.state().block_slots[mark..].to_vec();
+        for slot in slots {
+            self.emit(Instr::CloseUpvalue(slot), span);
+        }
+    }
+
+    /// `try B catch e C finally F end` (§12.1, §20.2):
+    ///
+    /// ```text
+    ///     TryBegin H1; B; TryEnd; Jump NORMAL
+    /// H1: (error on the stack) store e; TryBegin H2; C; TryEnd
+    /// NORMAL: F; Jump END
+    /// H2: store tmp; F; rethrow tmp
+    /// END:
+    /// ```
+    ///
+    /// Without `catch`, the first handler is H2. Without `finally`, there is no H2 and no
+    /// second handler.
+    fn compile_try(
+        &mut self,
+        body: &[Stmt],
+        catch: Option<&CatchClause>,
+        finally: Option<&[Stmt]>,
+        span: Span,
+    ) {
+        self.state().try_depth += 1;
+        self.compile_try_inner(body, catch, finally, span);
+        self.state().try_depth -= 1;
+    }
+
+    /// The pending-error slot of the current `try` nesting level.
+    fn error_slot(&mut self, span: Span) -> Option<u16> {
+        let level = self.state().try_depth;
+        while self.state().error_slots.len() < level {
+            let result = self.resolver.hidden_slot("(error)");
+            let slot = self.check(result, span)?;
+            self.state().error_slots.push(slot);
+        }
+        self.state().error_slots.get(level.checked_sub(1)?).copied()
+    }
+
+    fn compile_try_inner(
+        &mut self,
+        body: &[Stmt],
+        catch: Option<&CatchClause>,
+        finally: Option<&[Stmt]>,
+        span: Span,
+    ) {
+        let fin: Option<Rc<Vec<Stmt>>> = finally.map(|f| Rc::new(f.to_vec()));
+        let loop_depth = self.state().loops.len();
+        let begin = self.emit(Instr::TryBegin(0), span);
+        let body_mark = self.state().block_slots.len();
+        self.state().tries.push(TryCtx {
+            finally: fin.clone(),
+            handler: true,
+            loop_depth,
+            catch_slot: None,
+        });
+        self.compile_block(body);
+        self.state().tries.pop();
+        self.emit(Instr::TryEnd, span);
+
+        let mut to_normal = Vec::new();
+        // The handler that runs `finally` and rethrows, and the block variables it closes.
+        let mut rethrow = None;
+        match catch {
+            Some(clause) => {
+                to_normal.push(self.emit(Instr::Jump(0), span));
+                self.patch_jump(begin, span);
+                self.close_block_slots(body_mark, span);
+                let catch_mark = self.state().block_slots.len();
+                let var = match &clause.name {
+                    Some(name) => self.declare_block_local(name).map(|(slot, previous)| {
+                        self.emit(Instr::SetLocal(slot), name.span);
+                        (name.name.clone(), slot, previous)
+                    }),
+                    None => None,
+                };
+                if var.is_none() {
+                    self.emit(Instr::Pop, span);
+                }
+                if fin.is_some() {
+                    rethrow = Some((self.emit(Instr::TryBegin(0), span), catch_mark));
+                }
+                self.state().tries.push(TryCtx {
+                    finally: fin.clone(),
+                    handler: fin.is_some(),
+                    loop_depth,
+                    catch_slot: var.as_ref().map(|v| v.1),
+                });
+                self.compile_block(&clause.body);
+                self.state().tries.pop();
+                if let Some((name, slot, previous)) = var {
+                    // The catch variable ends here; drop the error it holds.
+                    self.emit(Instr::CloseUpvalue(slot), span);
+                    self.emit(Instr::Nil, span);
+                    self.emit(Instr::SetLocal(slot), span);
+                    self.resolver.end_block_local(&name, previous);
+                }
+                if fin.is_some() {
+                    self.emit(Instr::TryEnd, span);
+                }
+            }
+            None => rethrow = Some((begin, body_mark)),
+        }
+        for at in to_normal {
+            self.patch_jump(at, span);
+        }
+        let (Some(fin), Some((handler, mark))) = (fin, rethrow) else {
+            return;
+        };
+        self.compile_block(&fin);
+        let to_end = self.emit(Instr::Jump(0), span);
+        self.patch_jump(handler, span);
+        self.close_block_slots(mark, span);
+        if let Some(tmp) = self.error_slot(span) {
+            self.emit(Instr::SetLocal(tmp), span);
+            self.compile_block(&fin);
+            self.emit(Instr::GetLocal(tmp), span);
+            self.emit(Instr::Nil, span);
+            self.emit(Instr::SetLocal(tmp), span);
+            self.emit(Instr::Throw, span);
+        }
+        self.patch_jump(to_end, span);
+    }
+
+    // ---- assignment ---------------------------------------------------------------------------
 
     fn compile_assign(&mut self, targets: &[Expr], values: &[Expr]) {
         if targets.len() == 1 && values.len() == 1 {
             // The right-hand side is evaluated first, then the target's object and index.
             self.compile_expr(&values[0]);
-            self.store_target(&targets[0]);
+            self.store_target(&targets[0], Some(&values[0]));
             return;
         }
-        if targets.iter().all(|t| matches!(t.kind, ExprKind::Name(_))) {
+        let names_only = targets.iter().all(|t| matches!(t.kind, ExprKind::Name(_)));
+        // The fast form stores right to left; with a locked target the order of the stores
+        // (and so which check fails first) is visible, so it must be left to right.
+        if names_only && !targets.iter().any(|t| self.is_locked_name(t)) {
             self.compile_parallel_names(targets, values);
             return;
         }
@@ -547,9 +1151,21 @@ impl Compiler<'_> {
         for (&slot, value) in temps.iter().zip(values).rev() {
             self.emit(Instr::SetLocal(slot), value.span);
         }
-        for (&slot, target) in temps.iter().zip(targets) {
+        for ((&slot, target), value) in temps.iter().zip(targets).zip(values) {
             self.emit(Instr::GetLocal(slot), target.span);
-            self.store_target(target);
+            self.store_target(target, Some(value));
+        }
+    }
+
+    /// True if `target` is a name of a locked variable that already exists.
+    fn is_locked_name(&mut self, target: &Expr) -> bool {
+        let ExprKind::Name(name) = &target.kind else {
+            return false;
+        };
+        match self.resolver.resolve_read(name) {
+            Ok(Some(Binding::Module(i))) => self.module_lock(i).is_some(),
+            Ok(Some(binding)) => self.resolver.binding_lock(name, binding).is_some(),
+            _ => false,
         }
     }
 
@@ -568,22 +1184,26 @@ impl Compiler<'_> {
                 if repeated {
                     self.emit(Instr::Pop, target.span);
                 } else {
-                    self.store_name(name, target.span);
+                    self.store_name(name, target.span, values.get(i));
                 }
             }
         }
     }
 
-    /// Stores the value on top of the stack into `target`.
-    fn store_target(&mut self, target: &Expr) {
+    /// Stores the value on top of the stack into `target`. `value` is the expression that
+    /// produced it, when known, for compile-time lock checks.
+    fn store_target(&mut self, target: &Expr, value: Option<&Expr>) {
         match &target.kind {
-            ExprKind::Name(name) => self.store_name(name, target.span),
+            ExprKind::Name(name) => self.store_name(name, target.span, value),
             ExprKind::Index { object, index } => {
                 self.compile_expr(object);
                 self.compile_expr(index);
                 self.emit(Instr::SetIndex, target.span);
             }
             ExprKind::Field { object, name } => {
+                if matches!(object.kind, ExprKind::SelfRef) {
+                    self.check_self_field(name, value);
+                }
                 self.compile_expr(object);
                 let k = self.string_constant(&name.name);
                 self.emit(Instr::SetField(k), target.span);
@@ -593,22 +1213,60 @@ impl Compiler<'_> {
         }
     }
 
-    fn store_name(&mut self, name: &str, span: Span) {
-        match self.resolver.resolve_assign(name) {
-            Ok(Binding::Local(slot)) => {
+    /// Compile-time checks of `self.name = value` in a method: a warning for a field the
+    /// class does not declare (a runtime error, §9.1) and an error for a value that never
+    /// fits the field's lock.
+    fn check_self_field(&mut self, name: &Ident, value: Option<&Expr>) {
+        let Some(ctx) = &self.class_ctx else {
+            return;
+        };
+        let Some(fields) = &ctx.fields else {
+            return;
+        };
+        match fields.get(&name.name) {
+            None => {
+                let hint = crate::resolver::suggest(&name.name, fields.keys().map(String::as_str))
+                    .map(|s| format!(" (did you mean '{s}'?)"))
+                    .unwrap_or_default();
+                let message = format!("{} has no field '{}'{hint}", ctx.name, name.name);
+                self.warn(name.span, message);
+            }
+            Some(Some(ty)) => {
+                let ty = ty.clone();
+                if let (Some(lock), Some(value)) = (self.resolve_lock(&ty, false), value) {
+                    self.static_check_only(&name.name, &lock, value);
+                }
+            }
+            Some(None) => {}
+        }
+    }
+
+    fn store_name(&mut self, name: &str, span: Span, value: Option<&Expr>) {
+        let binding = match self.resolver.resolve_assign(name) {
+            Ok(binding) => binding,
+            Err(message) => return self.error(span, message),
+        };
+        let lock = match binding {
+            Binding::Module(i) => self.module_lock(i),
+            other => self.resolver.binding_lock(name, other),
+        };
+        if let Some(lock) = lock {
+            self.emit_check(name, &lock, value, value.map_or(span, |v| v.span));
+        }
+        match binding {
+            Binding::Local(slot) => {
                 self.emit(Instr::SetLocal(slot), span);
             }
-            Ok(Binding::Upvalue(index)) => {
+            Binding::Upvalue(index) => {
                 self.emit(Instr::SetUpvalue(index), span);
             }
-            Ok(Binding::Module(index)) => {
+            Binding::Module(index) => {
                 self.emit(Instr::SetModule(index), span);
             }
-            Ok(Binding::Prelude(_)) => self.error(
+            Binding::Prelude(_) => self.error(
                 span,
                 format!("internal error: cannot store to prelude '{name}'"),
             ),
-            Err(message) => self.error(span, message),
         }
     }
 
@@ -620,7 +1278,7 @@ impl Compiler<'_> {
                 }
                 self.compile_expr(value);
                 self.emit(binary_instr(op), span);
-                self.store_name(name, target.span);
+                self.store_name(name, target.span, None);
             }
             // The object and the index are evaluated once (§7.1) and kept in temporaries.
             ExprKind::Index { object, index } => {
@@ -641,6 +1299,9 @@ impl Compiler<'_> {
                 self.emit(Instr::SetIndex, target.span);
             }
             ExprKind::Field { object, name } => {
+                if matches!(object.kind, ExprKind::SelfRef) {
+                    self.check_self_field(name, None);
+                }
                 let Some(t_obj) = self.temp(0, span) else {
                     return;
                 };
@@ -660,10 +1321,50 @@ impl Compiler<'_> {
 
     // ---- functions --------------------------------------------------------------------------
 
-    /// Compiles a function body into a new prototype and returns its index.
-    fn compile_function(&mut self, name: String, func: &Function) -> u32 {
+    /// Starts compiling a function; a method has `self` in slot 0.
+    fn begin_function(&mut self, name: String, is_method: bool) {
         self.resolver.begin_function();
+        if is_method {
+            self.resolver.declare_self();
+        }
         self.states.push(FnState::new(name));
+    }
+
+    /// Ends the function started by [`Compiler::begin_function`] and returns its index.
+    fn finish_function(&mut self, arity: u16, required: u16, end: Span, is_method: bool) -> u32 {
+        self.emit(Instr::ReturnNil, end);
+        let state = self
+            .states
+            .pop()
+            .unwrap_or_else(|| FnState::new(String::new()));
+        let (local_names, upvalues) = match self.resolver.end_function() {
+            Some(scope) => (scope.slot_names, scope.upvalues),
+            None => (Vec::new(), Vec::new()),
+        };
+        // `MakeClass` creates methods without captures; classes are top level only, so a
+        // method cannot see any local of an enclosing function.
+        if is_method && !upvalues.is_empty() {
+            self.error(end, "internal error: a method captures variables");
+        }
+        let proto = FunctionProto {
+            name: state.name,
+            source: self.source,
+            arity,
+            required,
+            local_count: u16::try_from(local_names.len()).unwrap_or(u16::MAX),
+            code: state.code,
+            lines: state.lines,
+            local_names,
+            upvalues,
+        };
+        let index = u32::try_from(self.functions.len()).unwrap_or(u32::MAX);
+        self.functions.push(Rc::new(proto));
+        index
+    }
+
+    /// Compiles a function body into a new prototype and returns its index.
+    fn compile_function(&mut self, name: String, func: &Function, is_method: bool) -> u32 {
+        self.begin_function(name, is_method);
         if func.params.len() > MAX_ARGS {
             self.error(
                 func.span,
@@ -673,11 +1374,13 @@ impl Compiler<'_> {
         let mut required: u16 = 0;
         let mut seen_default = false;
         let mut slots = Vec::with_capacity(func.params.len());
+        let mut locks = Vec::with_capacity(func.params.len());
         for param in &func.params {
-            if let Some(ty) = &param.ty {
-                self.unsupported(ty.span, "type-locked parameters are", "M3");
-            }
-            match self.resolver.declare_local(&param.name.name, false) {
+            let lock = self.lock_info(&param.name.name, &param.ty);
+            match self
+                .resolver
+                .declare_local(&param.name.name, false, lock.clone())
+            {
                 Ok(slot) => slots.push(slot),
                 Err(_) => {
                     self.error(
@@ -687,6 +1390,7 @@ impl Compiler<'_> {
                     slots.push(0);
                 }
             }
+            locks.push(lock);
             if param.default.is_some() {
                 seen_default = true;
             } else if seen_default {
@@ -707,8 +1411,20 @@ impl Compiler<'_> {
                 let index = u16::try_from(i).unwrap_or(u16::MAX);
                 let at = self.emit(Instr::DefaultArg(index, 0), default.span);
                 self.compile_expr(default);
+                if let Some(lock) = &locks[i] {
+                    self.static_check_only(&param.name.name, &lock.lock, default);
+                }
                 self.emit(Instr::SetLocal(slots[i]), default.span);
                 self.patch_jump(at, default.span);
+            }
+        }
+        // Then the locked parameters are checked (and ints converted for `float`, §21.5).
+        for (i, param) in func.params.iter().enumerate() {
+            if let Some(lock) = locks[i].as_ref().filter(|l| l.lock != LockType::Any) {
+                let span = param.name.span;
+                self.emit(Instr::GetLocal(slots[i]), span);
+                self.emit(Instr::CheckType(lock.check), span);
+                self.emit(Instr::SetLocal(slots[i]), span);
             }
         }
         self.compile_block(&func.body);
@@ -718,30 +1434,293 @@ impl Compiler<'_> {
             func.span.end_line,
             func.span.end_col,
         );
-        self.emit(Instr::ReturnNil, end);
+        let arity = u16::try_from(func.params.len()).unwrap_or(u16::MAX);
+        self.finish_function(arity, required, end, is_method)
+    }
 
-        let state = self
-            .states
-            .pop()
-            .unwrap_or_else(|| FnState::new(String::new()));
-        let (local_names, upvalues) = match self.resolver.end_function() {
-            Some(scope) => (scope.slot_names, scope.upvalues),
-            None => (Vec::new(), Vec::new()),
+    // ---- classes ----------------------------------------------------------------------------
+
+    /// `class Name [extends Parent] ... end` (§9): pushes the parent and the constants, then
+    /// `MakeClass` builds the class from its prototype; methods and the field initializer
+    /// are separate functions.
+    fn compile_class(&mut self, class: &ClassDecl, span: Span) {
+        let name = class.name.name.clone();
+        let Some((class_var, _)) = self.resolver.module.lookup(&name) else {
+            self.error(
+                class.name.span,
+                format!("internal error: class '{name}' was not collected"),
+            );
+            return;
         };
-        let proto = FunctionProto {
-            name: state.name,
-            source: self.source,
-            arity: u16::try_from(func.params.len()).unwrap_or(u16::MAX),
-            required,
-            local_count: u16::try_from(local_names.len()).unwrap_or(u16::MAX),
-            code: state.code,
-            lines: state.lines,
-            local_names,
-            upvalues,
+        self.check_class_members(class);
+        if let Some(parent) = &class.extends {
+            self.compile_parent(class, parent);
+        }
+        let (inherited, complete) = self.ancestor_fields(&name);
+        let mut reported = HashSet::new();
+        for member in &class.members {
+            if let ClassMember::Field { name: field, .. } = member {
+                let clash = inherited.iter().find(|(f, _, _)| *f == field.name);
+                // A duplicate in this class body was reported already.
+                if let Some((_, owner, _)) = clash.filter(|_| reported.insert(&field.name)) {
+                    let message = format!(
+                        "field '{}' is already declared in class {owner}",
+                        field.name
+                    );
+                    self.error(field.span, message);
+                }
+            }
+        }
+
+        let mut constants = Vec::new();
+        for member in &class.members {
+            if let ClassMember::Const {
+                name: constant,
+                ty,
+                value,
+                ..
+            } = member
+            {
+                self.compile_expr(value);
+                if let Some(lock) = self.lock_info(&constant.name, ty) {
+                    self.emit_check(&constant.name, &lock, Some(value), value.span);
+                }
+                constants.push(constant.name.clone());
+            }
+        }
+
+        let mut fields = Vec::new();
+        let mut defaults = Vec::new();
+        for member in &class.members {
+            if let ClassMember::Field {
+                name: field,
+                ty,
+                value,
+                ..
+            } = member
+            {
+                let lock = ty.as_ref().and_then(|t| self.resolve_lock(t, true));
+                fields.push(FieldProto {
+                    name: field.name.clone(),
+                    lock: lock.clone(),
+                });
+                if let Some(value) = value {
+                    defaults.push((field, lock, value));
+                }
+            }
+        }
+
+        let all_fields = complete.then(|| {
+            let mut all: HashMap<String, Option<TypeRef>> = inherited
+                .into_iter()
+                .map(|(field, _, ty)| (field, ty))
+                .collect();
+            for member in &class.members {
+                if let ClassMember::Field { name, ty, .. } = member {
+                    all.insert(name.name.clone(), ty.clone());
+                }
+            }
+            all
+        });
+        let saved = self.class_ctx.replace(ClassCtx {
+            name: name.clone(),
+            var: class_var,
+            has_parent: class.extends.is_some(),
+            fields: all_fields,
+        });
+        let mut methods = Vec::new();
+        for member in &class.members {
+            if let ClassMember::Method { name: method, func } = member {
+                let index = self.compile_function(format!("{name}.{}", method.name), func, true);
+                methods.push((method.name.clone(), index));
+            }
+        }
+        let field_init = if defaults.is_empty() {
+            None
+        } else {
+            Some(self.compile_field_init(&name, &defaults, span))
         };
-        let index = u32::try_from(self.functions.len()).unwrap_or(u32::MAX);
-        self.functions.push(Rc::new(proto));
-        index
+        self.class_ctx = saved;
+
+        let index = u32::try_from(self.classes.len()).unwrap_or(u32::MAX);
+        self.classes.push(ClassProto {
+            name: name.clone(),
+            has_super: class.extends.is_some(),
+            fields,
+            field_init,
+            methods,
+            constants,
+        });
+        self.emit(Instr::MakeClass(index), span);
+        self.store_module(&name, class.name.span, span);
+    }
+
+    /// Two members of one class body with the same name.
+    fn check_class_members(&mut self, class: &ClassDecl) {
+        let mut seen = HashSet::new();
+        for member in &class.members {
+            let name = match member {
+                ClassMember::Field { name, .. }
+                | ClassMember::Const { name, .. }
+                | ClassMember::Method { name, .. } => name,
+            };
+            if !seen.insert(name.name.as_str()) {
+                let message = format!(
+                    "'{}' is already declared in class {}",
+                    name.name, class.name.name
+                );
+                self.error(name.span, message);
+            }
+        }
+    }
+
+    /// Pushes the parent class value (or `nil` after reporting an error).
+    fn compile_parent(&mut self, class: &ClassDecl, parent: &TypeRef) {
+        let name = &class.name.name;
+        if parent.path.len() > 1 {
+            self.unsupported(
+                parent.span,
+                "extending a class from another module is",
+                "M4",
+            );
+            self.emit(Instr::Nil, parent.span);
+            return;
+        }
+        let pname = &parent.path[0].name;
+        let span = parent.span;
+        if pname == name {
+            self.error(span, format!("class {name} cannot extend itself"));
+            self.emit(Instr::Nil, span);
+            return;
+        }
+        let module_var = self
+            .resolver
+            .module
+            .lookup(pname)
+            .map(|(i, v)| (i, v.kind, v.span));
+        match module_var {
+            Some((i, DeclKind::Class, declared)) => {
+                // The parent must exist when this class is created.
+                if (declared.line, declared.col) > (class.name.span.line, class.name.span.col) {
+                    self.error(
+                        span,
+                        format!(
+                            "class {pname} must be declared before class {name}, which extends it"
+                        ),
+                    );
+                }
+                self.emit(Instr::GetModule(i), span);
+            }
+            Some(_) => {
+                self.error(span, format!("'{pname}' is not a class"));
+                self.emit(Instr::Nil, span);
+            }
+            None => {
+                let env = self.resolver.env();
+                if env.is_prelude_class(pname) {
+                    if let Some(i) = env.prelude_index(pname) {
+                        self.emit(Instr::GetPrelude(i), span);
+                        return;
+                    }
+                }
+                if env.prelude_index(pname).is_some() {
+                    self.error(span, format!("'{pname}' is not a class"));
+                } else {
+                    self.compile_name(pname, span);
+                }
+                self.emit(Instr::Nil, span);
+            }
+        }
+    }
+
+    /// Fields of the parents of `class` that are declared in this module: (field, owner,
+    /// lock annotation). The flag is true when the chain ends without a parent from
+    /// elsewhere (so the list is complete).
+    fn ancestor_fields(&self, class: &str) -> (Vec<(String, String, Option<TypeRef>)>, bool) {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        seen.insert(class.to_owned());
+        let mut current = match self.class_infos.get(class).map(|c| &c.extends) {
+            Some(Some(path)) => path.clone(),
+            Some(None) => return (out, true),
+            None => return (out, false),
+        };
+        loop {
+            if current.len() != 1 || !seen.insert(current[0].clone()) {
+                return (out, false);
+            }
+            let Some(info) = self.class_infos.get(&current[0]) else {
+                return (out, false);
+            };
+            for (field, ty) in &info.fields {
+                out.push((field.clone(), current[0].clone(), ty.clone()));
+            }
+            match &info.extends {
+                Some(path) => current = path.clone(),
+                None => return (out, true),
+            }
+        }
+    }
+
+    /// The function `Class.<fields>` that stores the declared field defaults into a new
+    /// instance (`self`); `SetField` checks the locks.
+    fn compile_field_init(
+        &mut self,
+        class: &str,
+        defaults: &[(&Ident, Option<LockType>, &Expr)],
+        span: Span,
+    ) -> u32 {
+        self.begin_function(format!("{class}.<fields>"), true);
+        for (field, lock, value) in defaults {
+            self.compile_expr(value);
+            if let Some(lock) = lock {
+                self.static_check_only(&field.name, lock, value);
+            }
+            self.emit(Instr::GetLocal(0), value.span);
+            let k = self.string_constant(&field.name);
+            self.emit(Instr::SetField(k), value.span);
+        }
+        self.finish_function(0, 0, span, true)
+    }
+
+    /// Pushes `self` (a local in a method, captured in a function inside one).
+    fn compile_self(&mut self, span: Span) -> bool {
+        match self.resolver.resolve_read("self") {
+            Ok(Some(Binding::Local(slot))) => {
+                self.emit(Instr::GetLocal(slot), span);
+                true
+            }
+            Ok(Some(Binding::Upvalue(index))) => {
+                self.emit(Instr::GetUpvalue(index), span);
+                true
+            }
+            Err(message) => {
+                self.error(span, message);
+                false
+            }
+            _ => {
+                self.error(span, "'self' can only be used inside a method");
+                false
+            }
+        }
+    }
+
+    /// Pushes `self` for `super.name`; returns the module variable of the enclosing class.
+    fn compile_super_self(&mut self, span: Span) -> Option<u32> {
+        let Some(ctx) = &self.class_ctx else {
+            self.error(span, "'super' can only be used inside a method");
+            return None;
+        };
+        if !ctx.has_parent {
+            let message = format!(
+                "'super' used in class {}, which does not extend another class",
+                ctx.name
+            );
+            self.error(span, message);
+            return None;
+        }
+        let var = ctx.var;
+        self.compile_self(span).then_some(var)
     }
 
     // ---- expressions ------------------------------------------------------------------------
@@ -811,7 +1790,7 @@ impl Compiler<'_> {
                 self.compile_name(name, span);
             }
             ExprKind::Func(func) => {
-                let index = self.compile_function("<anonymous>".to_owned(), func);
+                let index = self.compile_function("<anonymous>".to_owned(), func, false);
                 self.emit(Instr::Closure(index), span);
             }
             ExprKind::Unary { op, operand } => {
@@ -864,6 +1843,18 @@ impl Compiler<'_> {
                     }
                     let k = self.string_constant(&name.name);
                     self.emit(Instr::Invoke(k, args.len() as u8), span);
+                    return;
+                }
+                if let ExprKind::Super(name) = &callee.kind {
+                    let Some(class_var) = self.compile_super_self(callee.span) else {
+                        return;
+                    };
+                    for arg in args {
+                        self.compile_expr(arg);
+                    }
+                    self.emit(Instr::GetModule(class_var), callee.span);
+                    let k = self.string_constant(&name.name);
+                    self.emit(Instr::SuperInvoke(k, args.len() as u8), span);
                     return;
                 }
                 self.compile_expr(callee);
@@ -928,9 +1919,42 @@ impl Compiler<'_> {
                 let k = self.string_constant(&name.name);
                 self.emit(Instr::GetField(k), span);
             }
-            ExprKind::SelfRef => self.unsupported(span, "'self' (classes) is", "M3"),
-            ExprKind::Super(_) => self.unsupported(span, "'super' (classes) is", "M3"),
-            ExprKind::Is { .. } => self.unsupported(span, "'is' is", "M3"),
+            ExprKind::SelfRef => {
+                self.compile_self(span);
+            }
+            ExprKind::Super(name) => {
+                if let Some(class_var) = self.compile_super_self(span) {
+                    self.emit(Instr::GetModule(class_var), span);
+                    let k = self.string_constant(&name.name);
+                    self.emit(Instr::GetSuper(k), span);
+                }
+            }
+            ExprKind::Is { value, ty, negated } => {
+                self.compile_expr(value);
+                let builtin = match ty.path.as_slice() {
+                    [only] => TypeTag::from_name(&only.name),
+                    _ => None,
+                };
+                match builtin {
+                    Some(tag) => {
+                        self.emit(Instr::IsType(tag), span);
+                    }
+                    None => {
+                        // A class: any expression path (`Enemy`, later `enemy.Enemy`).
+                        if !self.compile_name(&ty.path[0].name, ty.path[0].span) {
+                            return;
+                        }
+                        for part in &ty.path[1..] {
+                            let k = self.string_constant(&part.name);
+                            self.emit(Instr::GetField(k), part.span);
+                        }
+                        self.emit(Instr::IsInstance, span);
+                    }
+                }
+                if *negated {
+                    self.emit(Instr::Not, span);
+                }
+            }
         }
     }
 }
@@ -1106,21 +2130,19 @@ mod tests {
 
     #[test]
     fn later_milestones_are_reported() {
-        let errs = errors("x = [1]\nfor i in x do end\nclass A end\nimport \"m\"\nq = 1 is int");
+        let errs = errors("x = [1]\nfor i in x do end\nimport \"m\"\nclass A extends m.B end");
         assert_eq!(
             errs,
             vec![
                 (
                     3,
-                    "classes are not supported yet (planned for milestone M3)".to_owned()
-                ),
-                (
-                    4,
                     "imports are not supported yet (planned for milestone M4)".to_owned()
                 ),
                 (
-                    5,
-                    "'is' is not supported yet (planned for milestone M3)".to_owned()
+                    4,
+                    "extending a class from another module is not supported yet (planned for \
+                     milestone M4)"
+                        .to_owned()
                 ),
             ]
         );
@@ -1198,5 +2220,105 @@ mod tests {
         );
         // Two temporaries are shared by the compound and the parallel assignment.
         assert_eq!(m.main.local_names, vec!["", "(temp)", "(temp)"]);
+    }
+
+    #[test]
+    fn finally_is_copied_to_every_exit() {
+        let m = compile_ok(
+            "func f()\n  for i in [1] do\n    try\n      if i then break end\n      return 1\n    \
+             finally\n      print(i)\n    end\n  end\nend",
+        );
+        let f = &m.functions[0];
+        let count = |want: Instr| f.code.iter().filter(|&&i| i == want).count();
+        // break, return, the normal end and the error handler each run the finally block.
+        assert_eq!(count(Instr::GetPrelude(0)), 4, "{}", m.disassemble());
+        assert_eq!(count(Instr::TryBegin(0)), 0, "handlers are patched");
+        assert_eq!(
+            f.code
+                .iter()
+                .filter(|i| matches!(i, Instr::TryBegin(_)))
+                .count(),
+            1
+        );
+        // The handler is popped on the normal path and before break and return.
+        assert_eq!(count(Instr::TryEnd), 3);
+        assert_eq!(count(Instr::Throw), 1, "the error handler rethrows");
+    }
+
+    #[test]
+    fn classes_compile_to_prototypes() {
+        let m = compile_ok(
+            "class P\n  var hp: int = 3\n  name = \"x\"\n  var tag: string\n  const K = 1\n  \
+             func init(n) self.name = n end\n  func update(dt) end\nend",
+        );
+        let class = &m.classes[0];
+        assert_eq!(class.name, "P");
+        assert!(!class.has_super);
+        let fields: Vec<(&str, Option<&str>)> = class
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.lock.as_ref().map(LockType::name)))
+            .collect();
+        assert_eq!(
+            fields,
+            vec![("hp", Some("int")), ("name", None), ("tag", Some("string"))]
+        );
+        assert_eq!(class.constants, vec!["K"]);
+        let methods: Vec<&str> = class
+            .methods
+            .iter()
+            .map(|(name, i)| {
+                assert_eq!(m.functions[*i as usize].name, format!("P.{name}"));
+                name.as_str()
+            })
+            .collect();
+        assert_eq!(methods, vec!["init", "update"]);
+        let init = class.field_init.map(|i| &m.functions[i as usize]).unwrap();
+        assert_eq!(init.name, "P.<fields>");
+        assert_eq!(init.local_names[0], "self");
+        assert!(m.main.code.contains(&Instr::MakeClass(0)));
+    }
+
+    #[test]
+    fn lock_checks_are_emitted_only_where_needed() {
+        let m = compile_ok(
+            "func f(a: int, b: any)\n  var x: int = 1\n  x = a\n  var y: float = 2\n  y = x\n  \
+             var s: string = \"s\"\n  s = f\"{x}\"\n  b = 1\nend",
+        );
+        let f = &m.functions[0];
+        let checks: Vec<&str> = f
+            .code
+            .iter()
+            .filter_map(|i| match i {
+                Instr::CheckType(c) => Some(m.type_checks[*c as usize].name.as_str()),
+                _ => None,
+            })
+            .collect();
+        // `a` in the prologue; `y` twice because an int must become a float.
+        assert_eq!(checks, vec!["a", "y", "y"], "{}", m.disassemble());
+    }
+
+    #[test]
+    fn warnings_do_not_fail_the_compile() {
+        let m = compile_ok("class P\n  speed = 1\n  func f() self.sped = 2 end\nend");
+        assert_eq!(m.warnings.len(), 1);
+        assert_eq!(
+            m.warnings[0].message,
+            "P has no field 'sped' (did you mean 'speed'?)"
+        );
+    }
+
+    #[test]
+    fn nested_finally_blocks_stop_at_the_size_limit() {
+        // Every level copies its finally block twice: 2^40 copies would never finish.
+        let n = 40;
+        let src = format!(
+            "func f()\n{}x = 1\n{}end",
+            "try\nfinally\n".repeat(n),
+            "end\n".repeat(n)
+        );
+        let errs = errors(&src);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].1, "function is too large to compile");
     }
 }

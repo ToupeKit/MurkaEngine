@@ -1,0 +1,211 @@
+func dyn(v)
+    return v
+end
+func try_set(f)
+    try
+        f()
+        return "ok"
+    catch e
+        return e.message
+    end
+end
+
+# compound assignment on locked local
+func c1()
+    var x: int = 1
+    x += 2
+    print(x)
+    x += 1.5
+end
+print(try_set(c1))
+
+func c2()
+    var s: string = "a"
+    s += "b"
+    s *= 2
+    print(s)
+    s += 1
+end
+print(try_set(c2))
+
+# int -> float widening
+func w()
+    var f: float = 1
+    print(f, type(f))
+    f = 2
+    print(f, type(f))
+    f += 1
+    print(f, type(f))
+    f = dyn(true)
+end
+print(try_set(w))
+
+# locked upvalue assigned from inner closure
+func up()
+    var n: int = 0
+    inc = func()
+        n = n + 1
+    end
+    bad = func()
+        n = dyn("x")
+    end
+    inc()
+    inc()
+    print(n)
+    return bad
+end
+bad = up()
+print(try_set(bad))
+
+func upf()
+    var f: float = 0
+    set = func(v)
+        f = v
+    end
+    set(3)
+    print(f, type(f))
+    return set
+end
+s = upf()
+print(try_set(func()
+    s("no")
+end))
+
+# parallel assignment: left to right, first failing target reported
+func par()
+    var a: int = 0
+    var b: int = 0
+    try
+        a, b = 5, dyn("x")
+    catch e
+        print(e.message, a, b)
+    end
+    try
+        a, b = dyn("y"), 7
+    catch e
+        print(e.message, a, b)
+    end
+end
+par()
+
+# default value violating lock
+func dflt(x: int = dyn("oops"))
+    return x
+end
+print(try_set(func()
+    dflt()
+end))
+print(dflt(4))
+
+# default int widening to float param
+func df(x: float = 2)
+    return x
+end
+print(df(), df(3))
+
+# locked field through bound method and subclass
+class A
+    var hp: int = 10
+    var speed: float = 1
+    func set_hp(v)
+        self.hp = v
+    end
+end
+class B extends A
+    func bad()
+        self.hp = dyn("dead")
+    end
+    func slow()
+        self.speed = 5
+    end
+end
+b = B()
+m = b.set_hp
+m(7)
+print(b.hp)
+print(try_set(func()
+    m("x")
+end))
+print(try_set(func()
+    b.bad()
+end))
+b.slow()
+print(b.speed, type(b.speed))
+b.hp += 1
+print(b.hp)
+print(try_set(func()
+    b.hp += 0.5
+end))
+print(b.hp)
+print(try_set(func()
+    b.hp = nil
+end))
+
+# init arg to locked field
+class P
+    var name: string = ""
+    func init(n)
+        self.name = n
+    end
+end
+print(P("a").name)
+print(try_set(func()
+    P(5)
+end))
+
+# locked module var
+var mv: int = 3
+mv = 4
+print(mv)
+print(try_set(func()
+    mv = dyn("s")
+end))
+print(mv)
+
+# locked list/map accept nil, reject other
+var lst: list = nil
+lst = [1, "mixed", nil]
+print(len(lst))
+print(try_set(func()
+    lst = dyn({})
+end))
+
+# int overflow does not matter to a lock
+func ov()
+    var x: int = 9223372036854775807
+    x += 1
+end
+print(try_set(ov))
+# expect: 3
+# expect: cannot assign float to 'x' (locked to int)
+# expect: abab
+# expect: cannot add string and int
+# expect: 1.0 float
+# expect: 2.0 float
+# expect: 3.0 float
+# expect: cannot assign bool to 'f' (locked to float)
+# expect: 2
+# expect: cannot assign string to 'n' (locked to int)
+# expect: 3.0 float
+# expect: cannot assign string to 'f' (locked to float)
+# expect: cannot assign string to 'b' (locked to int) 5 0
+# expect: cannot assign string to 'a' (locked to int) 5 0
+# expect: cannot assign string to 'x' (locked to int)
+# expect: 4
+# expect: 2.0 3.0
+# expect: 7
+# expect: cannot assign string to 'hp' (locked to int)
+# expect: cannot assign string to 'hp' (locked to int)
+# expect: 5.0 float
+# expect: 8
+# expect: cannot assign float to 'hp' (locked to int)
+# expect: 8
+# expect: cannot assign nil to 'hp' (locked to int)
+# expect: a
+# expect: cannot assign int to 'name' (locked to string)
+# expect: 4
+# expect: cannot assign string to 'mv' (locked to int)
+# expect: 4
+# expect: 3
+# expect: cannot assign map to 'lst' (locked to list)
+# expect: integer overflow: 9223372036854775807 + 1 does not fit in an int

@@ -17,10 +17,11 @@
 //! assert_eq!(out.contents(), "hello 42\n");
 //! ```
 //!
-//! Milestones M1 and M2 implement expressions, variables, `if`/`while`/`for`, functions and
-//! closures, lists, maps, strings, f-strings, ranges and the core library (`math`, `random`,
-//! built-in methods); later constructs (classes, `try`, imports, type locks) parse but are
-//! reported as "not supported yet".
+//! Milestones M1–M3 implement expressions, variables, `if`/`while`/`for`, functions and
+//! closures, lists, maps, strings, f-strings, ranges, the core library (`math`, `random`,
+//! built-in methods, `Error`), classes with inheritance and `super`, type locks,
+//! `try`/`catch`/`finally`/`throw`, the call depth limit and the script timeout. Imports
+//! (M4) parse but are reported as "not supported yet".
 
 #![forbid(unsafe_code)]
 
@@ -56,7 +57,7 @@ pub use parser::parse;
 pub use resolver::CompileEnv;
 pub use source::{SourceFile, SourceId, SourceLoc, SourceMap, Span};
 pub use value::{GcRef, Value};
-pub use vm::{NativeFn, RootHandle, RuntimeError, Vm, VmConfig};
+pub use vm::{CALLBACK_NAMES, NativeFn, RootHandle, RuntimeError, Vm, VmConfig};
 
 /// Version of this crate (shared by the whole workspace).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

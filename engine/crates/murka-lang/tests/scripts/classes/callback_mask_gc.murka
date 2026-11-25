@@ -1,0 +1,25 @@
+# Many instances, methods and bound methods under GC pressure.
+class Node
+    children = []
+    value = 0
+    func init(v)
+        self.value = v
+    end
+    func total()
+        t = self.value
+        for c in self.children do
+            t += c.total()
+        end
+        return t
+    end
+end
+root = Node(1)
+for i in range(50) do
+    n = Node(i)
+    for j in range(3) do
+        n.children.push(Node(j))
+    end
+    root.children.push(n)
+end
+f = root.total
+print(f())                     # expect: 1376

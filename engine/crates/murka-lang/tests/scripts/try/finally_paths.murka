@@ -1,0 +1,122 @@
+# finally runs on normal exit, error, return, break and continue (§12.1).
+log = []
+
+func with_return()
+    try
+        log.push("body")
+        return "returned"
+    finally
+        log.push("finally")
+    end
+end
+print(with_return(), log)   # expect: returned ["body", "finally"]
+
+func value_survives_finally()
+    x = 1
+    try
+        return x
+    finally
+        x = 2               # the return value was already computed
+    end
+end
+print(value_survives_finally())   # expect: 1
+
+func return_in_finally()
+    try
+        return "try"
+    finally
+        return "finally"
+    end
+end
+print(return_in_finally())        # expect: finally
+
+func finally_overrides_error()
+    try
+        throw "lost"
+    finally
+        return "recovered"
+    end
+end
+print(finally_overrides_error())  # expect: recovered
+
+out = []
+for i in range(5) do
+    try
+        if i == 1 then continue end
+        if i == 3 then break end
+        out.push(i)
+    finally
+        out.push(f"f{i}")
+    end
+end
+print(out)                        # expect: [0, "f0", "f1", 2, "f2", "f3"]
+
+# Nested finally blocks run innermost first, also through a return.
+order = []
+func nested()
+    try
+        try
+            return "r"
+        finally
+            order.push("inner")
+        end
+    finally
+        order.push("outer")
+    end
+end
+print(nested(), order)            # expect: r ["inner", "outer"]
+
+# break inside a loop inside try does not run the finally (the try is outside the loop).
+steps = []
+try
+    for i in range(3) do
+        if i == 1 then break end
+        steps.push(i)
+    end
+    steps.push("after loop")
+finally
+    steps.push("finally")
+end
+print(steps)                      # expect: [0, "after loop", "finally"]
+
+# Error in catch with finally: finally runs, then the new error propagates.
+seen = []
+try
+    try
+        throw "first"
+    catch e
+        seen.push("catch " + e.message)
+        throw "second"
+    finally
+        seen.push("finally")
+    end
+catch e
+    seen.push("outer " + e.message)
+end
+print(seen)                       # expect: ["catch first", "finally", "outer second"]
+
+# return from catch runs finally.
+func from_catch()
+    try
+        throw "x"
+    catch
+        return "from catch"
+    finally
+        log.push("catch-finally")
+    end
+end
+print(from_catch(), log[-1])      # expect: from catch catch-finally
+
+# while loops with continue through finally.
+n = 0
+hits = 0
+while n < 4 do
+    n += 1
+    try
+        if n % 2 == 0 then continue end
+        hits += 10
+    finally
+        hits += 1
+    end
+end
+print(hits)                       # expect: 24

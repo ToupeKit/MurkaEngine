@@ -1,13 +1,14 @@
 //! `murka`, the desktop runner: runs games in a window (`run`), checks projects (`check`) and
 //! runs standalone MurkaPL files (`script`). See `docs/ARCHITECTURE.md` §14.
 //!
-//! Milestone M1: `script` works; `run` and `check` are not implemented yet.
+//! `script` works; `run` and `check` are not implemented yet.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
-use murka_lang::{SourceLoader, StdinInput, Vm, VmConfig};
+use murka_lang::{SourceLoader, StdinInput, Vm, VmConfig, render_diagnostics};
 
 // Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
 use murka_audio as _;
@@ -16,11 +17,16 @@ use murka_runtime as _;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Script timeout of desktop runs (docs/ARCHITECTURE.md §6.4, docs/murkapl.md §21.6).
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(5);
+
 const USAGE: &str = "\
 Usage:
   murka run <game_dir>         run a game in a window
   murka check <game_dir>       compile all scripts and parse all scenes
-  murka script <file.murka>    run a standalone MurkaPL file
+  murka script [--no-timeout] <file.murka>
+                               run a standalone MurkaPL file (5 s script timeout
+                               unless --no-timeout)
   murka --version              print the version
   murka --help                 print this help";
 
@@ -32,7 +38,7 @@ enum Command {
     Version,
     Run(PathBuf),
     Check(PathBuf),
-    Script(PathBuf),
+    Script { path: PathBuf, timeout: bool },
 }
 
 /// Parses the arguments after the program name. Hand-written on purpose (no `clap`, §14).
@@ -48,13 +54,34 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
         "-V" | "--version" | "version" => return expect_no_more(args, Command::Version),
         "run" => (Command::Run, "<game_dir>"),
         "check" => (Command::Check, "<game_dir>"),
-        "script" => (Command::Script, "<file.murka>"),
+        "script" => return parse_script_args(&args[1..]),
         other => return Err(format!("unknown command '{other}'")),
     };
     match &args[1..] {
         [path] => Ok(make(PathBuf::from(path))),
         [] => Err(format!("'{first}' needs {what}")),
         [_, extra, ..] => Err(format!("unexpected argument {extra:?}")),
+    }
+}
+
+/// `script [--no-timeout] <file>` (the flag may also come after the file).
+fn parse_script_args(args: &[OsString]) -> Result<Command, String> {
+    let mut path = None;
+    let mut timeout = true;
+    for arg in args {
+        if arg.to_str() == Some("--no-timeout") {
+            timeout = false;
+        } else if arg.to_str().is_some_and(|a| a.starts_with("--")) {
+            return Err(format!("unknown option {arg:?}"));
+        } else if path.is_none() {
+            path = Some(PathBuf::from(arg));
+        } else {
+            return Err(format!("unexpected argument {arg:?}"));
+        }
+    }
+    match path {
+        Some(path) => Ok(Command::Script { path, timeout }),
+        None => Err("'script' needs <file.murka>".to_owned()),
     }
 }
 
@@ -86,20 +113,27 @@ impl SourceLoader for FileLoader {
 }
 
 /// `murka script <file>`: runs a standalone MurkaPL file with only the core library. Output of
-/// `print` goes to stdout, `input()` reads stdin, diagnostics and runtime errors go to stderr
-/// (exit code 1).
-fn run_script(path: &Path) -> ExitCode {
+/// `print` goes to stdout, `input()` reads stdin, warnings, diagnostics and runtime errors go
+/// to stderr (exit code 1 on errors). The top-level code may run for at most
+/// [`SCRIPT_TIMEOUT`] unless `timeout` is false.
+fn run_script(path: &Path, timeout: bool) -> ExitCode {
     let Some(path) = path.to_str() else {
         eprintln!("murka: script path is not valid UTF-8: {path:?}");
         return ExitCode::FAILURE;
     };
-    let config = VmConfig::default();
+    let config = VmConfig {
+        script_timeout: timeout.then_some(SCRIPT_TIMEOUT),
+        ..VmConfig::default()
+    };
     let mut vm: Vm<()> = Vm::new(config);
     vm.set_loader(Box::new(FileLoader {
         max_bytes: u64::try_from(config.max_source_bytes).unwrap_or(u64::MAX),
     }));
     vm.set_input(Box::new(StdinInput));
-    match vm.load_module(&mut (), path) {
+    let result = vm.load_module(&mut (), path);
+    // Warnings come from compilation, so they are shown before any runtime error.
+    eprint!("{}", render_diagnostics(&vm.take_warnings(), vm.sources()));
+    match result {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {
             eprint!("{}", error.render(vm.sources()));
@@ -119,7 +153,7 @@ fn main() -> ExitCode {
             println!("murka {VERSION}");
             ExitCode::SUCCESS
         }
-        Ok(Command::Script(path)) => run_script(&path),
+        Ok(Command::Script { path, timeout }) => run_script(&path, timeout),
         Ok(Command::Run(_) | Command::Check(_)) => {
             eprintln!("murka: not implemented yet");
             ExitCode::FAILURE
@@ -147,8 +181,24 @@ mod tests {
         assert_eq!(parse(&["check", "g"]), Ok(Command::Check("g".into())));
         assert_eq!(
             parse(&["script", "a.murka"]),
-            Ok(Command::Script("a.murka".into()))
+            Ok(Command::Script {
+                path: "a.murka".into(),
+                timeout: true
+            })
         );
+    }
+
+    #[test]
+    fn script_timeout_flag() {
+        let off = Ok(Command::Script {
+            path: "a.murka".into(),
+            timeout: false,
+        });
+        assert_eq!(parse(&["script", "--no-timeout", "a.murka"]), off);
+        assert_eq!(parse(&["script", "a.murka", "--no-timeout"]), off);
+        assert!(parse(&["script", "--no-timeout"]).is_err());
+        assert!(parse(&["script", "--fast", "a.murka"]).is_err());
+        assert!(parse(&["script", "a.murka", "b.murka"]).is_err());
     }
 
     #[test]

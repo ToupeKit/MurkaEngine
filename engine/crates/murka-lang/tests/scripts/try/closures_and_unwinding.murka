@@ -1,0 +1,39 @@
+# Closures over block variables stay correct when an error leaves their blocks (§21.2).
+fs = []
+for round in range(3) do
+    try
+        for i in range(10) do
+            fs.push(func() return [round, i] end)
+            if i == 1 then throw "stop" end
+        end
+    catch e
+        fs.push(func() return e.message end)
+    end
+end
+out = []
+for f in fs do out.push(f()) end
+print(out)   # expect: [[0, 0], [0, 1], "stop", [1, 0], [1, 1], "stop", [2, 0], [2, 1], "stop"]
+
+# A function-scope variable captured inside a try keeps being shared after the catch.
+func shared()
+    try
+        x = 1
+        get = func() return x end
+        throw "e"
+    catch
+        x = 2
+    end
+    return get()
+end
+print(shared())   # expect: 2
+
+# The catch variable is fresh for every iteration.
+gs = []
+for k in range(3) do
+    try
+        throw k
+    catch err
+        gs.push(func() return err.value end)
+    end
+end
+print(gs[0](), gs[1](), gs[2]())   # expect: 0 1 2

@@ -1,4 +1,0 @@
-class A end  # expect-error: 1: classes are not supported yet (planned for milestone M3)
-import "a"  # expect-error: 2: imports are not supported yet (planned for milestone M4)
-throw 1  # expect-error: 3: 'throw' is not supported yet (planned for milestone M3)
-v = 1 is int  # expect-error: 4: 'is' is not supported yet (planned for milestone M3)

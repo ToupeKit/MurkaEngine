@@ -45,6 +45,13 @@ impl Diagnostic {
         }
     }
 
+    pub fn warning(source: SourceId, span: Span, message: impl Into<String>) -> Self {
+        Diagnostic {
+            severity: Severity::Warning,
+            ..Diagnostic::error(source, span, message)
+        }
+    }
+
     pub fn with_note(mut self, loc: SourceLoc, note: impl Into<String>) -> Self {
         self.notes.push((loc, note.into()));
         self
@@ -140,10 +147,15 @@ const TRACE_TAIL: usize = 10;
 /// An uncaught runtime error: message plus the call trace, innermost frame first.
 #[derive(Clone, Debug)]
 pub struct ScriptError {
-    /// The thrown value. In M1 there are no `Error` objects yet, so this is `nil`.
+    /// The `Error` object (an instance of `Error` or a subclass), or `nil` for errors that
+    /// have none (a script timeout, a failed host call that never started). It is **not**
+    /// rooted: a host that keeps it across a collection (or a native that keeps it across a
+    /// further `Vm::call`) must root it with `Vm::root`.
     pub error_value: Value,
     pub message: String,
     pub trace: Vec<TraceEntry>,
+    /// False for a script timeout (§21.6): no `try` may stop it.
+    pub catchable: bool,
 }
 
 impl ScriptError {
@@ -277,6 +289,7 @@ mod tests {
             error_value: Value::Nil,
             message: "stack overflow".into(),
             trace,
+            catchable: true,
         };
         let text = err.render(&sources);
         let frames: Vec<&str> = text
@@ -308,6 +321,7 @@ mod tests {
                 },
                 len: 7,
             }],
+            catchable: true,
         };
         let text = err.render(&sources);
         assert!(text.starts_with("m.murka:1:5: runtime error: cannot add int and string\n"));

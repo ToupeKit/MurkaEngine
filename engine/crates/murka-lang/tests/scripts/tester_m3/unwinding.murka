@@ -1,0 +1,122 @@
+# closures created in try capturing loop vars, used after catch
+fns = []
+for i in range(3) do
+    try
+        x = i * 10
+        fns.push(func() return x + i end)
+        if i == 1 then throw "boom" end
+    catch e
+        fns.push(func() return e.message end)
+    end
+end
+out = []
+for f in fns do out.push(f()) end
+print(out)  # expect: [20, 21, "boom", 22]
+
+# upvalue captured in a function that throws, then read after catch
+func mk()
+    v = 5
+    inc = func()
+        v += 1
+        return v
+    end
+    try
+        inc()
+        throw "x"
+    catch e
+        inc()
+    end
+    return inc
+end
+g = mk()
+print(g())  # expect: 8
+
+# for-iterator state after catch inside nested loops
+res = []
+for a in [1, 2, 3] do
+    try
+        for b in [10, 20, 30] do
+            if b == 20 then throw "skip" end
+            res.push(a + b)
+        end
+    catch e
+        res.push("c")
+    end
+end
+print(res)  # expect: [11, "c", 12, "c", 13, "c"]
+
+# throw out of a for loop in a callee, loop of the caller continues
+func thrower(n)
+    for q in range(10) do
+        if q == n then throw f"t{n}" end
+    end
+end
+msgs = []
+for n in range(4) do
+    try
+        thrower(n)
+    catch e
+        msgs.push(e.message)
+    end
+end
+print(msgs)  # expect: ["t0", "t1", "t2", "t3"]
+
+# deep recursion that throws at various depths, caught at various depths
+func rec(d, throw_at, catch_every)
+    if d == throw_at then throw f"deep{d}" end
+    if d % catch_every == 0 then
+        try
+            return rec(d + 1, throw_at, catch_every)
+        catch e
+            return "caught@" + str(d) + ":" + e.message
+        end
+    end
+    return rec(d + 1, throw_at, catch_every)
+end
+print(rec(0, 50, 7))   # expect: caught@49:deep50
+print(rec(0, 3, 100))  # expect: caught@0:deep3
+print(rec(0, 900, 1000)) # expect: caught@0:deep900
+
+# stack overflow is catchable and VM still works
+func inf(n) return inf(n + 1) + 1 end
+for k in range(3) do
+    try
+        inf(0)
+    catch e
+        print("overflow caught", type(e))
+    end
+end
+func sum(n)
+    if n == 0 then return 0 end
+    return n + sum(n - 1)
+end
+# expect: overflow caught Error
+# expect: overflow caught Error
+# expect: overflow caught Error
+print(sum(500))  # expect: 125250
+
+# stack overflow with finally blocks running on the way out
+cnt = 0
+func inf2()
+    try
+        inf2()
+    finally
+        cnt += 1
+    end
+end
+try
+    inf2()
+catch e
+    print(cnt > 10)  # expect: true
+end
+
+# locals are intact after catch in same frame
+a = 1
+b = "two"
+try
+    throw 0
+catch e
+    c = a + 1
+end
+print(a, b, c)  # expect: 1 two 2
+

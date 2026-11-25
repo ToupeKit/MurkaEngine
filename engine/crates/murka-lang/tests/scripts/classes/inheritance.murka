@@ -1,0 +1,73 @@
+# Single inheritance, overriding, super, inherited init (§9.2, §9.3).
+order = []
+func note(s)
+    order.push(s)
+    return s
+end
+
+class Entity
+    name = note("Entity.name")
+    hp = 10
+
+    func init(name)
+        self.name = name
+    end
+
+    func describe()
+        return f"{self.name} ({self.hp})"
+    end
+
+    func hit(n)
+        self.hp -= n
+        return "entity hit"
+    end
+end
+
+class Enemy extends Entity
+    damage = note("Enemy.damage")
+end
+
+class Boss extends Enemy
+    shield = note("Boss.shield")
+
+    func init(name, shield)
+        super.init(name)
+        self.shield = shield
+    end
+
+    func hit(n)
+        super.hit(n // 2)
+        return "boss hit"
+    end
+
+    func describe()
+        return "Boss " + super.describe()
+    end
+end
+
+e = Enemy("slime")                       # inherited init
+print(e.describe(), e.damage)            # expect: slime (10) Enemy.damage
+b = Boss("dragon", 5)
+print(order)                             # expect: ["Entity.name", "Enemy.damage", "Entity.name", "Enemy.damage", "Boss.shield"]
+print(b.hit(8), b.hp, b.shield)          # expect: boss hit 6 5
+print(b.describe())                      # expect: Boss dragon (6)
+print(e.hit(1), e.hp)                    # expect: entity hit 9
+
+print(b is Boss, b is Enemy, b is Entity)    # expect: true true true
+print(e is Boss, e is not Boss, 1 is Entity) # expect: false true false
+
+# super.name without a call is a bound method of the parent's version.
+class Loud extends Entity
+    func describe()
+        parent = super.describe
+        return parent() + "!"
+    end
+end
+print(Loud("x").describe())              # expect: x (10)!
+
+# A child init does not call the parent init automatically.
+class Quiet extends Entity
+    func init()
+    end
+end
+print(Quiet().name)                      # expect: Entity.name

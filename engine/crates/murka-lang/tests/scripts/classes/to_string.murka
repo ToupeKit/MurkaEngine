@@ -1,0 +1,28 @@
+class Vec
+    x = 0
+    y = 0
+    func init(x, y)
+        self.x = x
+        self.y = y
+    end
+    func to_string()
+        return f"({self.x}, {self.y})"
+    end
+end
+v = Vec(1, 2)
+print(v)                   # expect: (1, 2)
+print(str(v) + "!")        # expect: (1, 2)!
+print(f"at {v}")           # expect: at (1, 2)
+print([v])                 # expect: [<Vec>]
+
+class Bad
+    func to_string()
+        return 5
+    end
+end
+try
+    print(Bad())
+catch e
+    print(e.message)       # expect: to_string() must return a string, got int
+end
+print(str(Bad()))          # expect-runtime-error: to_string() must return a string, got int

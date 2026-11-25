@@ -758,11 +758,18 @@ impl Parser {
     fn parse_type(&mut self) -> PResult<TypeRef> {
         let mut path = Vec::new();
         loop {
-            let ident = if self.check(&TokenKind::Func) {
-                // `func` is a keyword but also the name of a lockable type (§5.1).
+            // `func` and `nil` are keywords but also type names (§5.1, `x is nil`).
+            let keyword = if self.check(&TokenKind::Func) {
+                Some("func")
+            } else if path.is_empty() && self.check(&TokenKind::Nil) {
+                Some("nil")
+            } else {
+                None
+            };
+            let ident = if let Some(name) = keyword {
                 let span = self.advance().span;
                 Ident {
-                    name: "func".to_owned(),
+                    name: name.to_owned(),
                     span,
                 }
             } else {

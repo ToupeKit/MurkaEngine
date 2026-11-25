@@ -1,0 +1,13 @@
+class Player
+    func init(name)
+    end
+end
+class Point
+    x = 0
+end
+try
+    Point(1)
+catch e
+    print(e.message)  # expect: Point() takes 0 arguments but 1 was given
+end
+p = Player()          # expect-runtime-error: Player.init() takes 1 argument but 0 were given

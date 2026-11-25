@@ -1,0 +1,304 @@
+class K0
+    func f() return 0 end
+end
+class K1 extends K0
+    func f() return super.f() + 1 end
+end
+class K2 extends K1
+    func f() return super.f() + 1 end
+end
+class K3 extends K2
+    func f() return super.f() + 1 end
+end
+class K4 extends K3
+    func f() return super.f() + 1 end
+end
+class K5 extends K4
+    func f() return super.f() + 1 end
+end
+class K6 extends K5
+    func f() return super.f() + 1 end
+end
+class K7 extends K6
+    func f() return super.f() + 1 end
+end
+class K8 extends K7
+    func f() return super.f() + 1 end
+end
+class K9 extends K8
+    func f() return super.f() + 1 end
+end
+class K10 extends K9
+    func f() return super.f() + 1 end
+end
+class K11 extends K10
+    func f() return super.f() + 1 end
+end
+class K12 extends K11
+    func f() return super.f() + 1 end
+end
+class K13 extends K12
+    func f() return super.f() + 1 end
+end
+class K14 extends K13
+    func f() return super.f() + 1 end
+end
+class K15 extends K14
+    func f() return super.f() + 1 end
+end
+class K16 extends K15
+    func f() return super.f() + 1 end
+end
+class K17 extends K16
+    func f() return super.f() + 1 end
+end
+class K18 extends K17
+    func f() return super.f() + 1 end
+end
+class K19 extends K18
+    func f() return super.f() + 1 end
+end
+class K20 extends K19
+    func f() return super.f() + 1 end
+end
+class K21 extends K20
+    func f() return super.f() + 1 end
+end
+class K22 extends K21
+    func f() return super.f() + 1 end
+end
+class K23 extends K22
+    func f() return super.f() + 1 end
+end
+class K24 extends K23
+    func f() return super.f() + 1 end
+end
+class K25 extends K24
+    func f() return super.f() + 1 end
+end
+class K26 extends K25
+    func f() return super.f() + 1 end
+end
+class K27 extends K26
+    func f() return super.f() + 1 end
+end
+class K28 extends K27
+    func f() return super.f() + 1 end
+end
+class K29 extends K28
+    func f() return super.f() + 1 end
+end
+class K30 extends K29
+    func f() return super.f() + 1 end
+end
+class K31 extends K30
+    func f() return super.f() + 1 end
+end
+class K32 extends K31
+    func f() return super.f() + 1 end
+end
+class K33 extends K32
+    func f() return super.f() + 1 end
+end
+class K34 extends K33
+    func f() return super.f() + 1 end
+end
+class K35 extends K34
+    func f() return super.f() + 1 end
+end
+class K36 extends K35
+    func f() return super.f() + 1 end
+end
+class K37 extends K36
+    func f() return super.f() + 1 end
+end
+class K38 extends K37
+    func f() return super.f() + 1 end
+end
+class K39 extends K38
+    func f() return super.f() + 1 end
+end
+class K40 extends K39
+    func f() return super.f() + 1 end
+end
+class K41 extends K40
+    func f() return super.f() + 1 end
+end
+class K42 extends K41
+    func f() return super.f() + 1 end
+end
+class K43 extends K42
+    func f() return super.f() + 1 end
+end
+class K44 extends K43
+    func f() return super.f() + 1 end
+end
+class K45 extends K44
+    func f() return super.f() + 1 end
+end
+class K46 extends K45
+    func f() return super.f() + 1 end
+end
+class K47 extends K46
+    func f() return super.f() + 1 end
+end
+class K48 extends K47
+    func f() return super.f() + 1 end
+end
+class K49 extends K48
+    func f() return super.f() + 1 end
+end
+class K50 extends K49
+    func f() return super.f() + 1 end
+end
+class K51 extends K50
+    func f() return super.f() + 1 end
+end
+class K52 extends K51
+    func f() return super.f() + 1 end
+end
+class K53 extends K52
+    func f() return super.f() + 1 end
+end
+class K54 extends K53
+    func f() return super.f() + 1 end
+end
+class K55 extends K54
+    func f() return super.f() + 1 end
+end
+class K56 extends K55
+    func f() return super.f() + 1 end
+end
+class K57 extends K56
+    func f() return super.f() + 1 end
+end
+class K58 extends K57
+    func f() return super.f() + 1 end
+end
+class K59 extends K58
+    func f() return super.f() + 1 end
+end
+print(K59().f())
+class F0
+    a0 = 0
+end
+class F1 extends F0
+    a1 = self.a0 + 1
+end
+class F2 extends F1
+    a2 = self.a1 + 1
+end
+class F3 extends F2
+    a3 = self.a2 + 1
+end
+class F4 extends F3
+    a4 = self.a3 + 1
+end
+class F5 extends F4
+    a5 = self.a4 + 1
+end
+class F6 extends F5
+    a6 = self.a5 + 1
+end
+class F7 extends F6
+    a7 = self.a6 + 1
+end
+class F8 extends F7
+    a8 = self.a7 + 1
+end
+class F9 extends F8
+    a9 = self.a8 + 1
+end
+class F10 extends F9
+    a10 = self.a9 + 1
+end
+class F11 extends F10
+    a11 = self.a10 + 1
+end
+class F12 extends F11
+    a12 = self.a11 + 1
+end
+class F13 extends F12
+    a13 = self.a12 + 1
+end
+class F14 extends F13
+    a14 = self.a13 + 1
+end
+class F15 extends F14
+    a15 = self.a14 + 1
+end
+class F16 extends F15
+    a16 = self.a15 + 1
+end
+class F17 extends F16
+    a17 = self.a16 + 1
+end
+class F18 extends F17
+    a18 = self.a17 + 1
+end
+class F19 extends F18
+    a19 = self.a18 + 1
+end
+class F20 extends F19
+    a20 = self.a19 + 1
+end
+class F21 extends F20
+    a21 = self.a20 + 1
+end
+class F22 extends F21
+    a22 = self.a21 + 1
+end
+class F23 extends F22
+    a23 = self.a22 + 1
+end
+class F24 extends F23
+    a24 = self.a23 + 1
+end
+class F25 extends F24
+    a25 = self.a24 + 1
+end
+class F26 extends F25
+    a26 = self.a25 + 1
+end
+class F27 extends F26
+    a27 = self.a26 + 1
+end
+class F28 extends F27
+    a28 = self.a27 + 1
+end
+class F29 extends F28
+    a29 = self.a28 + 1
+end
+class F30 extends F29
+    a30 = self.a29 + 1
+end
+class F31 extends F30
+    a31 = self.a30 + 1
+end
+class F32 extends F31
+    a32 = self.a31 + 1
+end
+class F33 extends F32
+    a33 = self.a32 + 1
+end
+class F34 extends F33
+    a34 = self.a33 + 1
+end
+class F35 extends F34
+    a35 = self.a34 + 1
+end
+class F36 extends F35
+    a36 = self.a35 + 1
+end
+class F37 extends F36
+    a37 = self.a36 + 1
+end
+class F38 extends F37
+    a38 = self.a37 + 1
+end
+class F39 extends F38
+    a39 = self.a38 + 1
+end
+print(F39().a39)
+# expect: 59
+# expect: 39

@@ -1,0 +1,8 @@
+class A
+    x = 1
+end
+print("A ok")                  # expect: A ok
+class B extends A              # expect-runtime-error: method 'x' in class B clashes with field 'x' of class A
+    func x()
+    end
+end

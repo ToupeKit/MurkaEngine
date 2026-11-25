@@ -1,0 +1,4 @@
+# Error's fields are only known at run time: a clash is a load-time error.
+class MyError extends Error    # expect-runtime-error: field 'message' is already declared in class Error
+    message = "x"
+end
