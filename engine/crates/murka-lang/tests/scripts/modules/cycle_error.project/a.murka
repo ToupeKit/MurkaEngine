@@ -1,0 +1,4 @@
+print("a loading")
+import "b"
+class Thing
+end

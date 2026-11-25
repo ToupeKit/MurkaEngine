@@ -1,0 +1,8 @@
+import "base"
+K = 7
+class Mid extends base.Shape
+  func init(n)
+    super.init("mid-" + str(n))
+  end
+  func describe() return "Mid/" + super.describe() end
+end

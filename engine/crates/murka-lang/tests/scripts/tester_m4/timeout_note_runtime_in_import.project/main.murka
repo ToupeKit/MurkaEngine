@@ -1,0 +1,5 @@
+print("one")
+import "a"
+# expect: one
+# expect: a runs
+# expect-runtime-error: lib/b.murka:3: cannot add nil and int

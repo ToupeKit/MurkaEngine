@@ -1,0 +1,2 @@
+from "b" import g
+func f() print("f"); g() end

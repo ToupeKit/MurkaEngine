@@ -1,4 +1,4 @@
 class A end
-import "a"  # expect-error: 2: imports are not supported yet (planned for milestone M4)
+import "a"  # expect-error: 2: cannot find module "a" (looked for 'tester_m1/a.murka', 'tester_m1/a.mpl', 'a.murka', 'a.mpl')
 throw 1
 v = 1 is int

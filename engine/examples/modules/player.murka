@@ -1,0 +1,29 @@
+import "enemy"      # enemy imports player too: an import cycle
+
+class Player
+    var name: string
+    var power: int = 30
+    targets = []
+
+    func init(name)
+        self.name = name
+    end
+
+    func attack(target: enemy.Enemy)
+        self.targets.push(target)
+        target.hit(self.power)
+        target.last_attacker = self
+    end
+
+    func target_names()
+        names = []
+        for t in self.targets do
+            names.push(t.name)
+        end
+        return names.join(", ")
+    end
+
+    func to_string()
+        return f"Player {self.name} (power {self.power})"
+    end
+end

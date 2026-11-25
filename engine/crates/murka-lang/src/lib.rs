@@ -17,11 +17,12 @@
 //! assert_eq!(out.contents(), "hello 42\n");
 //! ```
 //!
-//! Milestones M1–M3 implement expressions, variables, `if`/`while`/`for`, functions and
+//! Milestones M1–M4 implement expressions, variables, `if`/`while`/`for`, functions and
 //! closures, lists, maps, strings, f-strings, ranges, the core library (`math`, `random`,
 //! built-in methods, `Error`), classes with inheritance and `super`, type locks,
-//! `try`/`catch`/`finally`/`throw`, the call depth limit and the script timeout. Imports
-//! (M4) parse but are reported as "not supported yet".
+//! `try`/`catch`/`finally`/`throw`, the call depth limit, the script timeout, modules and
+//! imports (§13), and the native interface for the engine (§24: engine classes and modules,
+//! host objects, parts and host hooks, see [`vm::NativeClassDesc`]).
 
 #![forbid(unsafe_code)]
 
@@ -44,20 +45,24 @@ pub mod token;
 pub mod value;
 pub mod vm;
 
+pub use bytecode::LockType;
 pub use compiler::compile;
 pub use diagnostic::{
     Diagnostic, MurkaError, ScriptError, Severity, TraceEntry, render_diagnostics,
 };
-pub use heap::{GcConfig, HeapStats};
+pub use heap::{GcConfig, HeapStats, NativeClassId, NativeHandle};
 pub use io::{
     BufferSink, InputSource, LineInput, MemoryLoader, OutputSink, SourceLoader, StdinInput,
     StdoutSink,
 };
 pub use parser::parse;
-pub use resolver::CompileEnv;
+pub use resolver::{CompileEnv, HandlerEvent, HostInfo, NameDefiningCall, NativeClassInfo};
 pub use source::{SourceFile, SourceId, SourceLoc, SourceMap, Span};
 pub use value::{GcRef, Value};
-pub use vm::{CALLBACK_NAMES, NativeFn, RootHandle, RuntimeError, Vm, VmConfig};
+pub use vm::{
+    CALLBACK_NAMES, HostNameHook, NativeClassDesc, NativeConstructFailed, NativeFn, NativeHooks,
+    NativeMethod, NativeOp, NativeProperty, NativeRef, RootHandle, RuntimeError, Vm, VmConfig,
+};
 
 /// Version of this crate (shared by the whole workspace).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

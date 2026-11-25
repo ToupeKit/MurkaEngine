@@ -7,6 +7,7 @@
 //! parameters follow in slots `1..=arity`, then the other locals (including hidden ones such
 //! as `for` loop iterators), then temporaries.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -142,6 +143,18 @@ pub enum Instr {
     TryEnd,
     /// Pops a value and raises it as an error.
     Throw,
+
+    // Modules (§13).
+    /// Pushes the module of the module's import number `.0` (see `ModuleProto::imports`),
+    /// running its top-level code first if it is not loaded yet.
+    Import(u32),
+    /// `from ... import name`: pushes the export named by string constant `.0` of the module
+    /// on top of the stack (which stays there).
+    ImportName(u32),
+
+    // Host (engine-api.md §19).
+    /// Pushes the value the host gives for the known host name in string constant `.0`.
+    GetHostName(u32),
 }
 
 /// The built-in type names that `is` understands (§6.1).
@@ -178,12 +191,14 @@ impl TypeTag {
 }
 
 /// How a class named in a type lock is found at run time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClassBinding {
     /// A module variable of the module that declares the lock.
     Module(u32),
-    /// A prelude value (for example the built-in `Error`).
+    /// A prelude value (for example the built-in `Error` or an engine class).
     Prelude(u32),
+    /// `module.Class`: the export `name` of the module in module variable `var` (§5.1).
+    Member { var: u32, name: Rc<str> },
 }
 
 /// A class used as a lock type.
@@ -277,6 +292,18 @@ pub struct ClassProto {
     pub methods: Vec<(String, u32)>,
     /// Constant names; their values are on the stack, in this order.
     pub constants: Vec<String>,
+}
+
+/// One `import`/`from` statement of a module (§13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportProto {
+    /// The path as written.
+    pub path: String,
+    /// The path string in the source, for errors.
+    pub span: Span,
+    /// The module's identity (canonical project-relative path with extension), filled in
+    /// by the VM before the module runs.
+    pub resolved: String,
 }
 
 // Keeps dispatch cache-friendly (§20.2).
@@ -381,6 +408,10 @@ pub struct ModuleProto {
     pub constants: Vec<Constant>,
     /// Names of the module-level variables, indexed by `GetModule`/`SetModule`.
     pub module_vars: Vec<String>,
+    /// `module_vars` by name (for `module.name` from other modules).
+    pub var_index: HashMap<String, u32>,
+    /// The module's imports, referenced by `Instr::Import`.
+    pub imports: Vec<ImportProto>,
     /// Class declarations, referenced by `Instr::MakeClass`.
     pub classes: Vec<ClassProto>,
     /// Type lock checks, referenced by `Instr::CheckType`.
@@ -398,6 +429,8 @@ impl ModuleProto {
             functions: Vec::new(),
             constants: Vec::new(),
             module_vars: Vec::new(),
+            var_index: HashMap::new(),
+            imports: Vec::new(),
             classes: Vec::new(),
             type_checks: Vec::new(),
             warnings: Vec::new(),
@@ -434,7 +467,9 @@ fn disassemble_function(out: &mut String, f: &FunctionProto, module: &ModuleProt
             | Instr::SetField(c)
             | Instr::Invoke(c, _)
             | Instr::GetSuper(c)
-            | Instr::SuperInvoke(c, _) => {
+            | Instr::SuperInvoke(c, _)
+            | Instr::ImportName(c)
+            | Instr::GetHostName(c) => {
                 if let Some(k) = module.constants.get(c as usize) {
                     let _ = write!(out, "  ; {k:?}");
                 }
@@ -469,6 +504,11 @@ fn disassemble_function(out: &mut String, f: &FunctionProto, module: &ModuleProt
             Instr::MakeClass(c) => {
                 if let Some(class) = module.classes.get(c as usize) {
                     let _ = write!(out, "  ; {}", class.name);
+                }
+            }
+            Instr::Import(c) => {
+                if let Some(import) = module.imports.get(c as usize) {
+                    let _ = write!(out, "  ; {:?}", import.path);
                 }
             }
             _ => {}

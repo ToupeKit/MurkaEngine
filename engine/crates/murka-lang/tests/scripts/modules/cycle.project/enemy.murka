@@ -1,0 +1,9 @@
+print("enemy loading")
+import "player"
+seen_at_import = player
+class Enemy
+    func target_name()
+        return type(player.Player())
+    end
+end
+print("enemy loaded")

@@ -1,0 +1,5 @@
+from "b" import B1 as imported
+X = 1
+Y = 2
+_p = 3
+func f() end

@@ -1,0 +1,4 @@
+import "../util"
+import "../util.murka" as u2
+import "lib/util" as u3
+same = util == u2 and util == u3

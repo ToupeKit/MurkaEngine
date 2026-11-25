@@ -1,14 +1,15 @@
 //! `murka`, the desktop runner: runs games in a window (`run`), checks projects (`check`) and
 //! runs standalone MurkaPL files (`script`). See `docs/ARCHITECTURE.md` §14.
 //!
-//! `script` works; `run` and `check` are not implemented yet.
+//! `script` works (with imports, relative to a project root); `run` and `check` are not
+//! implemented yet.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use murka_lang::{SourceLoader, StdinInput, Vm, VmConfig, render_diagnostics};
+use murka_lang::{MurkaError, SourceLoader, StdinInput, Vm, VmConfig, render_diagnostics};
 
 // Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
 use murka_audio as _;
@@ -24,9 +25,11 @@ const USAGE: &str = "\
 Usage:
   murka run <game_dir>         run a game in a window
   murka check <game_dir>       compile all scripts and parse all scenes
-  murka script [--no-timeout] <file.murka>
-                               run a standalone MurkaPL file (5 s script timeout
-                               unless --no-timeout)
+  murka script [--no-timeout] [--root <dir>] <file.murka>
+                               run a MurkaPL file with only the core library (5 s
+                               script timeout unless --no-timeout); imports are
+                               found next to the importing file, then in the project
+                               root (--root, default: the file's folder)
   murka --version              print the version
   murka --help                 print this help";
 
@@ -38,7 +41,11 @@ enum Command {
     Version,
     Run(PathBuf),
     Check(PathBuf),
-    Script { path: PathBuf, timeout: bool },
+    Script {
+        path: PathBuf,
+        timeout: bool,
+        root: Option<PathBuf>,
+    },
 }
 
 /// Parses the arguments after the program name. Hand-written on purpose (no `clap`, §14).
@@ -64,13 +71,20 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
     }
 }
 
-/// `script [--no-timeout] <file>` (the flag may also come after the file).
+/// `script [--no-timeout] [--root <dir>] <file>` (the flags may also come after the file).
 fn parse_script_args(args: &[OsString]) -> Result<Command, String> {
     let mut path = None;
     let mut timeout = true;
-    for arg in args {
+    let mut root = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         if arg.to_str() == Some("--no-timeout") {
             timeout = false;
+        } else if arg.to_str() == Some("--root") {
+            let dir = args.next().ok_or("'--root' needs a directory")?;
+            if root.replace(PathBuf::from(dir)).is_some() {
+                return Err("'--root' is given twice".to_owned());
+            }
         } else if arg.to_str().is_some_and(|a| a.starts_with("--")) {
             return Err(format!("unknown option {arg:?}"));
         } else if path.is_none() {
@@ -80,7 +94,11 @@ fn parse_script_args(args: &[OsString]) -> Result<Command, String> {
         }
     }
     match path {
-        Some(path) => Ok(Command::Script { path, timeout }),
+        Some(path) => Ok(Command::Script {
+            path,
+            timeout,
+            root,
+        }),
         None => Err("'script' needs <file.murka>".to_owned()),
     }
 }
@@ -92,49 +110,133 @@ fn expect_no_more(args: &[OsString], command: Command) -> Result<Command, String
     }
 }
 
-/// Reads module sources from the file system. Paths are used as given (relative to the
-/// current directory), so diagnostics show the path the user typed.
-struct FileLoader {
+/// Reads module sources from a project folder. The VM asks for project-relative paths
+/// (`scripts/enemy.murka`, already normalized); diagnostics show them joined to the root as
+/// the user typed it. A file whose real path (after following symbolic links) is outside the
+/// project folder is refused.
+struct DirLoader {
+    root: PathBuf,
     max_bytes: u64,
 }
 
-impl SourceLoader for FileLoader {
+impl DirLoader {
+    fn file(&self, path: &str) -> PathBuf {
+        self.root.join(path)
+    }
+}
+
+impl SourceLoader for DirLoader {
     fn load(&mut self, path: &str) -> Result<String, String> {
+        let file = self.file(path);
+        let real = file.canonicalize().map_err(|e| e.to_string())?;
+        // The root is empty for a file in the working directory.
+        let root = if self.root.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            self.root.as_path()
+        };
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        if !real.starts_with(&root) {
+            return Err(format!(
+                "the file is outside the project folder (it resolves to {})",
+                real.display()
+            ));
+        }
         // Check the size first so a huge file is never read into memory.
-        let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
         if size > self.max_bytes {
             return Err(format!(
                 "source file is too large ({size} bytes; the limit is {})",
                 self.max_bytes
             ));
         }
-        std::fs::read_to_string(path).map_err(|e| e.to_string())
+        std::fs::read_to_string(&file).map_err(|e| e.to_string())
+    }
+
+    fn exists(&mut self, path: &str) -> bool {
+        self.file(path).is_file()
+    }
+
+    fn display_name(&self, path: &str) -> String {
+        self.file(path).to_string_lossy().into_owned()
     }
 }
 
-/// `murka script <file>`: runs a standalone MurkaPL file with only the core library. Output of
-/// `print` goes to stdout, `input()` reads stdin, warnings, diagnostics and runtime errors go
-/// to stderr (exit code 1 on errors). The top-level code may run for at most
-/// [`SCRIPT_TIMEOUT`] unless `timeout` is false.
-fn run_script(path: &Path, timeout: bool) -> ExitCode {
-    let Some(path) = path.to_str() else {
-        eprintln!("murka: script path is not valid UTF-8: {path:?}");
-        return ExitCode::FAILURE;
+/// The project root and the entry file's project-relative path (`/`-separated, UTF-8).
+/// Without `root`, the root is the file's folder.
+fn project_entry(path: &Path, root: Option<&Path>) -> Result<(PathBuf, String), String> {
+    let (root, relative) = match root {
+        None => {
+            let name = path
+                .file_name()
+                .ok_or_else(|| format!("{}: not a file", path.display()))?;
+            let parent = path.parent().unwrap_or(Path::new("")).to_path_buf();
+            (parent, PathBuf::from(name))
+        }
+        Some(root) => {
+            let canonical = |p: &Path| {
+                p.canonicalize()
+                    .map_err(|e| format!("{}: {e}", p.display()))
+            };
+            let file = canonical(path)?;
+            let relative = file
+                .strip_prefix(canonical(root)?)
+                .map_err(|_| {
+                    format!(
+                        "{} is not inside the project folder {}",
+                        path.display(),
+                        root.display()
+                    )
+                })?
+                .to_path_buf();
+            (root.to_path_buf(), relative)
+        }
+    };
+    let mut parts = Vec::new();
+    for part in relative.components() {
+        let part = part
+            .as_os_str()
+            .to_str()
+            .ok_or_else(|| format!("script path is not valid UTF-8: {}", relative.display()))?;
+        parts.push(part);
+    }
+    Ok((root, parts.join("/")))
+}
+
+/// `murka script <file>`: runs a MurkaPL file (and the modules it imports) with only the core
+/// library. Output of `print` goes to stdout, `input()` reads stdin, warnings, diagnostics
+/// and runtime errors go to stderr (exit code 1 on errors). The top-level code may run for
+/// at most [`SCRIPT_TIMEOUT`] unless `timeout` is false.
+fn run_script(path: &Path, timeout: bool, root: Option<&Path>) -> ExitCode {
+    let (root, entry) = match project_entry(path, root) {
+        Ok(found) => found,
+        Err(message) => {
+            eprintln!("murka: {message}");
+            return ExitCode::FAILURE;
+        }
     };
     let config = VmConfig {
         script_timeout: timeout.then_some(SCRIPT_TIMEOUT),
         ..VmConfig::default()
     };
     let mut vm: Vm<()> = Vm::new(config);
-    vm.set_loader(Box::new(FileLoader {
+    let loader = DirLoader {
+        root,
         max_bytes: u64::try_from(config.max_source_bytes).unwrap_or(u64::MAX),
-    }));
+    };
+    let entry_name = loader.display_name(&entry);
+    vm.set_loader(Box::new(loader));
     vm.set_input(Box::new(StdinInput));
-    let result = vm.load_module(&mut (), path);
+    let result = vm.load_module(&mut (), &entry);
     // Warnings come from compilation, so they are shown before any runtime error.
     eprint!("{}", render_diagnostics(&vm.take_warnings(), vm.sources()));
     match result {
         Ok(_) => ExitCode::SUCCESS,
+        // A load error of the entry file names it as the user typed it.
+        Err(MurkaError::Load { message, .. }) => {
+            eprintln!("{entry_name}: error: {message}");
+            ExitCode::FAILURE
+        }
         Err(error) => {
             eprint!("{}", error.render(vm.sources()));
             ExitCode::FAILURE
@@ -153,7 +255,11 @@ fn main() -> ExitCode {
             println!("murka {VERSION}");
             ExitCode::SUCCESS
         }
-        Ok(Command::Script { path, timeout }) => run_script(&path, timeout),
+        Ok(Command::Script {
+            path,
+            timeout,
+            root,
+        }) => run_script(&path, timeout, root.as_deref()),
         Ok(Command::Run(_) | Command::Check(_)) => {
             eprintln!("murka: not implemented yet");
             ExitCode::FAILURE
@@ -183,7 +289,8 @@ mod tests {
             parse(&["script", "a.murka"]),
             Ok(Command::Script {
                 path: "a.murka".into(),
-                timeout: true
+                timeout: true,
+                root: None,
             })
         );
     }
@@ -193,12 +300,66 @@ mod tests {
         let off = Ok(Command::Script {
             path: "a.murka".into(),
             timeout: false,
+            root: None,
         });
         assert_eq!(parse(&["script", "--no-timeout", "a.murka"]), off);
         assert_eq!(parse(&["script", "a.murka", "--no-timeout"]), off);
         assert!(parse(&["script", "--no-timeout"]).is_err());
         assert!(parse(&["script", "--fast", "a.murka"]).is_err());
         assert!(parse(&["script", "a.murka", "b.murka"]).is_err());
+        assert_eq!(
+            parse(&["script", "--root", "proj", "proj/a.murka", "--no-timeout"]),
+            Ok(Command::Script {
+                path: "proj/a.murka".into(),
+                timeout: false,
+                root: Some("proj".into()),
+            })
+        );
+        assert!(parse(&["script", "a.murka", "--root"]).is_err());
+        assert!(parse(&["script", "--root", "a", "--root", "b", "x.murka"]).is_err());
+    }
+
+    #[test]
+    fn project_entry_defaults_to_the_files_folder() {
+        assert_eq!(
+            project_entry(Path::new("games/demo/main.murka"), None),
+            Ok((PathBuf::from("games/demo"), "main.murka".to_owned()))
+        );
+        assert_eq!(
+            project_entry(Path::new("main.murka"), None),
+            Ok((PathBuf::from(""), "main.murka".to_owned()))
+        );
+        let loader = DirLoader {
+            root: PathBuf::from("games/demo"),
+            max_bytes: 10,
+        };
+        assert_eq!(loader.display_name("a/b.murka"), "games/demo/a/b.murka");
+    }
+
+    #[test]
+    fn project_entry_with_a_root_folder() {
+        let dir = std::env::temp_dir().join(format!("murka-cli-test-{}", std::process::id()));
+        let sub = dir.join("scripts");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("main.murka");
+        std::fs::write(&file, "print(1)").unwrap();
+        let found = project_entry(&file, Some(&dir));
+        let outside = project_entry(&file, Some(&sub.join("nope")));
+        let mut loader = DirLoader {
+            root: dir.clone(),
+            max_bytes: 4,
+        };
+        let exists = loader.exists("scripts/main.murka");
+        let too_large = loader.load("scripts/main.murka");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, Ok((dir.clone(), "scripts/main.murka".to_owned())));
+        assert!(outside.is_err());
+        assert!(exists);
+        assert!(
+            too_large
+                .unwrap_err()
+                .starts_with("source file is too large")
+        );
     }
 
     #[test]

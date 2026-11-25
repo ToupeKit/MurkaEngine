@@ -3,9 +3,10 @@
 //! One pass over the AST in source order, driving the [`Resolver`] for names. Errors are
 //! collected (not fatal), so one compile reports as many problems as possible.
 //!
-//! Compiles the whole language of milestones M1–M3 (expressions, variables, control flow,
-//! functions and closures, containers, classes, type locks, `try`/`throw`). Imports
-//! (milestone M4) parse but produce a "not supported yet" diagnostic.
+//! Compiles the whole language of milestones M1–M4 (expressions, variables, control flow,
+//! functions and closures, containers, classes, type locks, `try`/`throw`, imports). The
+//! compiler records each import's path as written; the VM resolves the paths (it has the
+//! [`crate::SourceLoader`]) before the module runs.
 //!
 //! `finally` blocks are compiled by duplication (§20.2): one copy on the normal path, one in
 //! the error handler (which rethrows) and one before every `return`, `break` and `continue`
@@ -16,11 +17,14 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::bytecode::{
-    ClassBinding, ClassLock, ClassProto, Constant, FieldProto, FunctionProto, Instr, LineTable,
-    LockType, ModuleProto, TypeCheck, TypeTag,
+    ClassBinding, ClassLock, ClassProto, Constant, FieldProto, FunctionProto, ImportProto, Instr,
+    LineTable, LockType, ModuleProto, TypeCheck, TypeTag,
 };
 use crate::diagnostic::{Diagnostic, MAX_ERRORS, limit_errors};
-use crate::resolver::{Binding, CompileEnv, DeclKind, LocalVar, LockInfo, ModuleScope, Resolver};
+use crate::resolver::{
+    Binding, CompileEnv, DeclKind, LocalVar, LockInfo, ModuleScope, Resolver, check_path_syntax,
+    import_binding_name, is_identifier,
+};
 use crate::source::{SourceId, Span};
 
 /// Maximum number of arguments in a call and parameters of a function (`Call(u8)`).
@@ -45,6 +49,7 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
         functions: Vec::new(),
         classes: Vec::new(),
         type_checks: Vec::new(),
+        imports: Vec::new(),
         module_locks: HashMap::new(),
         class_infos: collect_class_infos(module),
         class_ctx: None,
@@ -80,18 +85,26 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
     };
     let mut warnings = compiler.warnings;
     warnings.sort_by_key(|d| (d.loc.line, d.loc.col));
+    let module_vars: Vec<String> = compiler
+        .resolver
+        .module
+        .vars
+        .iter()
+        .map(|v| v.name.clone())
+        .collect();
+    let var_index = module_vars
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (name.clone(), u32::try_from(i).unwrap_or(u32::MAX)))
+        .collect();
     Ok(ModuleProto {
         source: module.source,
         main: Rc::new(main),
         functions: compiler.functions,
         constants: compiler.constants,
-        module_vars: compiler
-            .resolver
-            .module
-            .vars
-            .iter()
-            .map(|v| v.name.clone())
-            .collect(),
+        module_vars,
+        var_index,
+        imports: compiler.imports,
         classes: compiler.classes,
         type_checks: compiler.type_checks,
         warnings,
@@ -283,6 +296,21 @@ fn compat(st: &StaticType, lock: &LockType) -> Compat {
     }
 }
 
+/// The error for a script class member that reuses an engine class member's name (the same
+/// text at compile and run time).
+pub(crate) fn native_clash(
+    kind: &str,
+    name: &str,
+    class: &str,
+    native_kind: &str,
+    native_class: &str,
+) -> String {
+    format!(
+        "{kind} '{name}' in class {class} clashes with {native_kind} '{name}' of engine class \
+         {native_class}"
+    )
+}
+
 /// The error for a store that does not fit a lock (the same text at compile and run time).
 pub(crate) fn lock_error(found: &str, name: &str, lock: &str) -> String {
     format!("cannot assign {found} to '{name}' (locked to {lock})")
@@ -298,6 +326,7 @@ struct Compiler<'e> {
     functions: Vec<Rc<FunctionProto>>,
     classes: Vec<ClassProto>,
     type_checks: Vec<TypeCheck>,
+    imports: Vec<ImportProto>,
     /// Lock of each module variable, resolved on first use (`None` inside: not locked).
     module_locks: HashMap<u32, Option<LockInfo>>,
     class_infos: HashMap<String, ClassInfo>,
@@ -348,13 +377,6 @@ impl Compiler<'_> {
             self.warnings
                 .push(Diagnostic::warning(self.source, span, message));
         }
-    }
-
-    fn unsupported(&mut self, span: Span, what: &str, milestone: &str) {
-        self.error(
-            span,
-            format!("{what} not supported yet (planned for milestone {milestone})"),
-        );
     }
 
     /// Offset from the instruction after `from` to `to`.
@@ -447,10 +469,16 @@ impl Compiler<'_> {
     /// Resolves a lock annotation (§5.1). Errors are reported only with `report`.
     fn resolve_lock(&mut self, ty: &TypeRef, report: bool) -> Option<LockType> {
         if ty.path.len() > 1 {
-            if report {
-                self.unsupported(ty.span, "qualified type names are", "M4");
-            }
-            return None;
+            let found = self.qualified_lock(ty);
+            return match found {
+                Ok(lock) => Some(lock),
+                Err(message) => {
+                    if report {
+                        self.error(ty.span, message);
+                    }
+                    None
+                }
+            };
         }
         let name = &ty.path[0].name;
         if let Some(lock) = LockType::builtin(name) {
@@ -468,7 +496,9 @@ impl Compiler<'_> {
             .lookup(name)
             .map(|(i, var)| (i, var.kind));
         let found = match module_var {
-            Some((i, DeclKind::Class)) => Ok(ClassBinding::Module(i)),
+            // A name taken from another module is checked when the lock is used.
+            Some((i, DeclKind::Class | DeclKind::FromImport)) => Ok(ClassBinding::Module(i)),
+            Some((_, DeclKind::Import)) => Err(format!("'{name}' is a module, not a class")),
             Some(_) => Err(format!("'{name}' is not a class or a lockable type")),
             None => match self.resolver.env().prelude_index(name) {
                 Some(i) if self.resolver.env().is_prelude_class(name) => {
@@ -509,6 +539,34 @@ impl Compiler<'_> {
                 }
                 None
             }
+        }
+    }
+
+    /// `module.Class` as a lock type: the first part must be a module-level import.
+    fn qualified_lock(&self, ty: &TypeRef) -> Result<LockType, String> {
+        let text = ty
+            .path
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
+        let [module, class] = ty.path.as_slice() else {
+            return Err(format!(
+                "type '{text}' is not supported: a qualified type has the form module.Class"
+            ));
+        };
+        match self.resolver.module.lookup(&module.name) {
+            Some((var, v)) if matches!(v.kind, DeclKind::Import | DeclKind::FromImport) => {
+                Ok(LockType::Class(ClassLock {
+                    name: text.into(),
+                    binding: ClassBinding::Member {
+                        var,
+                        name: class.name.as_str().into(),
+                    },
+                }))
+            }
+            Some(_) => Err(format!("'{}' is not an imported module", module.name)),
+            None => Err(format!("unknown module '{}' in type '{text}'", module.name)),
         }
     }
 
@@ -726,9 +784,16 @@ impl Compiler<'_> {
                 }
             }
             StmtKind::Class(class) => self.compile_class(class, span),
-            StmtKind::Import { .. } | StmtKind::FromImport { .. } => {
-                self.unsupported(span, "imports are", "M4")
-            }
+            StmtKind::Import {
+                path,
+                path_span,
+                alias,
+            } => self.compile_import(path, *path_span, alias.as_ref(), span),
+            StmtKind::FromImport {
+                path,
+                path_span,
+                names,
+            } => self.compile_from_import(path, *path_span, names, span),
             StmtKind::If {
                 branches,
                 else_body,
@@ -938,6 +1003,83 @@ impl Compiler<'_> {
             self.resolver.end_block_local(&name, previous);
         }
         self.resolver.release_hidden_slot(iter_slot);
+    }
+
+    // ---- imports ------------------------------------------------------------------------------
+
+    /// Records an import and emits `Import`, leaving the module on the stack.
+    fn emit_import(&mut self, path: &str, path_span: Span, span: Span) {
+        let index = u32::try_from(self.imports.len()).unwrap_or(u32::MAX);
+        self.imports.push(ImportProto {
+            path: path.to_owned(),
+            span: path_span,
+            resolved: String::new(),
+        });
+        self.emit(Instr::Import(index), span);
+    }
+
+    /// Reports a malformed import path (the only error of such an import).
+    fn check_import_path(&mut self, path: &str, path_span: Span) -> bool {
+        match check_path_syntax(path) {
+            Ok(()) => true,
+            Err(message) => {
+                self.error(path_span, message);
+                false
+            }
+        }
+    }
+
+    /// `import "path" [as name]` (§13.1): binds the module object.
+    fn compile_import(&mut self, path: &str, path_span: Span, alias: Option<&Ident>, span: Span) {
+        if !self.check_import_path(path, path_span) {
+            return;
+        }
+        let (name, name_span) = match alias {
+            Some(a) => (a.name.clone(), a.span),
+            None => (import_binding_name(path), path_span),
+        };
+        if !is_identifier(&name) {
+            self.error(
+                path_span,
+                format!(
+                    "'{name}' cannot be used as a name for this module; write: import \"{path}\" as <name>"
+                ),
+            );
+            return;
+        }
+        self.emit_import(path, path_span, span);
+        self.store_module(&name, name_span, span);
+    }
+
+    /// `from "path" import A, B as C` (§13.1): binds the chosen exports.
+    fn compile_from_import(
+        &mut self,
+        path: &str,
+        path_span: Span,
+        names: &[(Ident, Option<Ident>)],
+        span: Span,
+    ) {
+        if !self.check_import_path(path, path_span) {
+            return;
+        }
+        self.emit_import(path, path_span, span);
+        for (name, alias) in names {
+            if name.name.starts_with('_') {
+                self.error(
+                    name.span,
+                    format!(
+                        "cannot import '{}': names starting with '_' are private to their module",
+                        name.name
+                    ),
+                );
+                continue;
+            }
+            let k = self.string_constant(&name.name);
+            self.emit(Instr::ImportName(k), name.span);
+            let bound = alias.as_ref().unwrap_or(name);
+            self.store_module(&bound.name, bound.span, name.span);
+        }
+        self.emit(Instr::Pop, span);
     }
 
     // ---- try / catch / finally ----------------------------------------------------------------
@@ -1453,6 +1595,7 @@ impl Compiler<'_> {
             return;
         };
         self.check_class_members(class);
+        self.check_native_clashes(class);
         if let Some(parent) = &class.extends {
             self.compile_parent(class, parent);
         }
@@ -1574,16 +1717,55 @@ impl Compiler<'_> {
         }
     }
 
+    /// Members of a class that directly extends an engine class known at compile time may
+    /// not reuse the engine class's property names, and fields and constants may not reuse
+    /// its method names (§9.3); methods may override engine methods. Other cases (a parent
+    /// from another module) are checked when the class is created.
+    fn check_native_clashes(&mut self, class: &ClassDecl) {
+        let Some(parent) = &class.extends else {
+            return;
+        };
+        let [pname] = parent.path.as_slice() else {
+            return;
+        };
+        let env = self.resolver.env();
+        if self.resolver.module.lookup(&pname.name).is_some() || !env.is_prelude_class(&pname.name)
+        {
+            return;
+        }
+        let Some(info) = env.host().native_classes.get(&pname.name) else {
+            return;
+        };
+        for member in &class.members {
+            let (kind, name) = match member {
+                ClassMember::Field { name, .. } => ("field", name),
+                ClassMember::Const { name, .. } => ("constant", name),
+                ClassMember::Method { name, .. } => ("method", name),
+            };
+            let native_kind = info.member_kind(&name.name);
+            if let Some(native_kind) = native_kind.filter(|&k| !(kind == "method" && k == "method"))
+            {
+                let message =
+                    native_clash(kind, &name.name, &class.name.name, native_kind, &info.name);
+                self.error(name.span, message);
+            }
+        }
+    }
+
     /// Pushes the parent class value (or `nil` after reporting an error).
     fn compile_parent(&mut self, class: &ClassDecl, parent: &TypeRef) {
         let name = &class.name.name;
         if parent.path.len() > 1 {
-            self.unsupported(
-                parent.span,
-                "extending a class from another module is",
-                "M4",
-            );
-            self.emit(Instr::Nil, parent.span);
+            // `extends enemy.Enemy`: read like an expression; `MakeClass` checks that it
+            // gives a class.
+            if !self.compile_name(&parent.path[0].name, parent.path[0].span) {
+                self.emit(Instr::Nil, parent.span);
+                return;
+            }
+            for part in &parent.path[1..] {
+                let k = self.string_constant(&part.name);
+                self.emit(Instr::GetField(k), part.span);
+            }
             return;
         }
         let pname = &parent.path[0].name;
@@ -1610,6 +1792,14 @@ impl Compiler<'_> {
                     );
                 }
                 self.emit(Instr::GetModule(i), span);
+            }
+            // Checked when the class is created.
+            Some((i, DeclKind::FromImport, _)) => {
+                self.emit(Instr::GetModule(i), span);
+            }
+            Some((_, DeclKind::Import, _)) => {
+                self.error(span, format!("'{pname}' is a module, not a class"));
+                self.emit(Instr::Nil, span);
             }
             Some(_) => {
                 self.error(span, format!("'{pname}' is not a class"));
@@ -1746,6 +1936,12 @@ impl Compiler<'_> {
             }
             Some(Binding::Prelude(index)) => {
                 self.emit(Instr::GetPrelude(index), span);
+                true
+            }
+            // A name the host knows (an object name, engine-api.md §2): looked up at run time.
+            None if self.resolver.env().is_host_name(name) => {
+                let k = self.string_constant(name);
+                self.emit(Instr::GetHostName(k), span);
                 true
             }
             None => {
@@ -2129,20 +2325,55 @@ mod tests {
     }
 
     #[test]
-    fn later_milestones_are_reported() {
-        let errs = errors("x = [1]\nfor i in x do end\nimport \"m\"\nclass A extends m.B end");
+    fn imports_compile_to_import_instructions() {
+        let m = compile_ok(
+            "import \"a/enemy\"\nimport \"b\" as bee\nfrom \"c.mpl\" import X, Y as Z\n\
+             class B extends enemy.Enemy end\nvar e: enemy.Enemy\nvar x: X",
+        );
+        let paths: Vec<&str> = m.imports.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(paths, vec!["a/enemy", "b", "c.mpl"]);
+        assert_eq!(m.module_vars, vec!["enemy", "bee", "X", "Z", "B", "e", "x"]);
+        assert_eq!(m.var_index.get("Z"), Some(&3));
+        let listing = m.disassemble();
+        assert!(listing.contains("Import(2)"), "{listing}");
+        assert!(listing.contains("ImportName("), "{listing}");
+        let locks: Vec<&str> = m.type_checks.iter().map(|c| c.lock.name()).collect();
+        assert_eq!(locks, vec!["enemy.Enemy", "X"]);
+    }
+
+    #[test]
+    fn import_errors() {
         assert_eq!(
-            errs,
+            errors("import \"my-mod\"\nfrom \"m\" import _secret\nvar a: enemy.E\nvar b: x.y.Z"),
             vec![
                 (
-                    3,
-                    "imports are not supported yet (planned for milestone M4)".to_owned()
+                    1,
+                    "'my-mod' cannot be used as a name for this module; write: import \
+                     \"my-mod\" as <name>"
+                        .to_owned()
                 ),
                 (
-                    4,
-                    "extending a class from another module is not supported yet (planned for \
-                     milestone M4)"
+                    2,
+                    "cannot import '_secret': names starting with '_' are private to their \
+                     module"
                         .to_owned()
+                ),
+                (3, "unknown module 'enemy' in type 'enemy.E'".to_owned()),
+                (
+                    4,
+                    "type 'x.y.Z' is not supported: a qualified type has the form module.Class"
+                        .to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            errors("import \"m\"\nclass A extends m end\nvar v: m\nm = 1"),
+            vec![
+                (2, "'m' is a module, not a class".to_owned()),
+                (3, "'m' is a module, not a class".to_owned()),
+                (
+                    4,
+                    "cannot assign to 'm': imported names are constant".to_owned()
                 ),
             ]
         );

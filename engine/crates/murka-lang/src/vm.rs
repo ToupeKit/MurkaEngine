@@ -15,26 +15,39 @@
 //! such an error on with `?`, and the dispatch loop that called the native raises the same
 //! `Error` object again, so a `try` around `xs.sort(key)` catches errors of the key function.
 //! A script timeout (§21.6) skips every handler.
+//!
+//! Modules and imports live in [`modules`], the native interface (engine classes, engine
+//! modules, host objects and hooks) in [`native`].
+
+mod modules;
+mod native;
+
+pub use native::{
+    HostNameHook, NativeCall, NativeClassDesc, NativeConstructFailed, NativeConstructor,
+    NativeFinalizer, NativeGetIndex, NativeGetMember, NativeGetter, NativeHooks, NativeIsAlive,
+    NativeMethod, NativeOnCreate, NativeOp, NativeOperator, NativeProperty, NativeRef,
+    NativeSetIndex, NativeSetMember, NativeSetter,
+};
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::bytecode::Constant;
 use crate::bytecode::{
     ClassBinding, ClassLock, FunctionProto, Instr, LockType, ModuleProto, TypeTag,
 };
 use crate::compiler::{compile, lock_error};
 use crate::diagnostic::{Diagnostic, MurkaError, ScriptError, TraceEntry};
 use crate::heap::{
-    BoundMethod, BoundTarget, BuiltinModule, ClassObj, Closure, FieldDesc, GcConfig, Heap,
-    HeapStats, InstanceObj, IterObj, IterState, Member, ModuleObj, NativeId, Object, Upvalue,
+    BoundMethod, BoundTarget, BuiltinModule, ClassKind, ClassObj, Closure, FieldDesc, GcConfig,
+    Heap, HeapStats, InstanceObj, IterObj, IterState, Member, ModuleState, NativeClassId, NativeId,
+    NativeLink, Object, Upvalue,
 };
 use crate::io::{InputSource, OutputSink, SourceLoader, StdoutSink};
 use crate::map::MapObj;
 use crate::ops::{self, ArithOp, CompareOp, MAX_STRING_BYTES};
 use crate::parser::parse;
-use crate::resolver::CompileEnv;
+use crate::resolver::{CompileEnv, HostInfo};
 use crate::source::SourceMap;
 use crate::value::{GcRef, Value, format_float};
 
@@ -122,6 +135,9 @@ struct NativeEntry<H> {
     func: NativeFn<H>,
     /// A built-in method: the receiver comes first in `args` and is not counted by the arity.
     method: bool,
+    /// A method of this engine class: its receiver is checked with the class's `is_alive`
+    /// hook first.
+    native_class: Option<NativeClassId>,
 }
 
 /// The built-in value types that have methods (`xs.push(1)`, `s.upper()`, `m.get(k)`).
@@ -301,8 +317,21 @@ pub struct Vm<H> {
     callback_syms: Vec<GcRef>,
     /// The built-in `Error` class (set while the VM is created).
     error_class: Option<GcRef>,
-    /// Loaded modules by path; they are GC roots.
+    /// Loaded (or loading) modules by identity; they are GC roots.
     modules: HashMap<String, GcRef>,
+    /// Compiled modules by identity, also those that are not loaded (yet, or any more).
+    compiled: HashMap<String, Rc<ModuleProto>>,
+    /// Modules whose top-level code is running, outermost first (for import cycle errors).
+    loading: Vec<GcRef>,
+    /// The module of the core library (`Error`); engine classes use it for lock lookups.
+    core_module: Option<GcRef>,
+    /// Registered engine classes and engine module classes, by `NativeClassId`.
+    native_classes: Vec<native::NativeClassEntry<H>>,
+    /// What the compiler knows about the host.
+    host_info: Rc<HostInfo>,
+    host_name_hook: Option<HostNameHook<H>>,
+    /// Collected engine objects whose class has a finalizer, until the host runs them.
+    finalize_queue: Vec<NativeLink>,
     roots: Vec<Option<Value>>,
     free_roots: Vec<usize>,
     loader: Option<Box<dyn SourceLoader>>,
@@ -354,6 +383,13 @@ impl<H> Vm<H> {
             callback_syms,
             error_class: None,
             modules: HashMap::new(),
+            compiled: HashMap::new(),
+            loading: Vec::new(),
+            core_module: None,
+            native_classes: Vec::new(),
+            host_info: Rc::new(HostInfo::default()),
+            host_name_hook: None,
+            finalize_queue: Vec::new(),
             roots: Vec::new(),
             free_roots: Vec::new(),
             loader: None,
@@ -388,13 +424,16 @@ impl<H> Vm<H> {
         let proto = Rc::new(proto);
         let module = self.new_module_obj("<core>", proto.clone());
         self.permanent.push(Value::Obj(module));
+        self.core_module = Some(module);
         let class = self
             .build_class(module, 0, None, &[])
             .expect("the core classes build");
-        if let Some(i) = proto.module_vars.iter().position(|n| n == "Error") {
-            if let Some(m) = self.heap.module_mut(module) {
+        if let Some(m) = self.heap.module_mut(module) {
+            if let Some(i) = proto.module_vars.iter().position(|n| n == "Error") {
                 m.vars[i] = Value::Obj(class);
+                m.defined[i] = true;
             }
+            m.state = ModuleState::Loaded;
         }
         self.error_class = Some(class);
         self.permanent.push(Value::Obj(class));
@@ -447,9 +486,11 @@ impl<H> Vm<H> {
         std::mem::take(&mut self.warnings)
     }
 
-    /// The prelude names, in the order the compiler must use, with the classes marked.
+    /// The prelude names, in the order the compiler must use, with the classes marked, and
+    /// the host information.
     pub fn compile_env(&self) -> CompileEnv {
-        let mut env = CompileEnv::new(self.prelude_names.iter().cloned());
+        let mut env =
+            CompileEnv::new(self.prelude_names.iter().cloned()).with_host(self.host_info.clone());
         for (name, &value) in self.prelude_names.iter().zip(&self.prelude_values) {
             if value.as_obj().is_some_and(|r| self.heap.class(r).is_some()) {
                 env = env.with_class(name);
@@ -482,6 +523,7 @@ impl<H> Vm<H> {
             max_args,
             func,
             method: false,
+            native_class: None,
         });
         Value::Obj(self.heap.alloc(Object::Native(id)))
     }
@@ -517,6 +559,7 @@ impl<H> Vm<H> {
             max_args,
             func,
             method: true,
+            native_class: None,
         });
         let key = self.heap.intern(name);
         self.permanent.push(Value::Obj(key));
@@ -721,6 +764,10 @@ impl<H> Vm<H> {
             }
             Object::Module(m) => out.push_str(&format!("<module {}>", m.path)),
             Object::BuiltinModule(m) => out.push_str(&format!("<module {}>", m.name)),
+            Object::Host(h) if self.is_module_class(h.native) => {
+                out.push_str(&format!("<module {}>", self.type_name_of_class(h.class)))
+            }
+            Object::Host(_) => out.push_str(&format!("<{}>", self.type_name(v))),
             Object::Class(c) => out.push_str(&format!("<class {}>", c.name)),
             Object::Instance(_) => out.push_str(&format!("<{}>", self.type_name(v))),
             Object::Upvalue(_) => out.push_str("<upvalue>"),
@@ -795,7 +842,7 @@ impl<H> Vm<H> {
         for &u in &self.fiber.open_upvalues {
             self.heap.mark_ref(u);
         }
-        for &m in self.modules.values() {
+        for &m in self.modules.values().chain(&self.loading) {
             self.heap.mark_ref(m);
         }
         for &v in &self.prelude_values {
@@ -809,47 +856,27 @@ impl<H> Vm<H> {
         }
         self.heap.trace();
         self.heap.sweep();
+        self.queue_finalizers();
     }
 
     // ---- loading and calling ----------------------------------------------------------------
 
     /// Loads, compiles and runs the module at `path` through the [`SourceLoader`] (once:
-    /// later calls return the cached module object).
+    /// later calls return the cached module object). `path` is project-relative; without an
+    /// extension, `.murka` or `.mpl` is added (§13.2). Every module it imports is compiled
+    /// before any code runs, so compile errors anywhere in the project come back together.
     pub fn load_module(&mut self, host: &mut H, path: &str) -> Result<Value, MurkaError> {
-        if let Some(&m) = self.modules.get(path) {
+        let path = self.entry_path(path)?;
+        if let Some(&m) = self.modules.get(&path) {
             return Ok(Value::Obj(m));
         }
-        let load_error = |message: String| MurkaError::Load {
-            path: path.to_owned(),
-            message,
-        };
-        let Some(loader) = self.loader.as_mut() else {
-            return Err(load_error("no source loader is configured".to_owned()));
-        };
-        let text = loader.load(path).map_err(load_error)?;
-        self.run_source(host, path, &text)
+        self.compile_graph(&path, None, None)?;
+        let module = self.start_module(host, &path)?;
+        Ok(Value::Obj(module))
     }
 
-    /// A module object for `proto` with its constants materialized (strings interned).
-    fn new_module_obj(&mut self, path: &str, proto: Rc<ModuleProto>) -> GcRef {
-        let constants = proto
-            .constants
-            .iter()
-            .map(|c| match c {
-                Constant::Int(i) => Value::Int(*i),
-                Constant::Float(f) => Value::Float(*f),
-                Constant::Str(s) => Value::Obj(self.heap.intern(s)),
-            })
-            .collect();
-        self.heap.alloc(Object::Module(ModuleObj {
-            path: path.to_owned(),
-            vars: vec![Value::Nil; proto.module_vars.len()],
-            proto,
-            constants,
-        }))
-    }
-
-    /// Compiles and runs `text` as a module named `name` (registered like a loaded module).
+    /// Compiles and runs `text` as a module named `name` (registered like a loaded module,
+    /// replacing an earlier one of that name). Its imports are resolved relative to `name`.
     pub fn run_source(
         &mut self,
         host: &mut H,
@@ -866,24 +893,8 @@ impl<H> Vm<H> {
                 ),
             });
         }
-        let source = self.sources.add(name, text);
-        let ast = parse(source, text).map_err(MurkaError::Compile)?;
-        let proto = Rc::new(compile(&ast, &self.compile_env()).map_err(MurkaError::Compile)?);
-        self.warnings.extend(proto.warnings.iter().cloned());
-        let module = self.new_module_obj(name, proto.clone());
-        // Registered before its code runs, so the module is rooted (and, later, so cyclic
-        // imports see the partially initialized module, §13.4).
-        self.modules.insert(name.to_owned(), module);
-        let main = self.heap.alloc(Object::Closure(Closure {
-            proto: proto.main.clone(),
-            module,
-            upvalues: Box::new([]),
-        }));
-        if let Err(error) = self.call(host, Value::Obj(main), &[]) {
-            // A module whose top-level code failed is not cached as if it were loaded.
-            self.modules.remove(name);
-            return Err(error.into());
-        }
+        self.compile_graph(name, Some(name.to_owned()), Some(text))?;
+        let module = self.start_module(host, name)?;
         Ok(Value::Obj(module))
     }
 
@@ -938,6 +949,7 @@ impl<H> Vm<H> {
         self.native_depth -= 1;
         if top {
             self.deadline = None;
+            self.run_finalizers(host);
         }
         result
     }
@@ -980,9 +992,11 @@ impl<H> Vm<H> {
                         catchable: false,
                     },
                 };
+                let failed = self.failed_constructions(depth);
                 self.fiber.frames.truncate(depth);
                 self.drop_handlers(depth);
                 self.truncate_stack(base);
+                self.construction_failed(host, failed, error.error_value);
                 Err(error)
             }
         }
@@ -1013,7 +1027,11 @@ impl<H> Vm<H> {
                     BoundTarget::Func(f) => self.call_method_value(host, f, base, argc),
                 }
             }
-            Object::Class(_) => self.construct(r, base, argc),
+            Object::Class(_) => self.construct(host, r, base, argc),
+            Object::Host(_) => match self.native_ref(callee) {
+                Some(target) => self.call_host_object(host, target, base, argc),
+                None => Err(format!("cannot call {}", self.type_name(callee)).into()),
+            },
             _ => Err(format!("cannot call {}", self.type_name(callee)).into()),
         }
     }
@@ -1084,13 +1102,28 @@ impl<H> Vm<H> {
         ))
     }
 
-    /// `ClassName(args)` (§9.2): allocates the instance with lock defaults, then frames run
-    /// the field initializers (base class first) and then `init`.
+    /// `ClassName(args)` (§9.2): allocates the instance with lock defaults (for a class with
+    /// an engine base, the engine object is created first), then frames run the field
+    /// initializers (base class first) and then `init`.
     #[inline(never)]
-    fn construct(&mut self, class: GcRef, base: usize, argc: usize) -> Result<CallOutcome, Raise> {
+    fn construct(
+        &mut self,
+        host: &mut H,
+        class: GcRef,
+        base: usize,
+        argc: usize,
+    ) -> Result<CallOutcome, Raise> {
         let Some(c) = self.heap.class(class) else {
             return Err("internal error: not a class".to_owned().into());
         };
+        match (c.kind, c.native_base) {
+            (ClassKind::Native, Some(native)) => {
+                return self.construct_host_object(host, class, native, base, argc);
+            }
+            (ClassKind::Script, _) => {}
+            _ => return Err(format!("cannot call {}", c.name).into()),
+        }
+        let native_base = c.native_base;
         let init = c.methods.get(&self.sym_init).map(|m| m.value);
         let fields: Vec<Value> = c
             .fields
@@ -1102,7 +1135,16 @@ impl<H> Vm<H> {
                 check_arity(&c.name, argc, 0, Some(0))?;
                 None
             }
-            Some(Value::Obj(f)) if matches!(self.heap.get(f), Object::Closure(_)) => Some(f),
+            Some(Value::Obj(f)) => match self.heap.get(f) {
+                // Checked before the engine object is created (`push_frame` checks it again).
+                Object::Closure(closure) => {
+                    let proto = &closure.proto;
+                    let max = Some(proto.arity.into());
+                    check_arity(&proto.name, argc, proto.required.into(), max)?;
+                    Some(f)
+                }
+                _ => return Err(format!("{}.init must be a script function", c.name).into()),
+            },
             Some(_) => return Err(format!("{}.init must be a script function", c.name).into()),
         };
         // Initializers of the class and its parents, the class's own first: pushed in this
@@ -1120,22 +1162,52 @@ impl<H> Vm<H> {
         if self.fiber.frames.len() + needed > self.config.max_call_depth {
             return Err(self.stack_overflow());
         }
+        // The engine object comes first (§9.2); its constructor may call back into the VM,
+        // and everything needed here is reachable from the class in slot `base`.
+        let native = match native_base {
+            Some(id) => {
+                let name = self.type_name_of_class(class).to_owned();
+                Some(self.construct_native_base(host, id, &name)?)
+            }
+            None => None,
+        };
         let instance = Value::Obj(self.heap.alloc(Object::Instance(InstanceObj {
             class,
             fields,
-            native: None,
+            native,
             origin: None,
         })));
         self.fiber.stack[base] = instance;
-        match init {
-            Some(f) => self.push_frame(f, base, argc, FrameKind::Constructor)?,
-            None => self.fiber.stack.truncate(base + 1),
+        let depth = self.fiber.frames.len();
+        let start = || -> Result<(), Raise> {
+            if let Some(link) = native {
+                let target = NativeRef {
+                    value: instance,
+                    class: link.class,
+                    handle: link.handle,
+                    part: None,
+                };
+                self.native_created(host, target)?;
+            }
+            match init {
+                Some(f) => self.push_frame(f, base, argc, FrameKind::Constructor)?,
+                None => self.fiber.stack.truncate(base + 1),
+            }
+            for f in initializers {
+                let at = self.fiber.stack.len();
+                self.fiber.stack.push(instance);
+                self.push_frame(f, at, 0, FrameKind::FieldInit)?;
+            }
+            Ok(())
+        };
+        let started = start();
+        if started.is_err() && native.is_some() {
+            // The engine object exists, but the instance will never be returned (§24.7). The
+            // frames already pushed for it never run.
+            self.fiber.frames.truncate(depth);
+            self.construction_failed(host, vec![instance], Value::Nil);
         }
-        for f in initializers {
-            let at = self.fiber.stack.len();
-            self.fiber.stack.push(instance);
-            self.push_frame(f, at, 0, FrameKind::FieldInit)?;
-        }
+        started?;
         Ok(if needed == 0 {
             CallOutcome::Done
         } else {
@@ -1167,12 +1239,16 @@ impl<H> Vm<H> {
             return Err("internal error: unknown native function".to_owned().into());
         };
         let func = entry.func;
+        let native_class = entry.native_class;
         check_arity(
             &entry.name,
             argc,
             entry.min_args.into(),
             entry.max_args.map(usize::from),
         )?;
+        if native_class.is_some() {
+            self.check_receiver_alive(host, base)?;
+        }
         let first = if entry.method { base } else { base + 1 };
         // The arguments stay on the stack (rooted) while the native runs.
         let args: Vec<Value> = self.fiber.stack[first..].to_vec();
@@ -1186,17 +1262,34 @@ impl<H> Vm<H> {
         }
     }
 
+    /// The `is_alive` check for the receiver of an engine method in stack slot `base`.
+    #[inline(never)]
+    fn check_receiver_alive(&self, host: &H, base: usize) -> Result<(), String> {
+        let receiver = self.fiber.stack[base];
+        let target = self
+            .native_ref(receiver)
+            .ok_or_else(|| "internal error: engine method without an engine object".to_owned())?;
+        self.check_alive(host, target)
+    }
+
     // ---- errors -----------------------------------------------------------------------------
 
     /// Delivers a raised error to the innermost handler of this dispatch loop (handlers of
     /// outer loops belong to frames below `entry_depth`), or unwinds the loop's frames and
     /// returns the error.
     #[inline(never)]
-    fn handle_raise(&mut self, raise: Raise, entry_depth: usize) -> Result<(), ScriptError> {
+    fn handle_raise(
+        &mut self,
+        host: &mut H,
+        raise: Raise,
+        entry_depth: usize,
+    ) -> Result<(), ScriptError> {
         let error = match self.error_object(raise) {
             Ok(v) => v,
             Err((message, trace)) => {
+                let failed = self.failed_constructions(entry_depth);
                 self.unwind_to(entry_depth);
+                self.construction_failed(host, failed, Value::Nil);
                 return Err(ScriptError {
                     error_value: Value::Nil,
                     message,
@@ -1213,6 +1306,7 @@ impl<H> Vm<H> {
             .filter(|h| h.frame_depth > entry_depth);
         if let Some(h) = handler {
             self.fiber.handlers.pop();
+            let failed = self.failed_constructions(h.frame_depth);
             self.fiber.frames.truncate(h.frame_depth);
             // Closes the upvalues of every frame and temporary above the handler.
             self.truncate_stack(h.stack_height);
@@ -1220,11 +1314,13 @@ impl<H> Vm<H> {
             if let Some(frame) = self.fiber.frames.last_mut() {
                 frame.ip = h.handler_ip;
             }
+            self.construction_failed(host, failed, Value::Nil);
             return Ok(());
         }
-        let error = self.script_error(error);
+        let failed = self.failed_constructions(entry_depth);
         self.unwind_to(entry_depth);
-        Err(error)
+        self.construction_failed(host, failed, error);
+        Err(self.script_error(error))
     }
 
     /// Removes the frames of the dispatch loop entered at `entry_depth`.
@@ -1447,7 +1543,7 @@ impl<H> Vm<H> {
             match self.step(host, entry_depth) {
                 Ok(None) => {}
                 Ok(Some(result)) => return Ok(result),
-                Err(raise) => self.handle_raise(raise, entry_depth)?,
+                Err(raise) => self.handle_raise(host, raise, entry_depth)?,
             }
         }
     }
@@ -1465,12 +1561,57 @@ impl<H> Vm<H> {
         self.fiber.stack.push(v);
     }
 
-    fn binary_arith(&mut self, op: ArithOp) -> Result<(), String> {
-        let b = self.pop();
-        let a = self.pop();
+    #[inline(never)]
+    fn binary_arith(&mut self, host: &mut H, op: ArithOp) -> Result<(), Raise> {
+        let len = self.fiber.stack.len();
+        let (a, b) = (self.fiber.stack[len - 2], self.fiber.stack[len - 1]);
+        if a.as_obj().is_some() || b.as_obj().is_some() {
+            // Both operands stay on the stack (rooted) while an operator hook runs.
+            if let Some(r) = self.native_operator(host, NativeOp::Arith(op), a, b)? {
+                self.fiber.stack.truncate(len - 2);
+                self.push(r);
+                return Ok(());
+            }
+        }
+        self.fiber.stack.truncate(len - 2);
         let r = ops::arith(&mut self.heap, op, a, b)?;
         self.push(r);
         Ok(())
+    }
+
+    /// Unary `-` (engine value types may define it, §24.4).
+    #[inline(never)]
+    fn negate(&mut self, host: &mut H) -> Result<(), Raise> {
+        let v = self.peek();
+        let hooked = match v.as_obj() {
+            Some(_) => self.native_operator(host, NativeOp::Neg, v, Value::Nil)?,
+            None => None,
+        };
+        self.pop();
+        let r = match hooked {
+            Some(r) => r,
+            None => ops::negate(&self.heap, v)?,
+        };
+        self.push(r);
+        Ok(())
+    }
+
+    /// `==` for the two values on top (popped): by value or identity, or the operator hook of
+    /// an engine value type (§24.4).
+    #[inline(never)]
+    fn equals(&mut self, host: &mut H) -> Result<bool, Raise> {
+        let len = self.fiber.stack.len();
+        let (a, b) = (self.fiber.stack[len - 2], self.fiber.stack[len - 1]);
+        let hooked = if a.as_obj().is_some() || b.as_obj().is_some() {
+            self.native_operator(host, NativeOp::Eq, a, b)?
+        } else {
+            None
+        };
+        self.fiber.stack.truncate(len - 2);
+        Ok(match hooked {
+            Some(r) => r.is_truthy(),
+            None => ops::values_equal(&self.heap, a, b),
+        })
     }
 
     fn binary_compare(&mut self, op: CompareOp) -> Result<(), String> {
@@ -1548,12 +1689,13 @@ impl<H> Vm<H> {
             }
             Instr::SetModule(i) => {
                 let v = self.pop();
-                let slot = self
+                let m = self
                     .heap
                     .module_mut(module)
-                    .and_then(|m| m.vars.get_mut(i as usize))
+                    .filter(|m| (i as usize) < m.vars.len())
                     .ok_or_else(|| "internal error: bad module variable".to_owned())?;
-                *slot = v;
+                m.vars[i as usize] = v;
+                m.defined[i as usize] = true;
             }
             Instr::GetPrelude(i) => {
                 let v = self
@@ -1584,40 +1726,26 @@ impl<H> Vm<H> {
                 }
             }
             Instr::CloseUpvalue(slot) => self.close_upvalue_at(base + usize::from(slot)),
-            Instr::GetField(k) => self.get_field(module, k)?,
-            Instr::SetField(k) => self.set_field(module, k)?,
+            Instr::GetField(k) => self.get_field(host, module, k)?,
+            Instr::SetField(k) => self.set_field(host, module, k)?,
             Instr::Invoke(k, n) => {
                 self.invoke(host, module, k, usize::from(n))?;
             }
-            Instr::GetIndex => {
-                let index = self.pop();
-                let object = self.pop();
-                let v = self.get_index(object, index)?;
-                self.push(v);
-            }
-            Instr::SetIndex => {
-                let index = self.pop();
-                let object = self.pop();
-                let value = self.pop();
-                self.set_index(object, index, value)?;
-            }
-            Instr::Add => self.binary_arith(ArithOp::Add)?,
-            Instr::Sub => self.binary_arith(ArithOp::Sub)?,
-            Instr::Mul => self.binary_arith(ArithOp::Mul)?,
-            Instr::Div => self.binary_arith(ArithOp::Div)?,
-            Instr::IDiv => self.binary_arith(ArithOp::IDiv)?,
-            Instr::Mod => self.binary_arith(ArithOp::Mod)?,
-            Instr::Pow => self.binary_arith(ArithOp::Pow)?,
-            Instr::BitAnd => self.binary_arith(ArithOp::BitAnd)?,
-            Instr::BitOr => self.binary_arith(ArithOp::BitOr)?,
-            Instr::BitXor => self.binary_arith(ArithOp::BitXor)?,
-            Instr::Shl => self.binary_arith(ArithOp::Shl)?,
-            Instr::Shr => self.binary_arith(ArithOp::Shr)?,
-            Instr::Neg => {
-                let v = self.pop();
-                let r = ops::negate(&self.heap, v)?;
-                self.push(r);
-            }
+            Instr::GetIndex => self.get_index_instr(host)?,
+            Instr::SetIndex => self.set_index_instr(host)?,
+            Instr::Add => self.binary_arith(host, ArithOp::Add)?,
+            Instr::Sub => self.binary_arith(host, ArithOp::Sub)?,
+            Instr::Mul => self.binary_arith(host, ArithOp::Mul)?,
+            Instr::Div => self.binary_arith(host, ArithOp::Div)?,
+            Instr::IDiv => self.binary_arith(host, ArithOp::IDiv)?,
+            Instr::Mod => self.binary_arith(host, ArithOp::Mod)?,
+            Instr::Pow => self.binary_arith(host, ArithOp::Pow)?,
+            Instr::BitAnd => self.binary_arith(host, ArithOp::BitAnd)?,
+            Instr::BitOr => self.binary_arith(host, ArithOp::BitOr)?,
+            Instr::BitXor => self.binary_arith(host, ArithOp::BitXor)?,
+            Instr::Shl => self.binary_arith(host, ArithOp::Shl)?,
+            Instr::Shr => self.binary_arith(host, ArithOp::Shr)?,
+            Instr::Neg => self.negate(host)?,
             Instr::BitNot => {
                 let v = self.pop();
                 let r = ops::bit_not(&self.heap, v)?;
@@ -1628,9 +1756,7 @@ impl<H> Vm<H> {
                 self.push(Value::Bool(!v.is_truthy()));
             }
             Instr::Eq | Instr::Ne => {
-                let b = self.pop();
-                let a = self.pop();
-                let eq = ops::values_equal(&self.heap, a, b);
+                let eq = self.equals(host)?;
                 self.push(Value::Bool(eq == (instr == Instr::Eq)));
             }
             Instr::Lt => self.binary_compare(CompareOp::Lt)?,
@@ -1742,6 +1868,9 @@ impl<H> Vm<H> {
                 let v = self.pop();
                 return Err(Raise::Value(v));
             }
+            Instr::Import(i) => self.import(host, module, i)?,
+            Instr::ImportName(k) => self.import_name(module, k)?,
+            Instr::GetHostName(k) => self.get_host_name(host, module, k)?,
         }
         Ok(None)
     }
@@ -1937,7 +2066,11 @@ impl<H> Vm<H> {
             .ok_or_else(|| "internal error: bad class index".to_owned())?;
         let parent = match superclass {
             None => None,
-            Some(v) => match v.as_obj().filter(|&r| self.heap.class(r).is_some()) {
+            Some(v) => match v.as_obj().filter(|&r| {
+                self.heap
+                    .class(r)
+                    .is_some_and(|c| c.kind != ClassKind::Module)
+            }) {
                 Some(r) => Some(r),
                 None => {
                     return Err(format!(
@@ -1967,6 +2100,7 @@ impl<H> Vm<H> {
             };
         let class = self.heap.alloc(Object::Class(ClassObj {
             name: cp.name.clone(),
+            kind: ClassKind::Script,
             superclass: parent,
             native_base,
             module,
@@ -1977,20 +2111,25 @@ impl<H> Vm<H> {
             field_init: None,
             callback_mask: 0,
         }));
+        // "class Player", or "engine class Sprite" for members of an engine class.
         let owner = |vm: &Self, owner: GcRef| -> String {
-            vm.heap
-                .class(owner)
-                .map_or_else(|| "?".to_owned(), |c| c.name.clone())
+            match vm.heap.class(owner) {
+                Some(c) if c.kind == ClassKind::Script => format!("class {}", c.name),
+                Some(c) => format!("engine class {}", c.name),
+                None => "class ?".to_owned(),
+            }
         };
         let class_name = &cp.name;
+        let property_clash = |vm: &Self, kind: &str, sym: GcRef, name: &str| {
+            native_base
+                .filter(|&nb| vm.has_native_property(nb, sym))
+                .map(|nb| vm.native_property_clash(nb, kind, name, class_name))
+        };
         for f in &cp.fields {
             let sym = self.heap.intern(&f.name);
             if let Some(&slot) = field_index.get(&sym) {
                 let o = owner(self, fields[usize::from(slot)].owner);
-                return Err(format!(
-                    "field '{}' is already declared in class {o}",
-                    f.name
-                ));
+                return Err(format!("field '{}' is already declared in {o}", f.name));
             }
             if let Some(m) = methods.get(&sym).or_else(|| consts.get(&sym)) {
                 let kind = if methods.contains_key(&sym) {
@@ -1999,11 +2138,14 @@ impl<H> Vm<H> {
                     "constant"
                 };
                 return Err(format!(
-                    "field '{}' in class {class_name} clashes with {kind} '{}' of class {}",
+                    "field '{}' in class {class_name} clashes with {kind} '{}' of {}",
                     f.name,
                     f.name,
                     owner(self, m.owner)
                 ));
+            }
+            if let Some(message) = property_clash(self, "field", sym, &f.name) {
+                return Err(message);
             }
             let slot = u16::try_from(fields.len())
                 .map_err(|_| format!("class {class_name} has too many fields"))?;
@@ -2019,14 +2161,18 @@ impl<H> Vm<H> {
             if let Some(&slot) = field_index.get(&sym) {
                 let o = owner(self, fields[usize::from(slot)].owner);
                 return Err(format!(
-                    "method '{name}' in class {class_name} clashes with field '{name}' of class {o}"
+                    "method '{name}' in class {class_name} clashes with field '{name}' of {o}"
                 ));
             }
             if let Some(k) = consts.get(&sym) {
                 return Err(format!(
-                    "method '{name}' in class {class_name} clashes with constant '{name}' of class {}",
+                    "method '{name}' in class {class_name} clashes with constant '{name}' of {}",
                     owner(self, k.owner)
                 ));
+            }
+            // A method may override a script or engine method (§9.3).
+            if let Some(message) = property_clash(self, "method", sym, name) {
+                return Err(message);
             }
             let f = self.method_closure(module, &proto, *function)?;
             methods.insert(
@@ -2042,14 +2188,17 @@ impl<H> Vm<H> {
             if let Some(&slot) = field_index.get(&sym) {
                 let o = owner(self, fields[usize::from(slot)].owner);
                 return Err(format!(
-                    "constant '{name}' in class {class_name} clashes with field '{name}' of class {o}"
+                    "constant '{name}' in class {class_name} clashes with field '{name}' of {o}"
                 ));
             }
             if let Some(m) = methods.get(&sym) {
                 return Err(format!(
-                    "constant '{name}' in class {class_name} clashes with method '{name}' of class {}",
+                    "constant '{name}' in class {class_name} clashes with method '{name}' of {}",
                     owner(self, m.owner)
                 ));
+            }
+            if let Some(message) = property_clash(self, "constant", sym, name) {
+                return Err(message);
             }
             consts.insert(
                 sym,
@@ -2143,10 +2292,21 @@ impl<H> Vm<H> {
                     .filter_map(|&k| self.as_str(Value::Obj(k))),
             );
         }
+        if let Some(native) = c.native_base {
+            candidates.extend(self.native_property_names(native));
+        }
         let hint = crate::resolver::suggest(name, candidates)
             .map(|s| format!(" (did you mean '{s}'?)"))
             .unwrap_or_default();
+        if c.kind == ClassKind::Module {
+            return format!("module '{}' has no member '{name}'{hint}", c.name);
+        }
         format!("{} has no {what} '{name}'{hint}", c.name)
+    }
+
+    /// The name of a class (`type()` of its instances).
+    fn type_name_of_class(&self, class: GcRef) -> &str {
+        self.heap.class(class).map_or("?", |c| c.name.as_str())
     }
 
     /// `Class.NAME`: a class constant.
@@ -2178,16 +2338,24 @@ impl<H> Vm<H> {
         let Some(parent) = c.superclass.and_then(|p| self.heap.class(p)) else {
             return Err(format!("class {} has no parent class", c.name));
         };
-        name.as_obj()
+        let method = name
+            .as_obj()
             .and_then(|n| parent.methods.get(&n))
-            .map(|m| m.value)
-            .ok_or_else(|| {
-                format!(
-                    "{} has no method '{}'",
-                    parent.name,
-                    self.as_str(name).unwrap_or("?")
-                )
-            })
+            .map(|m| m.value);
+        // Engine classes act as if they had an empty `init()` (§9.3).
+        let method = method.or_else(|| {
+            parent
+                .native_base
+                .filter(|_| name.as_obj() == Some(self.sym_init))
+                .and_then(|id| self.native_empty_init(id))
+        });
+        method.ok_or_else(|| {
+            format!(
+                "{} has no method '{}'",
+                parent.name,
+                self.as_str(name).unwrap_or("?")
+            )
+        })
     }
 
     #[inline(never)]
@@ -2271,9 +2439,20 @@ impl<H> Vm<H> {
 
     /// The class a lock names, if it exists yet.
     fn lock_class(&self, lock: &ClassLock, module: GcRef) -> Option<GcRef> {
-        let v = match lock.binding {
-            ClassBinding::Module(i) => *self.heap.module(module)?.vars.get(i as usize)?,
-            ClassBinding::Prelude(i) => *self.prelude_values.get(i as usize)?,
+        let v = match &lock.binding {
+            ClassBinding::Module(i) => *self.heap.module(module)?.vars.get(*i as usize)?,
+            ClassBinding::Prelude(i) => *self.prelude_values.get(*i as usize)?,
+            ClassBinding::Member { var, name } => {
+                let m = self
+                    .heap
+                    .module(module)?
+                    .vars
+                    .get(*var as usize)?
+                    .as_obj()?;
+                let target = self.heap.module(m)?;
+                let i = *target.proto.var_index.get(&**name)?;
+                *target.vars.get(i as usize)?
+            }
         };
         v.as_obj().filter(|&r| self.heap.class(r).is_some())
     }
@@ -2356,34 +2535,64 @@ impl<H> Vm<H> {
         )
     }
 
+    /// `GetField(k)`: replaces the object on top with `object.name`. The object stays on the
+    /// stack (rooted) while a native getter runs.
     #[inline(never)]
-    fn get_field(&mut self, module: GcRef, k: u32) -> Result<(), String> {
+    fn get_field(&mut self, host: &mut H, module: GcRef, k: u32) -> Result<(), Raise> {
         let name = self.constant(module, k)?;
-        let object = self.pop();
+        let object = self.peek();
+        let v = self.member(host, module, object, name)?;
+        self.pop();
+        self.push(v);
+        Ok(())
+    }
+
+    /// `object.name` (§21.3): a field, a method (as a bound method), a constant, then for
+    /// engine objects a property or a dynamic member; module exports; built-in methods.
+    fn member(
+        &mut self,
+        host: &mut H,
+        module: GcRef,
+        object: Value,
+        name: Value,
+    ) -> Result<Value, Raise> {
         if let Some(r) = object.as_obj() {
             match self.heap.get(r) {
                 Object::Instance(inst) => {
                     let class = inst.class;
-                    let v = match self.lookup_instance(r, name) {
-                        Lookup::Field(v) | Lookup::Constant(v) => v,
-                        Lookup::Method(method) => {
-                            Value::Obj(self.heap.alloc(Object::BoundMethod(BoundMethod {
-                                receiver: object,
-                                method: BoundTarget::Func(method),
-                            })))
-                        }
+                    return match self.lookup_instance(r, name) {
+                        Lookup::Field(v) | Lookup::Constant(v) => Ok(v),
+                        Lookup::Method(method) => Ok(self.bind(object, method)),
                         Lookup::Missing => {
-                            return Err(self.missing_member(class, name, "field or method", false));
+                            if let Some(target) = self.native_ref(object) {
+                                if let Some(v) = self.native_get(host, target, name)? {
+                                    return Ok(v);
+                                }
+                            }
+                            Err(self
+                                .missing_member(class, name, "field or method", false)
+                                .into())
                         }
                     };
-                    self.push(v);
-                    return Ok(());
                 }
-                Object::Class(_) => {
-                    let v = self.class_constant(r, name)?;
-                    self.push(v);
-                    return Ok(());
+                Object::Host(h) => {
+                    let class = h.class;
+                    match self.lookup_class_member(class, name) {
+                        Lookup::Method(method) => return Ok(self.bind(object, method)),
+                        Lookup::Constant(v) | Lookup::Field(v) => return Ok(v),
+                        Lookup::Missing => {}
+                    }
+                    if let Some(target) = self.native_ref(object) {
+                        if let Some(v) = self.native_get(host, target, name)? {
+                            return Ok(v);
+                        }
+                    }
+                    return Err(self
+                        .missing_member(class, name, "property or method", false)
+                        .into());
                 }
+                Object::Class(_) => return Ok(self.class_constant(r, name)?),
+                Object::Module(_) => return Ok(self.module_export(r, name)?),
                 _ => {}
             }
         }
@@ -2394,21 +2603,41 @@ impl<H> Vm<H> {
                     receiver: object,
                     method: BoundTarget::Native(method),
                 }));
-                self.push(Value::Obj(r));
-                return Ok(());
+                return Ok(Value::Obj(r));
             }
             if owner == MethodOwner::Map {
-                return Err(self.map_field_error(module, &name_text));
+                return Err(self.map_field_error(module, &name_text).into());
             }
             return Err(format!(
                 "{} has no method '{name_text}'{}",
                 owner.name(),
                 self.method_suggestion(owner, &name_text)
-            ));
+            )
+            .into());
         }
-        let v = self.module_member(object, &name_text)?;
-        self.push(v);
-        Ok(())
+        Ok(self.module_member(object, &name_text)?)
+    }
+
+    /// A method value bound to its receiver.
+    fn bind(&mut self, receiver: Value, method: Value) -> Value {
+        Value::Obj(self.heap.alloc(Object::BoundMethod(BoundMethod {
+            receiver,
+            method: BoundTarget::Func(method),
+        })))
+    }
+
+    /// A method or constant of a class object (engine classes keep theirs there too).
+    fn lookup_class_member(&self, class: GcRef, name: Value) -> Lookup {
+        let (Some(name), Some(c)) = (name.as_obj(), self.heap.class(class)) else {
+            return Lookup::Missing;
+        };
+        if let Some(m) = c.methods.get(&name) {
+            return Lookup::Method(m.value);
+        }
+        if let Some(k) = c.constants.get(&name) {
+            return Lookup::Constant(k.value);
+        }
+        Lookup::Missing
     }
 
     /// `module.name` for a built-in module, or the error for a value without fields.
@@ -2427,36 +2656,92 @@ impl<H> Vm<H> {
         Err(format!("{} has no field '{name}'", self.type_name(object)))
     }
 
+    /// `SetField(k)`: `object.name = value` with the object on top and the value below it;
+    /// both stay on the stack (rooted) while a native setter runs.
     #[inline(never)]
-    fn set_field(&mut self, module: GcRef, k: u32) -> Result<(), String> {
+    fn set_field(&mut self, host: &mut H, module: GcRef, k: u32) -> Result<(), Raise> {
         let name = self.constant(module, k)?;
-        let object = self.pop();
-        let value = self.pop();
+        let len = self.fiber.stack.len();
+        let (value, object) = (self.fiber.stack[len - 2], self.fiber.stack[len - 1]);
+        self.store_member(host, module, object, name, value)?;
+        self.fiber.stack.truncate(len - 2);
+        Ok(())
+    }
+
+    fn store_member(
+        &mut self,
+        host: &mut H,
+        module: GcRef,
+        object: Value,
+        name: Value,
+        value: Value,
+    ) -> Result<(), Raise> {
         let name_text = self.as_str(name).unwrap_or("?").to_owned();
-        if let Some(r) = object.as_obj() {
-            if let Some(inst) = self.heap.instance(r) {
-                return self.set_instance_field(r, inst.class, name, &name_text, value);
-            }
-        }
-        Err(match object.as_obj().map(|r| self.heap.get(r)) {
-            Some(Object::Map(_)) => self.map_field_error(module, &name_text),
-            Some(Object::BuiltinModule(m)) => {
-                format!(
-                    "cannot assign to '{}.{name_text}': modules are read-only",
-                    m.name
-                )
-            }
-            Some(Object::Class(c)) => {
-                format!(
-                    "cannot assign to '{}.{name_text}': classes are read-only",
-                    c.name
-                )
-            }
-            _ => format!(
+        let Some(r) = object.as_obj() else {
+            return Err(format!(
                 "cannot set field '{name_text}' on {}",
                 self.type_name(object)
-            ),
-        })
+            )
+            .into());
+        };
+        match self.heap.get(r) {
+            Object::Instance(inst) => {
+                let class = inst.class;
+                let is_script_member = self.heap.class(class).is_some_and(|c| {
+                    name.as_obj().is_some_and(|n| {
+                        c.field_index.contains_key(&n)
+                            || c.methods.contains_key(&n)
+                            || c.constants.contains_key(&n)
+                    })
+                });
+                if !is_script_member {
+                    if let Some(target) = self.native_ref(object) {
+                        if self.native_set(host, target, name, value)? {
+                            return Ok(());
+                        }
+                    }
+                }
+                Ok(self.set_instance_field(r, class, name, &name_text, value)?)
+            }
+            Object::Host(h) => {
+                let class = h.class;
+                let kind = match self.lookup_class_member(class, name) {
+                    Lookup::Method(_) => Some("method"),
+                    Lookup::Constant(_) | Lookup::Field(_) => Some("constant"),
+                    Lookup::Missing => None,
+                };
+                if let Some(kind) = kind {
+                    return Err(format!(
+                        "cannot assign to {kind} '{name_text}' of {}",
+                        self.describe(object)
+                    )
+                    .into());
+                }
+                if let Some(target) = self.native_ref(object) {
+                    if self.native_set(host, target, name, value)? {
+                        return Ok(());
+                    }
+                }
+                Err(self.missing_member(class, name, "property", true).into())
+            }
+            Object::Map(_) => Err(self.map_field_error(module, &name_text).into()),
+            Object::BuiltinModule(m) => Err(format!(
+                "cannot assign to '{}.{name_text}': modules are read-only",
+                m.name
+            )
+            .into()),
+            Object::Module(_) => Err(self.module_assign_error(r, &name_text).into()),
+            Object::Class(c) => Err(format!(
+                "cannot assign to '{}.{name_text}': classes are read-only",
+                c.name
+            )
+            .into()),
+            _ => Err(format!(
+                "cannot set field '{name_text}' on {}",
+                self.type_name(object)
+            )
+            .into()),
+        }
     }
 
     /// Stores a field of an instance, checking its lock (§21.5).
@@ -2515,7 +2800,8 @@ impl<H> Vm<H> {
     }
 
     /// Calls method `name` (an interned string) of the receiver below the `argc` arguments:
-    /// a class member, a built-in method or a member of a built-in module.
+    /// a class member (script or engine), a member of an engine object or a module, or a
+    /// built-in method.
     fn invoke_symbol(
         &mut self,
         host: &mut H,
@@ -2525,23 +2811,47 @@ impl<H> Vm<H> {
         let base = self.fiber.stack.len() - argc - 1;
         let receiver = self.fiber.stack[base];
         if let Some(r) = receiver.as_obj() {
-            match self.heap.get(r) {
-                Object::Instance(inst) => {
-                    let class = inst.class;
-                    return match self.lookup_instance(r, name) {
-                        Lookup::Method(method) => self.call_method_value(host, method, base, argc),
-                        // A field (or constant) holding a function is called without `self`.
-                        Lookup::Field(f) | Lookup::Constant(f) => {
-                            self.fiber.stack[base] = f;
-                            self.call_value(host, argc)
-                        }
-                        Lookup::Missing => {
-                            Err(self.missing_member(class, name, "method", false).into())
-                        }
-                    };
+            let lookup = match self.heap.get(r) {
+                Object::Instance(_) => Some(self.lookup_instance(r, name)),
+                Object::Host(h) => Some(self.lookup_class_member(h.class, name)),
+                _ => None,
+            };
+            match lookup {
+                Some(Lookup::Method(method)) => {
+                    return self.call_method_value(host, method, base, argc);
                 }
+                // A field (or constant) holding a function is called without `self`.
+                Some(Lookup::Field(f) | Lookup::Constant(f)) => {
+                    self.fiber.stack[base] = f;
+                    return self.call_value(host, argc);
+                }
+                Some(Lookup::Missing) => {
+                    // A property or dynamic member of an engine object holding a callable.
+                    let found = match self.native_ref(receiver) {
+                        Some(target) => self.native_get(host, target, name)?,
+                        None => None,
+                    };
+                    if let Some(f) = found {
+                        self.fiber.stack[base] = f;
+                        return self.call_value(host, argc);
+                    }
+                    let class = match self.heap.get(r) {
+                        Object::Instance(i) => i.class,
+                        Object::Host(h) => h.class,
+                        _ => return Err("internal error: bad receiver".to_owned().into()),
+                    };
+                    return Err(self.missing_member(class, name, "method", false).into());
+                }
+                None => {}
+            }
+            match self.heap.get(r) {
                 Object::Class(_) => {
                     let f = self.class_constant(r, name)?;
+                    self.fiber.stack[base] = f;
+                    return self.call_value(host, argc);
+                }
+                Object::Module(_) => {
+                    let f = self.module_export(r, name)?;
                     self.fiber.stack[base] = f;
                     return self.call_value(host, argc);
                 }
@@ -2571,6 +2881,55 @@ impl<H> Vm<H> {
         let member = self.module_member(receiver, &name_text)?;
         self.fiber.stack[base] = member;
         self.call_value(host, argc)
+    }
+
+    /// `GetHostName(k)`: the value of a known host name, from the host (engine-api.md §2).
+    #[inline(never)]
+    fn get_host_name(&mut self, host: &mut H, module: GcRef, k: u32) -> Result<(), Raise> {
+        let name = self.constant(module, k)?;
+        let Some(hook) = self.host_name_hook else {
+            let text = self.as_str(name).unwrap_or("?");
+            return Err(format!("unknown name '{text}'").into());
+        };
+        let v = hook(self, host, name)?;
+        self.push(v);
+        Ok(())
+    }
+
+    /// `GetIndex`: pops the index and the object, pushes `object[index]`. Both stay on the
+    /// stack while an index hook runs.
+    #[inline(never)]
+    fn get_index_instr(&mut self, host: &mut H) -> Result<(), Raise> {
+        let len = self.fiber.stack.len();
+        let (object, index) = (self.fiber.stack[len - 2], self.fiber.stack[len - 1]);
+        let v = match self.native_ref(object).filter(|_| self.is_host(object)) {
+            Some(target) => self.host_get_index(host, target, index)?,
+            None => self.get_index(object, index)?,
+        };
+        self.fiber.stack.truncate(len - 2);
+        self.push(v);
+        Ok(())
+    }
+
+    /// `SetIndex`: pops the index, the object and the value below them.
+    #[inline(never)]
+    fn set_index_instr(&mut self, host: &mut H) -> Result<(), Raise> {
+        let len = self.fiber.stack.len();
+        let (value, object, index) = (
+            self.fiber.stack[len - 3],
+            self.fiber.stack[len - 2],
+            self.fiber.stack[len - 1],
+        );
+        match self.native_ref(object).filter(|_| self.is_host(object)) {
+            Some(target) => self.host_set_index(host, target, index, value)?,
+            None => self.set_index(object, index, value)?,
+        }
+        self.fiber.stack.truncate(len - 3);
+        Ok(())
+    }
+
+    fn is_host(&self, v: Value) -> bool {
+        v.as_obj().is_some_and(|r| self.heap.host(r).is_some())
     }
 
     /// A character of a string (fast for ASCII).

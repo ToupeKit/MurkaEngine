@@ -1,0 +1,5 @@
+from "a" import _p   # expect-error: cannot import '_p': names starting with '_' are private to their module
+from "a" import X
+X = 3                # expect-error: cannot assign to 'X': imported names are constant
+import "a"
+from "a" import Y as a  # expect-error: 'a' is already declared in this module

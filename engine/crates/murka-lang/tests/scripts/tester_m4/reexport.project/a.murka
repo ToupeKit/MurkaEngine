@@ -1,0 +1,8 @@
+import "b"
+import "b" as bb
+from "b" import z as q
+cnt = 0
+func f()
+  cnt += 1
+  return b.z + q + cnt
+end

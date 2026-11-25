@@ -1,0 +1,2 @@
+import "../sub/c"
+print(nope_b)

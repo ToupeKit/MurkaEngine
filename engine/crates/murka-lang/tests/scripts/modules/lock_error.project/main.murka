@@ -1,0 +1,5 @@
+import "shapes"
+var s: shapes.Square = shapes.Square()
+print(s is shapes.Square)
+s = int("5")      # expect-runtime-error: cannot assign int to 's' (locked to shapes.Square)
+# expect: true

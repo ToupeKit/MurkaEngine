@@ -6,7 +6,7 @@ var bad2: flaot                   # expect-error: unknown type 'flaot' (did you 
 x = 1
 var bad3: x                       # expect-error: 'x' is not a class or a lockable type
 var bad4: print                   # expect-error: 'print' is not a class or a lockable type
-var bad5: enemy.Enemy             # expect-error: qualified type names are not supported yet (planned for milestone M4)
+var bad5: enemy.Enemy             # expect-error: unknown module 'enemy' in type 'enemy.Enemy'
 func f(a: int = "x")              # expect-error: cannot assign string to 'a' (locked to int)
     var s: string = "a"
     s = 5                         # expect-error: cannot assign int to 's' (locked to string)

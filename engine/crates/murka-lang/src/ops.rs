@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use crate::heap::{Heap, Object};
+use crate::heap::{ClassKind, Heap, Object};
 use crate::value::Value;
 
 /// Longest string a script can build (§25): 2^31 − 1 bytes.
@@ -91,6 +91,11 @@ pub fn type_name(heap: &Heap, v: Value) -> &str {
             Object::Module(_) | Object::BuiltinModule(_) => "module",
             Object::Class(_) => "class",
             Object::Instance(i) => heap.class(i.class).map_or("instance", |c| c.name.as_str()),
+            Object::Host(h) => match heap.class(h.class) {
+                Some(c) if c.kind == ClassKind::Module => "module",
+                Some(c) => c.name.as_str(),
+                None => "object",
+            },
             // Internal objects; scripts never hold them as values.
             Object::Upvalue(_) => "upvalue",
             Object::Iterator(_) => "iterator",

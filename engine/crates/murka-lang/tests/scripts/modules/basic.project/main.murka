@@ -1,0 +1,22 @@
+# Import forms, both extensions, one run per module, exports.
+import "lib/util"
+import "lib/util" as u
+from "lib/util" import add, VERSION as V
+import "./lib/../lib/util.murka" as same
+
+print(util.add(1, 2), u.add(3, 4), add(5, 6), V)
+print(util == u, u == same)
+print(util.helper.twice(21))
+print(type(util), util)
+print(util.counter())
+print(util.counter())
+print(u.count)
+# expect: util loading
+# expect: helper loading
+# expect: 3 7 11 1.0
+# expect: true true
+# expect: 42
+# expect: module <module lib/util.murka>
+# expect: 1
+# expect: 2
+# expect: 2

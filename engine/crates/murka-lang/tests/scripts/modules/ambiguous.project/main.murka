@@ -1,0 +1,2 @@
+import "a"                 # expect-error: import "a" is ambiguous: both 'a.murka' and 'a.mpl' exist (write the extension)
+import "a.mpl" as a2

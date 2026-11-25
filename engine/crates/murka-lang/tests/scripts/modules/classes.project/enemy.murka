@@ -1,0 +1,18 @@
+class Enemy
+    var hp: int = 100
+    name = ""
+    const MAX_HP = 100
+
+    func init(name)
+        self.name = name
+    end
+
+    func hit(amount)
+        print("Enemy.hit", amount)
+        self.hp -= amount
+    end
+
+    func to_string()
+        return f"<{self.name} hp={self.hp}>"
+    end
+end

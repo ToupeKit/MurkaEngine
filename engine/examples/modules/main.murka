@@ -1,0 +1,37 @@
+# A small multi-file project. Run it with: murka script examples/modules/main.murka
+#
+# main imports player and enemy; player and enemy import each other (an import cycle);
+# Boss extends enemy.Enemy from another module.
+import "player"
+import "enemy"
+from "enemy" import spawn_wave
+
+class Boss extends enemy.Enemy
+    var rage: int = 0
+
+    func hit(amount)
+        self.rage += 1
+        super.hit(amount // 2)
+    end
+
+    func to_string()
+        return f"Boss {self.name} (hp {self.hp}, rage {self.rage})"
+    end
+end
+
+hero = player.Player("Murka")
+boss = Boss("Big Dog", 120)
+wave = spawn_wave(2)
+wave.push(boss)
+for target in wave do
+    hero.attack(target)
+end
+hero.attack(boss)
+
+print(hero)
+for e in wave do
+    print(" ", e, "- last hit by", e.last_attacker.name)
+end
+print("targets:", hero.target_names())
+print("boss is an Enemy:", boss is enemy.Enemy, "| still standing:", enemy.alive(wave))
+print("enemies spawned:", enemy.count, "| max hp:", enemy.Enemy.MAX_HP)

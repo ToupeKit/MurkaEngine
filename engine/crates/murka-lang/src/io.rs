@@ -8,10 +8,26 @@ use std::io::Write as _;
 use std::rc::Rc;
 
 /// Loads module sources by path. The engine plugs in its virtual file system, the CLI reads
-/// files, tests use [`MemoryLoader`].
+/// files from a project folder, tests use [`MemoryLoader`].
+///
+/// Paths are **project-relative**: `/`-separated, without `.` or `..` segments and without a
+/// leading `/` (the VM normalizes import paths before it asks, `docs/murkapl.md` §13.2), for
+/// example `"scripts/enemy.murka"`. A path is also the module's identity.
 pub trait SourceLoader {
     /// Returns the source text of `path`, or a message such as "file not found".
     fn load(&mut self, path: &str) -> Result<String, String>;
+
+    /// True if a source file exists at `path`. Used to resolve imports (which directory,
+    /// which extension). The default tries to load it.
+    fn exists(&mut self, path: &str) -> bool {
+        self.load(path).is_ok()
+    }
+
+    /// The name diagnostics and traces show for `path` (for example the path as the user
+    /// would type it in a shell). Defaults to `path` itself.
+    fn display_name(&self, path: &str) -> String {
+        path.to_owned()
+    }
 }
 
 /// Sources kept in memory, keyed by path.
@@ -36,6 +52,10 @@ impl SourceLoader for MemoryLoader {
             .get(path)
             .cloned()
             .ok_or_else(|| "file not found".to_owned())
+    }
+
+    fn exists(&mut self, path: &str) -> bool {
+        self.files.contains_key(path)
     }
 }
 

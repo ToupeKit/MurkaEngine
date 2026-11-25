@@ -1,0 +1,14 @@
+print("util loading")
+import "helper"
+const VERSION = 1.0
+count = 0
+_secret = "hidden"
+
+func add(a, b)
+    return a + b
+end
+
+func counter()
+    count += 1
+    return count
+end

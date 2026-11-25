@@ -137,3 +137,69 @@ fn uncaught_custom_errors_name_their_class() {
     assert!(stderr.contains(":3 in load\n"), "{stderr}");
     assert!(stderr.contains(":6 in <module>\n"), "{stderr}");
 }
+
+#[test]
+fn runs_the_multi_file_example() {
+    let out = murka()
+        .current_dir(engine_dir())
+        .args(["script", "examples/modules/main.murka"])
+        .output()
+        .expect("run murka");
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.starts_with("Player Murka (power 30)\n"), "{stdout}");
+    assert!(
+        stdout.contains("  Boss Big Dog (hp 90, rage 2) - last hit by Murka\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("enemies spawned: 2 | max hp: 200\n"),
+        "{stdout}"
+    );
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn imports_use_the_project_root_and_show_the_import_chain() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cycle_project");
+    std::fs::create_dir_all(dir.join("lib")).expect("create project");
+    std::fs::write(dir.join("lib/main.murka"), "import \"a\"\n").expect("write");
+    std::fs::write(
+        dir.join("a.murka"),
+        "print(\"a\")\nimport \"lib/b\"\nlater = 1\n",
+    )
+    .expect("write");
+    std::fs::write(dir.join("lib/b.mpl"), "import \"../a\"\n\nx = a.later\n").expect("write");
+    let out = murka()
+        .arg("script")
+        .arg("--root")
+        .arg(&dir)
+        .arg(dir.join("lib/main.murka"))
+        .output()
+        .expect("run murka");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "a\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "runtime error: 'later' is not defined yet: module 'a.murka' is still loading \
+             (import cycle: a.murka -> lib/b.mpl -> a.murka)"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.contains("b.mpl:3 in <module>\n"), "{stderr}");
+    assert!(stderr.contains("a.murka:2 in <module>\n"), "{stderr}");
+    assert!(stderr.contains("main.murka:1 in <module>\n"), "{stderr}");
+    // Without --root, the root is the entry file's folder: `a` is not found there.
+    let out = murka()
+        .arg("script")
+        .arg(dir.join("lib/main.murka"))
+        .output()
+        .expect("run murka");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error: cannot find module \"a\" (looked for 'a.murka', 'a.mpl')"),
+        "{stderr}"
+    );
+}

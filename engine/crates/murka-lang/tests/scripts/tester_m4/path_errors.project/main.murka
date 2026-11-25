@@ -1,0 +1,17 @@
+import "/a" as q0         # expect-error: invalid module path "/a": paths are relative to the file or to the project folder (remove the leading '/')
+import "a//b" as q1 # expect-error: invalid module path "a//b"
+import "a\\b" as q2 # expect-error: invalid module path "a\b": use '/' to separate folders
+import "../x" as q3 # expect-error: import "../x" leaves the project folder
+import "a/../../x" as q4 # expect-error: import "a/../../x" leaves the project folder
+import "A" as q5    # expect-error: cannot find module "A" (looked for 'A.murka', 'A.mpl')
+import "my-mod"     # expect-error: 'my-mod' cannot be used as a name for this module; write: import "my-mod" as <name>
+import "my-mod" as mm
+import "a.murka.murka" as q6 # expect-error: cannot find module "a.murka.murka" (looked for 'a.murka.murka')
+import "nothere" as q7 # expect-error: cannot find module "nothere" (looked for 'nothere.murka', 'nothere.mpl')
+import ""           # expect-error: the module path is empty
+import "a/"         # expect-error: invalid module path "a/"
+import "" as q8     # expect-error: the module path is empty
+from "a/" import zz # expect-error: invalid module path "a/"
+import "x\ny"       # expect-error: invalid module path: it contains a control character
+import "x\ty" as q9 # expect-error: invalid module path: it contains a control character
+from "\u{0}" import z2 # expect-error: invalid module path: it contains a control character

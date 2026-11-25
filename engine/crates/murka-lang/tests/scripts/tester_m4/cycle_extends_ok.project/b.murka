@@ -1,0 +1,6 @@
+import "a"
+class Base
+  func base() return "base" end
+  func ping() return a.A() end
+end
+print(Base().base() == "base")

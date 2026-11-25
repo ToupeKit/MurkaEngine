@@ -1,0 +1,20 @@
+import "util"
+try
+    util.count = 5
+catch e
+    print(e.message)
+end
+try
+    print(util._secret)
+catch e
+    print(e.message)
+end
+try
+    util.cuont()
+catch e
+    print(e.message)
+end
+util.ghost = 1    # expect-runtime-error: cannot assign to 'ghost' of module 'util.murka': modules are read-only
+# expect: cannot assign to 'count' of module 'util.murka': modules are read-only
+# expect: '_secret' is private to module 'util.murka'
+# expect: module 'util.murka' has no member 'cuont' (did you mean 'count'?)

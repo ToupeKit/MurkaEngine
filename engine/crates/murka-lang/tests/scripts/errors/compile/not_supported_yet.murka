@@ -1,3 +1,0 @@
-# Only imports (milestone M4) are left unsupported.
-import "other"                  # expect-error: imports are not supported yet (planned for milestone M4)
-from "other" import thing       # expect-error: imports are not supported yet (planned for milestone M4)

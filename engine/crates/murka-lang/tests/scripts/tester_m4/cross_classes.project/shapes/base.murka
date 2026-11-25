@@ -1,0 +1,8 @@
+class Shape
+  var name: string = "shape"
+  func init(n)
+    self.name = n
+  end
+  func describe() return "I am " + self.name end
+  func area() return 0 end
+end

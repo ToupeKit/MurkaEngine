@@ -1,0 +1,7 @@
+print("never")
+import "a"
+import "sub/b"
+x = undefined_main  # expect-error: undefined name 'undefined_main'
+# expect-error: a.murka:2: expected an expression, found end of file
+# expect-error: sub/b.murka:2: undefined name 'nope_b'
+# expect-error: sub/c.mpl:1: undefined name 'nope_c'

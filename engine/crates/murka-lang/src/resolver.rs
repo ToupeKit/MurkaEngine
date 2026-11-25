@@ -7,19 +7,87 @@
 //! down (§4.4).
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::ast::{self, Stmt, StmtKind, TypeRef};
 use crate::bytecode::{LockType, UpvalueDesc};
 use crate::diagnostic::Diagnostic;
 use crate::source::{SourceId, Span};
 
-/// Names visible to every module (the built-in prelude), in the VM's prelude order.
+/// What the compiler knows about the host (engine-api.md §19 item 8). The VM fills
+/// `native_classes` when engine classes and modules are registered; the host sets the rest.
+///
+/// Used in M4: `native_classes` (member clashes of script classes that extend an engine
+/// class) and `host_names`. Kept for M4.5 (optional `self`, default base class, event
+/// handlers, the project index): `default_base`, `handler_events`, `name_defining_calls`.
+#[derive(Clone, Debug, Default)]
+pub struct HostInfo {
+    /// Engine classes and engine modules by name.
+    pub native_classes: HashMap<String, NativeClassInfo>,
+    /// The parent of classes without `extends` (`GameObject` in games; none in
+    /// `murka script`).
+    pub default_base: Option<String>,
+    /// Events that `func name("A", ...)` handlers may name.
+    pub handler_events: Vec<HandlerEvent>,
+    /// Calls whose string argument defines a known name (`create.Square("InLeft", ...)`).
+    pub name_defining_calls: Vec<NameDefiningCall>,
+    /// Bare names the host knows (object names): a name that is otherwise undefined is
+    /// looked up through the host at run time instead of being a compile error.
+    pub host_names: HashSet<String>,
+}
+
+/// The members of an engine class (or engine module) as the compiler sees them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeClassInfo {
+    pub name: String,
+    pub parent: Option<String>,
+    /// An engine module's singleton class (not a class scripts can use).
+    pub module: bool,
+    /// Properties (own and inherited) with "has a setter".
+    pub properties: Vec<(String, bool)>,
+    /// Methods (own and inherited).
+    pub methods: Vec<String>,
+    pub constants: Vec<String>,
+}
+
+impl NativeClassInfo {
+    /// What `name` is on this class: `"property"`, `"method"` or neither.
+    pub fn member_kind(&self, name: &str) -> Option<&'static str> {
+        if self.properties.iter().any(|(p, _)| p == name) {
+            Some("property")
+        } else if self.methods.iter().any(|m| m == name) {
+            Some("method")
+        } else {
+            None
+        }
+    }
+}
+
+/// An engine event that handlers may name, with how many filter strings it takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandlerEvent {
+    pub name: String,
+    pub min_filters: u8,
+    pub max_filters: u8,
+}
+
+/// A call such as `create.Square(...)` (path `["create", "Square"]`) whose argument number
+/// `arg` (0-based), when it is a string literal, is a known host name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameDefiningCall {
+    pub path: Vec<String>,
+    pub arg: u8,
+}
+
+/// Names visible to every module (the built-in prelude), in the VM's prelude order, plus
+/// what the compiler knows about the host.
 #[derive(Clone, Debug, Default)]
 pub struct CompileEnv {
     names: Vec<String>,
     index: HashMap<String, u32>,
     /// Prelude names whose value is a class (usable as lock types, §5.1).
     classes: HashSet<String>,
+    host: Rc<HostInfo>,
 }
 
 impl CompileEnv {
@@ -58,6 +126,21 @@ impl CompileEnv {
     pub fn prelude_names(&self) -> &[String] {
         &self.names
     }
+
+    /// Sets the host information.
+    pub fn with_host(mut self, host: Rc<HostInfo>) -> Self {
+        self.host = host;
+        self
+    }
+
+    pub fn host(&self) -> &HostInfo {
+        &self.host
+    }
+
+    /// True if `name` is a bare name the host knows (see [`HostInfo::host_names`]).
+    pub fn is_host_name(&self, name: &str) -> bool {
+        self.host.host_names.contains(name)
+    }
 }
 
 /// How a module-level name was introduced.
@@ -69,7 +152,10 @@ pub(crate) enum DeclKind {
     Const,
     Func,
     Class,
+    /// `import "path"`: the binding holds a module object.
     Import,
+    /// `from "path" import name`: the binding holds whatever the module exports.
+    FromImport,
 }
 
 impl DeclKind {
@@ -146,7 +232,7 @@ impl ModuleScope {
                 StmtKind::FromImport { names, .. } => {
                     for (name, alias) in names {
                         let bound = alias.as_ref().unwrap_or(name);
-                        self.declare(source, &bound.name, DeclKind::Import, bound.span, diags);
+                        self.declare(source, &bound.name, DeclKind::FromImport, bound.span, diags);
                     }
                 }
                 StmtKind::Assign { targets, .. } => {
@@ -241,6 +327,32 @@ impl ModuleScope {
     }
 }
 
+/// Checks the form of a module path as written (§13.4.1): `/` separators, no empty
+/// segments, no leading `/`, no control characters (which are never printed back).
+pub(crate) fn check_path_syntax(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("the module path is empty".to_owned());
+    }
+    if path.chars().any(char::is_control) {
+        return Err("invalid module path: it contains a control character".to_owned());
+    }
+    if path.contains('\\') {
+        return Err(format!(
+            "invalid module path \"{path}\": use '/' to separate folders"
+        ));
+    }
+    if path.starts_with('/') {
+        return Err(format!(
+            "invalid module path \"{path}\": paths are relative to the file or to the project \
+             folder (remove the leading '/')"
+        ));
+    }
+    if path.split('/').any(str::is_empty) {
+        return Err(format!("invalid module path \"{path}\""));
+    }
+    Ok(())
+}
+
 /// The name bound by `import "a/b/enemy"`: the last path segment without an extension.
 pub(crate) fn import_binding_name(path: &str) -> String {
     let last = path.rsplit('/').next().unwrap_or(path);
@@ -251,7 +363,7 @@ pub(crate) fn import_binding_name(path: &str) -> String {
     stem.to_owned()
 }
 
-fn is_identifier(name: &str) -> bool {
+pub(crate) fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(crate::lexer::is_ident_start)
         && chars.all(crate::lexer::is_ident_continue)
@@ -491,7 +603,7 @@ impl<'e> Resolver<'e> {
                 DeclKind::Const => return Err(format!("cannot assign to constant '{name}'")),
                 DeclKind::Func => "top-level functions are constant",
                 DeclKind::Class => "classes are constant",
-                DeclKind::Import => "imported names are constant",
+                DeclKind::Import | DeclKind::FromImport => "imported names are constant",
             };
             return Err(format!("cannot assign to '{name}': {what}"));
         }
@@ -590,6 +702,7 @@ impl<'e> Resolver<'e> {
         }
         candidates.extend(self.module.vars.iter().map(|v| v.name.as_str()));
         candidates.extend(self.env.prelude_names().iter().map(String::as_str));
+        candidates.extend(self.env.host().host_names.iter().map(String::as_str));
         suggest(name, candidates)
     }
 }

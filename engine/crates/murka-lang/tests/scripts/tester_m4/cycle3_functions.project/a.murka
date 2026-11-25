@@ -1,0 +1,6 @@
+import "b"
+import "c"
+class A
+  func who() return "A" end
+end
+print("ok")

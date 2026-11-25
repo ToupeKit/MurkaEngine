@@ -9,8 +9,8 @@ Code lives in `engine/crates/murka-lang` (see `docs/ARCHITECTURE.md`).
 > here. The engine API needs some **language changes** (optional `self`, `global`, event handler
 > declarations, `wait`, camelCase core names, calls without `()`, ...); they are listed in section
 > 16.1. The user approved them, but they are **not implemented yet**: until each lands (M4.5/M4.6),
-> the sections below describe the implemented language. No part of the language or VM depends on
-> specific API names.
+> the sections below describe the implemented language (through M4). No part of the language or VM
+> depends on specific API names.
 
 User decisions reflected in this spec (see `docs/ARCHITECTURE.md` §20.2): 0-based indexing,
 `import` binds a module object (plus `from ... import`), objects are created with `Player()`,
@@ -292,6 +292,12 @@ not classes). `nil` is not a lock type. A module variable reads as `nil` until i
 runs, even if it is locked. Class names may be qualified: `var e: enemy.Enemy`. Engine classes (for example node types)
 can be used as lock types the same way as user classes.
 
+Resolved in M4: a qualified lock type has exactly the form `module.Class`, where `module` is a
+top-level `import` (or a `from` import that gives a module); the class is looked up when the
+lock is checked, so it may come from a module that is still loading. A name bound with
+`from "x" import Name` may be used as a lock type (checked at run time); a module binding may
+not (`'enemy' is a module, not a class`).
+
 Typed lists and maps (`list[int]`) and return type annotations (`-> int`) are reserved for later.
 
 ### 5.2 When the check happens
@@ -526,6 +532,21 @@ value `init` returns is ignored; a class without `init` takes no arguments.
   Methods and constants may override the parent's. `print`, `str()` and f-strings call
   `to_string()` (it must return a string); instances inside lists and maps are shown as
   `<Player>`.
+- Resolved in M4: `extends enemy.Enemy` reads the path like an expression when the class is
+  created (an error if it is not a class, or, in an import cycle, if it is not defined yet);
+  `super` works across modules. A member of a script class (field, method or constant) may not
+  reuse the name of a property of its engine base class, and a field or constant may not reuse
+  the name of an engine method: a compile error when the class directly extends an engine class
+  from the prelude, otherwise an error when the class is created. Engine constants can be
+  overridden (like script constants).
+- Decided after M4: a script subclass **may override engine methods**. The override is what
+  scripts, bound methods and the host (`call_method`, engine callbacks; `callback_mask` has the
+  bit either way) call for objects of that class; other objects of the engine class keep the
+  engine method. `super.m(...)` inside the override calls the engine version; `super.m()` for a
+  method that neither a script parent nor the engine class has is an error (`Thing has no
+  method 'm'`). Engine classes act as if they had an empty `init()` without parameters, so
+  `super.init()` in a class whose parents up to the engine class define no `init` does nothing
+  (`super.init(1)` is an arity error: `Thing.init() takes 0 arguments but 1 was given`).
 
 Operator overloading for user classes is reserved for later. Engine-provided value types may define
 operators natively (section 24.4).
@@ -682,6 +703,43 @@ partially initialized module. Accessing a name that is not defined yet is a runt
 names the cycle. `from "x" import Name` inside a cycle fails at import time if `Name` is not defined
 yet. Using names inside functions (which run later) always works.
 
+### 13.4.1 Resolved in M4
+
+- **Compile before run**: loading a module first compiles it and every module it imports,
+  directly or not (imports are top level only, so all of them run). Compile errors of all those
+  files are reported together and nothing runs; the first error of an imported file carries a
+  note pointing at the import. Import paths are resolved at compile time: a missing module, an
+  ambiguous `.murka`/`.mpl` pair or a path that leaves the project folder is a compile error of
+  the importing file.
+- **Paths**: `/` separators only; no leading `/`, no empty segments, no `\`, no control
+  characters (`invalid module path: it contains a control character`; the path is not printed
+  back). A malformed path is reported once, by the compiler, and is the only error of its
+  import (no extra binding-name or "cannot find" error). Loaders that read real folders refuse
+  files whose real path (after symbolic links) is outside the project folder (`murka script`:
+  `cannot read module 'x.murka': the file is outside the project folder (...)`). A path starting
+  with `./` or `../` is only relative to the importing file (no project-root fallback). `..`
+  may not leave the project folder. The binding name of `import "a/my-mod"` must be a valid
+  identifier, otherwise `as` is required (compile error). `from ... import _x` is a compile
+  error.
+- **Identity**: the canonical project-relative path with its extension (`lib/util.murka`), so
+  `import "lib/util"` and `import "./lib/../lib/util.murka"` are the same module.
+  `<module lib/util.murka>` is how a module prints.
+- **Exports** are the module-level variables (including import bindings) whose names do not
+  start with `_`. Reading a private name from outside is a runtime error; so is assigning to
+  any module member (`cannot assign to 'count' of module 'util.murka': modules are read-only`).
+- **Cycles**: "not defined yet" means the variable's declaration (any store to it) has not run;
+  this is checked only while the module is still loading. The error names the cycle:
+  `'Thing' is not defined yet: module 'a.murka' is still loading (import cycle: a.murka ->
+  b.murka -> a.murka)`. `from` imports do the same check at import time.
+- **Failures**: a module whose top-level code raises an error is forgotten (loading it again runs
+  it again; its compiled code is reused) and its module object is marked failed. A module that
+  imported it in a cycle and finished loading keeps the failed object: reading its names raises
+  `module 'a.murka' failed to load (its top-level code raised an error)`.
+- **Traces**: an error in an imported module's top-level code keeps the frames of the importing
+  modules' top-level code, so the trace shows the import chain (`at main.murka:2 in <module>`).
+- The script timeout covers one host call, including the top-level code of every module it
+  imports. Imports nest like native re-entry (`VmConfig::max_native_depth` levels).
+
 ### 13.5 Scripts attached to nodes
 
 A script file attached to a node (in a `.mscn` file) is a module. The class used for the node is:
@@ -819,6 +877,14 @@ The VM is generic over the host type `H` (the engine context). Native functions 
 Module source loading goes through a host-provided `SourceLoader` trait (the engine plugs in its
 virtual file system; tests use an in-memory map).
 
+Resolved in M4: `SourceLoader` has `load(path)`, `exists(path)` (used to resolve imports) and
+`display_name(path)` (the name diagnostics show); paths are project-relative and normalized.
+`Vm::load_module(host, path)` takes a project-relative path with or without extension;
+`Vm::run_source(host, name, text)` resolves imports relative to `name`. `murka script` uses the
+script's folder as the project root, or `--root <dir>`. Engine registration is
+`register_native_class(desc) -> Result<NativeClassId, String>` and
+`register_native_module(desc, handle) -> Result<Value, String>` (section 24.7).
+
 ## 18. Value representation
 
 ```rust
@@ -921,7 +987,8 @@ Instruction groups (sketch, not final):
 | Iteration | `IterInit`, `IterNext(u8 vars, i32 exit)` (fast paths for list, map, range, string) |
 | Classes | `MakeClass(u32)` (class proto: name, field list with lock types, a `Name.<fields>` initializer function, methods, constants; superclass value and constant values on the stack), `IsType(tag)`, `IsInstance`. `GetSuper`/`SuperInvoke` find the lexically enclosing class through its module variable, pushed above the arguments |
 | Errors | `TryBegin(i32 handler)`, `TryEnd`, `Throw` |
-| Modules | `Import(u32)`, `ImportName(Symbol)` |
+| Modules | `Import(u32)` (index into the module's import table, resolved by the VM before the module runs), `ImportName(Symbol)` |
+| Host | `GetHostName(Symbol)` (a known host name, engine-api.md §2) |
 
 `finally` blocks are compiled by duplicating the finally code at each exit path (normal end,
 `return`, `break`, `continue`) plus once in the error handler. Simple and fast; code size is not a
@@ -983,6 +1050,10 @@ Lua-style: an upvalue is "open" (points at a stack slot) while the enclosing fun
   library (written in MurkaPL, compiled when the VM is created).
 - Inline caches for `GetField`/`Invoke` are a later optimization; the symbol-keyed maps are
   correct first.
+- Resolved in M4: a class object has a kind: script, engine (native) or engine module. Engine
+  methods and constants live in the engine class object like script ones (so lookup step 2 and
+  3 find them, and script subclasses copy them); engine properties are looked up in step 4,
+  then the class's dynamic member hook. `Instance.native` holds the engine class id and handle.
 
 ### 21.4 Future: coroutines
 
@@ -1141,6 +1212,55 @@ func update(dt)
     end
 end
 ```
+
+### 24.7 Implemented in M4
+
+- **Descriptors**: `NativeClassDesc<H> { name, parent, properties, methods, constants,
+  constructible, construct, hooks }` (with builder methods). A property has a lock type (only the
+  built-in lock types are checked by the VM, with int-to-float conversion before the setter), a
+  getter and an optional setter. Methods are `NativeFn`s whose `args[0]` is the receiver.
+  Members, hooks and the constructor are inherited from the parent; an inherited member cannot
+  change its kind. A class without its own constructor inherits the parent's constructibility.
+- **Host objects**: `Object::Host { class, native id, handle, part, owner class }`. The host
+  makes them with `Vm::new_native_object(class, handle)` and parts (`obj.texture`) with
+  `Vm::new_native_part` (below); natives get a `NativeRef { value, class, handle,
+  part }` (also from `Vm::native_ref(value)`). Parts compare by identity and are never
+  finalized. `type()` is the class name; engine module singletons print as `<module game>` and
+  have `type()` `"module"`.
+- **Parts** are made with `Vm::new_native_part(class, owner: NativeRef, part)` (the owner is the
+  getter's receiver; a part of a part belongs to the same object). Before a part is used, the
+  owner's class `is_alive` hook is checked with the handle, so parts of freed objects raise the
+  owner's error (`the Sprite object was freed`); then the part class's own `is_alive`, if any.
+- **Engine modules** are module classes with one host object in the prelude
+  (`register_native_module`); their properties, methods and constants work like an object's.
+- **Hooks** (`NativeHooks`): `get_member`/`set_member` (members not in the descriptor),
+  `call` (the object is callable), `get_index`/`set_index`, `operator` (§24.4: arithmetic,
+  unary `-`, `==`/`!=`; the first host-backed operand with a hook decides, including instances
+  of script subclasses, so `P() + 1` with `P extends Thing` uses Thing's hook; `Ok(None)` gives
+  the usual type error; containers still compare by identity), `is_alive` (checked before every
+  native member, method or hook of an object: "the Sprite object was freed"), `on_create`
+  (called after `Class(...)` or a script subclass creates an engine object, for identity),
+  `on_construct_failed` (see Construction) and `finalize`.
+- **Construction**: `Class(args)` on an engine class calls `construct(class, args)` if the class
+  is constructible, then `on_create`. For a script class that extends an engine class the order
+  is: the argument count of `init` is checked (a mismatch creates nothing), `construct(class,
+  [])` (the arguments go to `init`), `on_create`, field initializers (base class first), `init`.
+  If anything after `construct` fails (`on_create`, a field initializer or `init` raises, even
+  if the caller catches the error, or `init` cannot start), the object is never returned and
+  the class's `on_construct_failed(vm, host, object)` hook runs once for it, after the
+  failing frames are gone (default: nothing), so the host can destroy or unroot the engine
+  object. The VM object itself stays a normal value (`init` may have stored `self`), so
+  `finalize` still runs when it is collected. The hook should not call scripts (after a script
+  timeout such calls fail at once).
+- **Finalizers**: when the VM object of an engine object (a host object that is not a part, or
+  an instance with an engine base) is collected and its class has `finalize`, the handle is
+  queued; the queue runs when a host call into the VM returns, or with `Vm::run_finalizers`.
+- **Host names**: `HostInfo::host_names` lists names the host knows; a bare name that would be
+  "undefined" compiles to `GetHostName`, which calls the hook set with
+  `Vm::set_host_name_hook`. Other name resolution is unchanged (the M4.5 rules build on this).
+- **Compile-time host info** (`CompileEnv::host()` → `HostInfo`): engine class and module
+  member lists (filled by the VM at registration), `default_base`, `handler_events` and
+  `name_defining_calls` (set by the host with `Vm::host_info_mut`; unused until M4.5).
 
 ## 25. Limits and safety
 

@@ -1,0 +1,2 @@
+import "a"
+# expect-runtime-error: b.murka:2: 'A' is not defined yet: module 'a.murka' is still loading (import cycle: a.murka -> b.murka -> a.murka)

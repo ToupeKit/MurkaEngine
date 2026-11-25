@@ -1,0 +1,7 @@
+import "a"
+from "a" import b as bq, q as qq
+print(type(a), a.b.z, a.q, a.b == a.bb, bq.z, qq)
+print(a.f(), a.cnt)
+# expect: b once
+# expect: module 5 5 true 5 5
+# expect: 11 1

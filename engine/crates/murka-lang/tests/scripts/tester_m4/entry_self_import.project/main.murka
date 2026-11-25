@@ -1,0 +1,4 @@
+import "main"
+import "./main.murka" as again
+print("main", main == again)
+# expect: main true

@@ -148,6 +148,17 @@ pub struct Closure {
     pub upvalues: Box<[GcRef]>,
 }
 
+/// Where a module is in its life (§13.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleState {
+    /// Its top-level code is running; a cyclic import sees it like this.
+    Loading,
+    Loaded,
+    /// Its top-level code raised an error. The VM forgets it, but modules that imported it
+    /// in a cycle may still hold the object.
+    Failed,
+}
+
 /// A loaded module.
 #[derive(Debug)]
 pub struct ModuleObj {
@@ -155,6 +166,10 @@ pub struct ModuleObj {
     pub path: String,
     pub proto: Rc<ModuleProto>,
     pub vars: Vec<Value>,
+    /// `defined[i]`: variable `i` was stored at least once. While the module is loading, other
+    /// modules may only read defined names (§13.4).
+    pub defined: Vec<bool>,
+    pub state: ModuleState,
     /// `proto.constants` turned into values (strings interned).
     pub constants: Vec<Value>,
 }
@@ -187,15 +202,48 @@ pub struct BoundMethod {
     pub method: BoundTarget,
 }
 
-/// An engine class registered by the host (§24.2). Reserved: engine classes come with the
-/// native interface (milestones M4/M5); no class has one yet.
+/// An engine class registered by the host (§24.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NativeClassId(pub u32);
 
-/// The engine object behind an instance of a class with a native base (§24.2), opaque to
-/// the VM. Reserved like [`NativeClassId`].
+/// The engine object behind a host object or an instance of a class with a native base
+/// (§24.2), opaque to the VM (the engine packs, for example, a node id and its generation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NativeHandle(pub u64);
+
+/// The engine object of a host-backed value: its engine class and handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NativeLink {
+    pub class: NativeClassId,
+    pub handle: NativeHandle,
+}
+
+/// What kind of class a class object is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassKind {
+    /// Declared in a script (`class Player ... end`).
+    Script,
+    /// An engine class registered by the host (§24.2).
+    Native,
+    /// The class of an engine module's singleton object (`game`, `camera`); never visible
+    /// to scripts as a class.
+    Module,
+}
+
+/// An object owned by the host (§24.2): an engine object, an engine module's singleton, or a
+/// part of an engine object (`obj.texture`: the owner's handle plus a part id).
+#[derive(Clone, Copy, Debug)]
+pub struct HostObj {
+    /// The class object (kind `Native` or `Module`).
+    pub class: GcRef,
+    pub native: NativeClassId,
+    pub handle: NativeHandle,
+    /// `Some` for a part of the object `handle` refers to. Parts are never finalized.
+    pub part: Option<u32>,
+    /// The engine class of the object `handle` refers to: `native` itself, or for a part the
+    /// owner's class (its `is_alive` hook says whether the part is still usable).
+    pub owner: NativeClassId,
+}
 
 /// A field slot of a class (§21.3). Inherited fields come first.
 #[derive(Clone, Debug)]
@@ -219,9 +267,10 @@ pub struct Member {
 #[derive(Debug)]
 pub struct ClassObj {
     pub name: String,
+    pub kind: ClassKind,
     pub superclass: Option<GcRef>,
-    /// Engine base class, inherited from the parent (always `None` until engine classes
-    /// exist).
+    /// Engine base class: the class itself for an engine class, inherited from the parent
+    /// for a script class.
     pub native_base: Option<NativeClassId>,
     /// The module that declared the class; class names in its field locks are looked up
     /// there.
@@ -244,8 +293,9 @@ pub struct InstanceObj {
     pub class: GcRef,
     /// One value per entry of the class's `fields`.
     pub fields: Vec<Value>,
-    /// Engine object of an instance whose class has a native base (reserved, always `None`).
-    pub native: Option<NativeHandle>,
+    /// Engine object of an instance whose class has a native base (created before the
+    /// instance, §9.2).
+    pub native: Option<NativeLink>,
     /// For `Error` instances: where the error was first raised. Kept here (not only as the
     /// script-visible `trace` list of strings) so an error that is caught, rethrown and
     /// finally not caught is still reported with its original locations.
@@ -337,6 +387,7 @@ pub enum Object {
     Iterator(IterObj),
     Class(ClassObj),
     Instance(InstanceObj),
+    Host(HostObj),
 }
 
 impl Object {
@@ -347,7 +398,9 @@ impl Object {
             Object::String(s) => s.text.len(),
             Object::List(items) => items.capacity() * VALUE,
             Object::Map(m) => m.byte_size(),
-            Object::Module(m) => (m.vars.len() + m.constants.len()) * VALUE + m.path.len(),
+            Object::Module(m) => {
+                (m.vars.len() + m.constants.len()) * VALUE + m.defined.len() + m.path.len()
+            }
             Object::BuiltinModule(m) => m.members.len() * (VALUE + 32),
             Object::Closure(c) => c.upvalues.len() * std::mem::size_of::<GcRef>(),
             Object::Class(c) => {
@@ -364,7 +417,8 @@ impl Object {
             | Object::Native(_)
             | Object::BoundMethod(_)
             | Object::Range(_)
-            | Object::Iterator(_) => 0,
+            | Object::Iterator(_)
+            | Object::Host(_) => 0,
         }
     }
 }
@@ -417,6 +471,9 @@ pub struct Heap {
     /// Interned strings (constants, names, map keys). Weak: see the module docs.
     interned: HashMap<Box<str>, GcRef>,
     gray: Vec<GcRef>,
+    /// Engine objects whose VM object was freed by the last sweeps, for the host's
+    /// finalizers (engine-api.md §19 item 7). Parts are not included.
+    freed_natives: Vec<NativeLink>,
 }
 
 const SLOT_BYTES: usize = std::mem::size_of::<Slot>();
@@ -434,7 +491,13 @@ impl Heap {
             live_objects: 0,
             interned: HashMap::new(),
             gray: Vec::new(),
+            freed_natives: Vec::new(),
         }
+    }
+
+    /// Takes the engine objects whose VM objects were freed since the last call.
+    pub fn take_freed_natives(&mut self) -> Vec<NativeLink> {
+        std::mem::take(&mut self.freed_natives)
     }
 
     pub fn stats(&self) -> HeapStats {
@@ -645,14 +708,22 @@ impl Heap {
         false
     }
 
-    /// True if `v` is an instance of `class` or of a subclass.
+    /// True if `v` is an instance of `class` or of a subclass (script or engine objects).
     pub fn is_instance_of(&self, v: Value, class: GcRef) -> bool {
         match v {
             Value::Obj(r) => match self.get(r) {
                 Object::Instance(i) => self.is_subclass(i.class, class),
+                Object::Host(h) => self.is_subclass(h.class, class),
                 _ => false,
             },
             _ => false,
+        }
+    }
+
+    pub fn host(&self, r: GcRef) -> Option<&HostObj> {
+        match self.get(r) {
+            Object::Host(h) => Some(h),
+            _ => None,
         }
     }
 
@@ -760,6 +831,7 @@ impl Heap {
                     children.push(Value::Obj(i.class));
                     children.extend_from_slice(&i.fields);
                 }
+                Object::Host(h) => children.push(Value::Obj(h.class)),
                 Object::Iterator(it) => children.push(Value::Obj(match it.state {
                     IterState::List { list, .. } => list,
                     IterState::Map { map, .. } => map,
@@ -788,7 +860,19 @@ impl Heap {
                     live_bytes += SLOT_BYTES + object.extra_bytes();
                     live_objects += 1;
                 }
-                Some(_) => {
+                Some(object) => {
+                    match object {
+                        Object::Host(h) if h.part.is_none() => {
+                            self.freed_natives.push(NativeLink {
+                                class: h.native,
+                                handle: h.handle,
+                            });
+                        }
+                        Object::Instance(InstanceObj {
+                            native: Some(link), ..
+                        }) => self.freed_natives.push(*link),
+                        _ => {}
+                    }
                     slot.object = None;
                     slot.generation = slot.generation.wrapping_add(1);
                     // `index` came from a u32 when the slot was created.
@@ -965,6 +1049,8 @@ mod tests {
             path: "m".into(),
             proto,
             vars: Vec::new(),
+            defined: Vec::new(),
+            state: ModuleState::Loaded,
             constants: Vec::new(),
         }))
     }
@@ -981,6 +1067,8 @@ mod tests {
             path: "m".into(),
             proto: proto.clone(),
             vars: vec![Value::Obj(s)],
+            defined: vec![true],
+            state: ModuleState::Loaded,
             constants: Vec::new(),
         }));
         let c = h.alloc(Object::Closure(Closure {
@@ -1055,6 +1143,7 @@ mod tests {
         let method_name = h.intern("m");
         let class = h.alloc(Object::Class(ClassObj {
             name: "P".into(),
+            kind: ClassKind::Script,
             superclass: None,
             native_base: None,
             module,
@@ -1088,6 +1177,7 @@ mod tests {
         }
         let child = h.alloc(Object::Class(ClassObj {
             name: "C".into(),
+            kind: ClassKind::Script,
             superclass: Some(class),
             native_base: None,
             module,
@@ -1112,5 +1202,65 @@ mod tests {
         assert_eq!(h.stats().live_objects, 8);
         collect(&mut h, &[]);
         assert_eq!(h.stats().live_objects, 0);
+    }
+
+    #[test]
+    fn host_objects_are_traced_and_freed_engine_objects_recorded() {
+        let mut h = heap();
+        let module = empty_module(&mut h);
+        let class = h.alloc(Object::Class(ClassObj {
+            name: "Sprite".into(),
+            kind: ClassKind::Native,
+            superclass: None,
+            native_base: Some(NativeClassId(3)),
+            module,
+            fields: Vec::new(),
+            field_index: HashMap::new(),
+            methods: HashMap::new(),
+            constants: HashMap::new(),
+            field_init: None,
+            callback_mask: 0,
+        }));
+        let host = |part| HostObj {
+            class,
+            native: NativeClassId(3),
+            handle: NativeHandle(7),
+            part,
+            owner: NativeClassId(3),
+        };
+        let object = h.alloc(Object::Host(host(None)));
+        let part = h.alloc(Object::Host(host(Some(1))));
+        let instance = h.alloc(Object::Instance(InstanceObj {
+            class,
+            fields: Vec::new(),
+            native: Some(NativeLink {
+                class: NativeClassId(3),
+                handle: NativeHandle(8),
+            }),
+            origin: None,
+        }));
+        assert!(h.is_instance_of(Value::Obj(object), class));
+        assert!(h.is_instance_of(Value::Obj(part), class));
+        // The host object keeps its class (and the class its module) alive.
+        collect(&mut h, &[Value::Obj(object)]);
+        assert_eq!(h.stats().live_objects, 3);
+        assert_eq!(
+            h.take_freed_natives(),
+            vec![NativeLink {
+                class: NativeClassId(3),
+                handle: NativeHandle(8),
+            }],
+            "the instance's engine object; parts are never reported"
+        );
+        collect(&mut h, &[]);
+        assert_eq!(
+            h.take_freed_natives(),
+            vec![NativeLink {
+                class: NativeClassId(3),
+                handle: NativeHandle(7),
+            }]
+        );
+        assert!(h.take_freed_natives().is_empty());
+        let _ = instance;
     }
 }

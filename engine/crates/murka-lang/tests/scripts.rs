@@ -20,7 +20,14 @@
 //!   prompt that `input()` prints has no newline, so it starts the next output line
 //!   (`# expect: name? hello`).
 //!
-//! Run one file only with `MURKA_SCRIPT=<substring> cargo test -p murka-lang --test scripts`.
+//! **Multi-file projects**: a directory whose name ends in `.project` is one test. Every
+//! `.murka`/`.mpl` file inside it (recursively) is put into an in-memory loader under its
+//! path relative to that directory (the project root), and the entry file `main.murka` (or
+//! `main.mpl`) is loaded. Expectations are read from the entry file only; `expect-error` and
+//! `expect-runtime-error` may name another file of the project before the line:
+//! `# expect-error: enemy.murka:3: message`. Without a file name they mean the entry file.
+//!
+//! Run one test only with `MURKA_SCRIPT=<substring> cargo test -p murka-lang --test scripts`.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -28,26 +35,41 @@ use std::path::{Path, PathBuf};
 
 use murka_lang::{BufferSink, GcConfig, LineInput, MemoryLoader, MurkaError, Vm, VmConfig};
 
+/// Where an expected error is: a file of the project (`None`: the entry file) and a line.
+type Place = (Option<String>, u32);
+
 #[derive(Debug, Default)]
 struct Expectations {
     output: Vec<String>,
-    /// (line, message), sorted by line.
-    compile_errors: Vec<(u32, String)>,
-    runtime_error: Option<(u32, String)>,
+    /// (place, message).
+    compile_errors: Vec<(Place, String)>,
+    runtime_error: Option<(Place, String)>,
     input: Vec<String>,
 }
 
-/// Splits `"12: message"` into an explicit line and the message; otherwise uses `default_line`.
-fn line_and_message(rest: &str, default_line: u32) -> (u32, String) {
+/// Splits `"12: message"` or `"file.murka:12: message"` into an explicit place and the
+/// message; otherwise the place is `default_line` of the entry file.
+fn line_and_message(rest: &str, default_line: u32) -> (Place, String) {
     let rest = rest.trim_start();
-    if let Some((head, tail)) = rest.split_once(':') {
-        if !head.is_empty() && head.chars().all(|c| c.is_ascii_digit()) {
-            if let Ok(line) = head.parse() {
-                return (line, tail.trim().to_owned());
+    let line_prefix = |text: &str| -> Option<(u32, String)> {
+        let (head, tail) = text.split_once(':')?;
+        if head.is_empty() || !head.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        Some((head.parse().ok()?, tail.trim().to_owned()))
+    };
+    if let Some((line, message)) = line_prefix(rest) {
+        return ((None, line), message);
+    }
+    if let Some((file, tail)) = rest.split_once(':') {
+        let is_file = (file.ends_with(".murka") || file.ends_with(".mpl")) && !file.contains(' ');
+        if is_file {
+            if let Some((line, message)) = line_prefix(tail) {
+                return ((Some(file.to_owned()), line), message);
             }
         }
     }
-    (default_line, rest.trim().to_owned())
+    ((None, default_line), rest.trim().to_owned())
 }
 
 fn parse_expectations(text: &str) -> Expectations {
@@ -70,29 +92,73 @@ fn parse_expectations(text: &str) -> Expectations {
             exp.output.push(rest.trim_end().to_owned());
         }
     }
-    exp.compile_errors.sort_by_key(|e| e.0);
     exp
 }
 
+fn is_source(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("murka" | "mpl")
+    )
+}
+
+/// Collects single-file tests and `.project` directories.
 fn collect_scripts(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let is_project = path.extension().and_then(|e| e.to_str()) == Some("project");
+        if path.is_dir() && is_project {
+            out.push(path);
+        } else if path.is_dir() {
             collect_scripts(&path, out);
-        } else if matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("murka" | "mpl")
-        ) {
+        } else if is_source(&path) {
             out.push(path);
         }
     }
 }
 
-/// Runs one script and returns a description of every mismatch.
-fn run_script(name: &str, text: &str, exp: &Expectations, stress: bool) -> Vec<String> {
+/// The source files of a project directory, by path relative to it.
+fn project_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            project_files(root, &path, out);
+        } else if is_source(&path) {
+            let name = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            out.push((name, text));
+        }
+    }
+}
+
+/// One test: the files for the loader and the entry file's path among them.
+struct TestCase {
+    files: Vec<(String, String)>,
+    entry: String,
+}
+
+impl TestCase {
+    fn entry_text(&self) -> &str {
+        self.files
+            .iter()
+            .find(|(n, _)| *n == self.entry)
+            .map_or("", |(_, t)| t.as_str())
+    }
+}
+
+/// Runs one test and returns a description of every mismatch.
+fn run_script(case: &TestCase, exp: &Expectations, stress: bool) -> Vec<String> {
+    let name = case.entry.as_str();
     let mut problems = Vec::new();
     let mut vm: Vm<()> = Vm::new(VmConfig {
         gc: GcConfig {
@@ -105,7 +171,9 @@ fn run_script(name: &str, text: &str, exp: &Expectations, stress: bool) -> Vec<S
     vm.set_output(Box::new(out.clone()));
     vm.set_input(Box::new(LineInput::new(exp.input.iter().cloned())));
     let mut loader = MemoryLoader::new();
-    loader.insert(name, text);
+    for (path, text) in &case.files {
+        loader.insert(path.as_str(), text.as_str());
+    }
     vm.set_loader(Box::new(loader));
 
     let result = vm.load_module(&mut (), name);
@@ -129,14 +197,22 @@ fn run_script(name: &str, text: &str, exp: &Expectations, stress: bool) -> Vec<S
         Err(e) => e.render(vm.sources()),
     };
 
+    // Places name the entry file as `None`.
+    let place = |source, line: u32| -> Place {
+        let file = vm.sources().name(source);
+        ((file != name).then(|| file.to_owned()), line)
+    };
     if !exp.compile_errors.is_empty() {
         match &result {
             Err(MurkaError::Compile(diags)) => {
-                let got: Vec<(u32, String)> = diags
+                let mut got: Vec<(Place, String)> = diags
                     .iter()
-                    .map(|d| (d.loc.line, d.message.clone()))
+                    .map(|d| (place(d.loc.source, d.loc.line), d.message.clone()))
                     .collect();
-                if got != exp.compile_errors {
+                got.sort();
+                let mut expected = exp.compile_errors.clone();
+                expected.sort();
+                if got != expected {
                     problems.push(format!(
                         "compile errors differ\n  expected: {:?}\n  got:      {got:?}",
                         exp.compile_errors
@@ -156,18 +232,21 @@ fn run_script(name: &str, text: &str, exp: &Expectations, stress: bool) -> Vec<S
     match (&exp.runtime_error, &result) {
         (None, Ok(_)) => {}
         (None, Err(_)) => problems.push(format!("unexpected error:\n{rendered}")),
-        (Some((line, message)), Err(MurkaError::Runtime(e))) => {
-            let got_line = e.trace.first().map_or(0, |t| t.loc.line);
-            if &e.message != message || got_line != *line {
+        (Some((at, message)), Err(MurkaError::Runtime(e))) => {
+            let got_at = e
+                .trace
+                .first()
+                .map_or((None, 0), |t| place(t.loc.source, t.loc.line));
+            if &e.message != message || got_at != *at {
                 problems.push(format!(
-                    "runtime error differs\n  expected: line {line}: {message}\n  got:      line \
-                     {got_line}: {}\n{rendered}",
+                    "runtime error differs\n  expected: {at:?}: {message}\n  got:      \
+                     {got_at:?}: {}\n{rendered}",
                     e.message
                 ));
             }
         }
-        (Some((line, message)), other) => problems.push(format!(
-            "expected runtime error at line {line}: {message}\n  got: {other:?}\n{rendered}"
+        (Some((at, message)), other) => problems.push(format!(
+            "expected runtime error at {at:?}: {message}\n  got: {other:?}\n{rendered}"
         )),
     }
     if printed != exp.output {
@@ -207,11 +286,28 @@ fn script_suite() {
         if filter.as_deref().is_some_and(|f| !name.contains(f)) {
             continue;
         }
-        let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let exp = parse_expectations(&text);
+        let case = if path.is_dir() {
+            let mut files = Vec::new();
+            project_files(path, path, &mut files);
+            let entry = ["main.murka", "main.mpl"]
+                .into_iter()
+                .find(|e| files.iter().any(|(n, _)| n == e))
+                .unwrap_or_else(|| panic!("{name}: no main.murka or main.mpl"));
+            TestCase {
+                files,
+                entry: entry.to_owned(),
+            }
+        } else {
+            let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            TestCase {
+                files: vec![(name.clone(), text)],
+                entry: name.clone(),
+            }
+        };
+        let exp = parse_expectations(case.entry_text());
         for stress in [false, true] {
             ran += 1;
-            let problems = run_script(&name, &text, &exp, stress);
+            let problems = run_script(&case, &exp, stress);
             let mode = if stress { "gc-stress" } else { "normal" };
             for p in problems {
                 failures.push(format!("{name} [{mode}]: {p}"));
@@ -239,9 +335,24 @@ fn expectation_parsing() {
     assert_eq!(
         exp.compile_errors,
         vec![
-            (2, "undefined name 'y'".to_owned()),
-            (7, "boom: with colon".to_owned())
+            ((None, 2), "undefined name 'y'".to_owned()),
+            ((None, 7), "boom: with colon".to_owned())
         ]
     );
-    assert_eq!(exp.runtime_error, Some((3, "bad".to_owned())));
+    assert_eq!(exp.runtime_error, Some(((None, 3), "bad".to_owned())));
+    let exp = parse_expectations(
+        "# expect-error: enemy.murka:4: no: really\n\
+         # expect-runtime-error: sub/a.mpl:9: boom\n# expect-error: x y.murka:1: m\n",
+    );
+    assert_eq!(
+        exp.compile_errors,
+        vec![
+            ((Some("enemy.murka".to_owned()), 4), "no: really".to_owned()),
+            ((None, 3), "x y.murka:1: m".to_owned())
+        ]
+    );
+    assert_eq!(
+        exp.runtime_error,
+        Some(((Some("sub/a.mpl".to_owned()), 9), "boom".to_owned()))
+    );
 }

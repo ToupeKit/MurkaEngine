@@ -733,9 +733,10 @@ murka run <game_dir> [--size WxH] [--gles] [--debug-physics] [--save-dir DIR]
                      [--headless --frames N --fixed-dt S] [--continue-on-error]
                      [--no-timeout]
 murka check <game_dir>        compile all scripts and parse all scenes, print diagnostics
-murka script [--no-timeout] <file.murka>
-                              run a standalone MurkaPL file with only the core library
-                              (script timeout 5 s unless --no-timeout)
+murka script [--no-timeout] [--root <dir>] <file.murka>
+                              run a MurkaPL file (and the modules it imports) with only
+                              the core library (script timeout 5 s unless --no-timeout;
+                              project root: the file's folder unless --root)
 ```
 
 - `run` opens a winit window sized to the design resolution (scaled to fit the monitor), creates a
