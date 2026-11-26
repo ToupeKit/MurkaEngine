@@ -1,0 +1,7 @@
+log = []
+
+func after(seconds, label)
+    wait(seconds)
+    log.push(label)
+    return label
+end

@@ -111,6 +111,16 @@ impl<H> Vm<H> {
         receiver: Option<Value>,
         event: Value,
     ) -> Result<Value, ScriptError> {
+        let target = self.handler_target(handler, receiver)?;
+        self.reenter(host, target, &[event])
+    }
+
+    /// What running `handler` for `receiver` calls.
+    pub(super) fn handler_target(
+        &self,
+        handler: &EventHandler,
+        receiver: Option<Value>,
+    ) -> Result<Target, ScriptError> {
         let is_class = handler
             .owner
             .as_obj()
@@ -131,7 +141,7 @@ impl<H> Vm<H> {
                 });
             }
         };
-        self.reenter(host, target, &[event])
+        Ok(target)
     }
 
     /// Sets the function that starts smooth changes: `obj.p.smooth = targets..., seconds`

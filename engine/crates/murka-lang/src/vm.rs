@@ -17,15 +17,19 @@
 //! A script timeout (§21.6) skips every handler.
 //!
 //! Modules and imports live in [`modules`], the native interface (engine classes, engine
-//! modules, host objects and hooks) in [`native`], global variables in [`globals`], and
-//! event handler tables, smooth changes and statement-level calls in [`events`].
+//! modules, host objects and hooks) in [`native`], global variables in [`globals`],
+//! event handler tables, smooth changes and statement-level calls in [`events`], and fibers
+//! and `wait` in [`fibers`].
 
 mod events;
+mod fibers;
 mod globals;
 mod modules;
 mod native;
 
 pub use events::EventHandler;
+pub use fibers::{FiberId, FiberOwner, FiberResult, WaitRequest};
+use fibers::{FiberSlot, NoWait, ROOT_FIBER};
 
 pub use native::{
     HostNameHook, NativeCall, NativeClassDesc, NativeConstructFailed, NativeConstructor,
@@ -68,6 +72,8 @@ pub struct RuntimeError {
     pub(crate) error_value: Option<Value>,
     /// False for a script timeout.
     pub(crate) catchable: bool,
+    /// Not an error: the native asks to suspend the running fiber ([`Vm::suspend`]).
+    pub(crate) suspend: Option<WaitRequest>,
 }
 
 impl RuntimeError {
@@ -77,6 +83,7 @@ impl RuntimeError {
             trace: Vec::new(),
             error_value: None,
             catchable: true,
+            suspend: None,
         }
     }
 }
@@ -90,6 +97,7 @@ impl From<ScriptError> for RuntimeError {
             trace: e.trace,
             error_value: Some(e.error_value).filter(|v| !v.is_nil()),
             catchable: e.catchable,
+            suspend: None,
         }
     }
 }
@@ -104,6 +112,10 @@ pub(crate) enum Raise {
     Traced(Box<(String, Vec<TraceEntry>)>),
     /// A script timeout: skips every handler (§21.6). An empty trace means "here".
     Uncatchable(Box<(String, Vec<TraceEntry>)>),
+    /// Not an error: a native suspended the running fiber (§21.4). Only the outermost
+    /// dispatch loop of a resumed fiber receives it; the native's result (`nil`) is already
+    /// on the stack.
+    Suspend(WaitRequest),
 }
 
 impl From<String> for Raise {
@@ -114,7 +126,11 @@ impl From<String> for Raise {
 
 impl From<RuntimeError> for Raise {
     fn from(e: RuntimeError) -> Self {
-        if !e.catchable {
+        if e.suspend.is_some() {
+            // Only a native called by a call instruction may suspend (`call_native`); an
+            // engine hook (a getter, an operator, ...) returning the request gets an error.
+            Raise::Message("cannot wait here: only a function call can wait".to_owned())
+        } else if !e.catchable {
             Raise::Uncatchable(Box::new((e.message, e.trace)))
         } else if let Some(v) = e.error_value {
             Raise::Value(v)
@@ -194,9 +210,9 @@ pub struct VmConfig {
     /// Seed of the `random` module; `None` seeds from the clock (games differ per run,
     /// tests call `random.seed(n)`).
     pub random_seed: Option<u64>,
-    /// Longest a top-level call (one host call into the VM: a module's top-level code or one
-    /// engine callback) may run before an uncatchable "script timeout" error (§21.6).
-    /// `None` disables the check (exported games).
+    /// Longest a top-level call (one host call into the VM: a module's top-level code, one
+    /// engine callback, or one [`Vm::resume`] of a fiber) may run before an uncatchable
+    /// "script timeout" error (§21.6). `None` disables the check (exported games).
     pub script_timeout: Option<Duration>,
     /// The clock is read every this many backward jumps and calls.
     pub timeout_check_interval: u32,
@@ -253,8 +269,9 @@ struct TryHandler {
     handler_ip: usize,
 }
 
-/// One thread of script execution. v0.1 has exactly one; the struct exists so coroutines can
-/// be added later (§21.4).
+/// One thread of script execution (§21.1, §21.4). The running one is `Vm::fiber`; the
+/// others wait in `Vm::fibers` (suspended, or spawned and not started yet). The host's
+/// plain calls run on the root fiber, which is empty between calls.
 #[derive(Default)]
 struct Fiber {
     stack: Vec<Value>,
@@ -314,7 +331,17 @@ const ERROR_TRACE: usize = 2;
 pub struct Vm<H> {
     config: VmConfig,
     pub(crate) heap: Heap,
+    /// The running fiber (the root fiber when no spawned fiber runs).
     fiber: Fiber,
+    /// Spawned fibers by `FiberId` index; a running fiber's slot holds the parked root
+    /// fiber meanwhile.
+    fibers: Vec<FiberSlot>,
+    free_fibers: Vec<u32>,
+    /// Slot index of the running fiber ([`ROOT_FIBER`] for the root fiber); open upvalues
+    /// record it so a closure called on another fiber finds the variable (§21.2).
+    fiber_key: u32,
+    /// Why `wait` cannot suspend the running code (`None`: it can).
+    wait_block: Option<NoWait>,
     sources: SourceMap,
     natives: Vec<NativeEntry<H>>,
     prelude_names: Vec<String>,
@@ -394,6 +421,10 @@ impl<H> Vm<H> {
             config,
             heap,
             fiber: Fiber::default(),
+            fibers: Vec::new(),
+            free_fibers: Vec::new(),
+            fiber_key: ROOT_FIBER,
+            wait_block: None,
             sources: SourceMap::new(),
             natives: Vec::new(),
             prelude_names: Vec::new(),
@@ -866,17 +897,13 @@ impl<H> Vm<H> {
 
     /// Runs a full collection now. Same rule as [`Vm::collect_garbage_if_needed`].
     pub fn collect_garbage(&mut self) {
-        // The values of active `try` handlers' frames are on the stack; the handlers
-        // themselves hold only positions.
-        for &v in &self.fiber.stack {
-            self.heap.mark_value(v);
-        }
-        for frame in &self.fiber.frames {
-            self.heap.mark_ref(frame.closure);
-            self.heap.mark_ref(frame.module);
-        }
-        for &u in &self.fiber.open_upvalues {
-            self.heap.mark_ref(u);
+        mark_fiber(&mut self.heap, &self.fiber);
+        // Suspended and not yet started fibers are roots too (§21.4).
+        for slot in &self.fibers {
+            if let Some(entry) = &slot.entry {
+                mark_fiber(&mut self.heap, &entry.fiber);
+                entry.mark(&mut self.heap);
+            }
         }
         for &m in self.modules.values().chain(&self.loading) {
             self.heap.mark_ref(m);
@@ -920,6 +947,14 @@ impl<H> Vm<H> {
         name: &str,
         text: &str,
     ) -> Result<Value, MurkaError> {
+        self.check_source_size(name, text)?;
+        self.compile_graph(name, Some(name.to_owned()), Some(text))?;
+        let module = self.start_module(host, name)?;
+        Ok(Value::Obj(module))
+    }
+
+    /// The source size limit (§25) for text given by the host.
+    fn check_source_size(&self, name: &str, text: &str) -> Result<(), MurkaError> {
         if text.len() > self.config.max_source_bytes {
             return Err(MurkaError::Load {
                 path: name.to_owned(),
@@ -930,9 +965,7 @@ impl<H> Vm<H> {
                 ),
             });
         }
-        self.compile_graph(name, Some(name.to_owned()), Some(text))?;
-        let module = self.start_module(host, name)?;
-        Ok(Value::Obj(module))
+        Ok(())
     }
 
     /// Calls a function value with arguments, from the host or from a native.
@@ -981,9 +1014,20 @@ impl<H> Vm<H> {
                 .script_timeout
                 .and_then(|t| Instant::now().checked_add(t));
         }
+        // Only the outermost dispatch loop of a resumed fiber may suspend (§21.4); a reason
+        // set by the host or an import is kept.
+        let saved_block = self.wait_block.clone();
+        if saved_block.is_none() {
+            self.wait_block = Some(if top {
+                NoWait::NotFiber
+            } else {
+                NoWait::Native
+            });
+        }
         self.native_depth += 1;
         let result = self.call_inner(host, target, args);
         self.native_depth -= 1;
+        self.wait_block = saved_block;
         if top {
             self.deadline = None;
             self.run_finalizers(host);
@@ -1019,24 +1063,34 @@ impl<H> Vm<H> {
                 }
                 result
             }
-            Err(raise) => {
-                let error = match self.error_object(raise) {
-                    Ok(value) => self.script_error(value),
-                    Err((message, trace)) => ScriptError {
-                        error_value: Value::Nil,
-                        message,
-                        trace,
-                        catchable: false,
-                    },
-                };
-                let failed = self.failed_constructions(depth);
-                self.fiber.frames.truncate(depth);
-                self.drop_handlers(depth);
-                self.truncate_stack(base);
-                self.construction_failed(host, failed, error.error_value);
-                Err(error)
-            }
+            Err(raise) => Err(self.start_failed(host, raise, depth, base)),
         }
+    }
+
+    /// The error of a call from the host that failed before its first frame ran (a bad
+    /// callee, wrong arguments, a failed native); the stack is cut back to `base`.
+    fn start_failed(
+        &mut self,
+        host: &mut H,
+        raise: Raise,
+        depth: usize,
+        base: usize,
+    ) -> ScriptError {
+        let error = match self.error_object(raise) {
+            Ok(value) => self.script_error(value),
+            Err((message, trace)) => ScriptError {
+                error_value: Value::Nil,
+                message,
+                trace,
+                catchable: false,
+            },
+        };
+        let failed = self.failed_constructions(depth);
+        self.fiber.frames.truncate(depth);
+        self.drop_handlers(depth);
+        self.truncate_stack(base);
+        self.construction_failed(host, failed, error.error_value);
+        error
     }
 
     /// Calls the value below the top `argc` stack values.
@@ -1295,7 +1349,16 @@ impl<H> Vm<H> {
                 self.fiber.stack.push(result);
                 Ok(CallOutcome::Done)
             }
-            Err(e) => Err(e.into()),
+            Err(e) => match e.suspend {
+                // The call is complete (its value is `nil`); the fiber goes on after it
+                // when it is resumed.
+                Some(request) => {
+                    self.fiber.stack.truncate(base);
+                    self.fiber.stack.push(Value::Nil);
+                    Err(Raise::Suspend(request))
+                }
+                None => Err(e.into()),
+            },
         }
     }
 
@@ -1396,6 +1459,13 @@ impl<H> Vm<H> {
                 Err((message, trace))
             }
             Raise::Message(message) => Ok(self.new_error(message, Value::Nil, None)),
+            // `Vm::suspend` refuses outside the outermost loop of a resumed fiber, so this
+            // never happens.
+            Raise::Suspend(_) => Ok(self.new_error(
+                "internal error: a suspension outside a fiber".to_owned(),
+                Value::Nil,
+                None,
+            )),
             Raise::Traced(b) => {
                 let (message, trace) = *b;
                 Ok(self.new_error(message, Value::Nil, Some(trace)))
@@ -1744,7 +1814,11 @@ impl<H> Vm<H> {
             }
             Instr::GetUpvalue(i) => {
                 let v = match self.heap.get(self.upvalue_ref(closure, i)?) {
-                    Object::Upvalue(Upvalue::Open(at)) => self.fiber.stack[*at],
+                    Object::Upvalue(Upvalue::Open(f, at)) if *f == self.fiber_key => {
+                        self.fiber.stack[*at]
+                    }
+                    // A variable of a function that runs on a suspended fiber (§21.2).
+                    Object::Upvalue(Upvalue::Open(f, at)) => self.parked_slot(*f, *at)?,
                     Object::Upvalue(Upvalue::Closed(v)) => *v,
                     _ => return Err("internal error: bad upvalue".to_owned().into()),
                 };
@@ -1754,9 +1828,13 @@ impl<H> Vm<H> {
                 let v = self.pop();
                 let u = self.upvalue_ref(closure, i)?;
                 match self.heap.get_mut(u) {
-                    Object::Upvalue(Upvalue::Open(at)) => {
-                        let at = *at;
-                        self.fiber.stack[at] = v;
+                    Object::Upvalue(Upvalue::Open(f, at)) => {
+                        let (f, at) = (*f, *at);
+                        if f == self.fiber_key {
+                            self.fiber.stack[at] = v;
+                        } else {
+                            self.set_parked_slot(f, at, v)?;
+                        }
                     }
                     Object::Upvalue(Upvalue::Closed(slot)) => *slot = v,
                     _ => return Err("internal error: bad upvalue".to_owned().into()),
@@ -1979,7 +2057,7 @@ impl<H> Vm<H> {
 
     fn open_index(&self, u: GcRef) -> usize {
         match self.heap.get(u) {
-            Object::Upvalue(Upvalue::Open(at)) => *at,
+            Object::Upvalue(Upvalue::Open(_, at)) => *at,
             // Only open upvalues are in the open list.
             _ => usize::MAX,
         }
@@ -2000,7 +2078,9 @@ impl<H> Vm<H> {
             }
             insert_at -= 1;
         }
-        let u = self.heap.alloc(Object::Upvalue(Upvalue::Open(at)));
+        let u = self
+            .heap
+            .alloc(Object::Upvalue(Upvalue::Open(self.fiber_key, at)));
         self.fiber.open_upvalues.insert(insert_at, u);
         u
     }
@@ -3253,6 +3333,22 @@ impl<H> Vm<H> {
 }
 
 /// `5 s` or `250 ms`, for the timeout message.
+/// Marks what a fiber keeps alive: its stack (which holds the values of active `try`
+/// handlers' frames; the handlers themselves hold only positions), its frames and its open
+/// upvalues.
+fn mark_fiber(heap: &mut Heap, fiber: &Fiber) {
+    for &v in &fiber.stack {
+        heap.mark_value(v);
+    }
+    for frame in &fiber.frames {
+        heap.mark_ref(frame.closure);
+        heap.mark_ref(frame.module);
+    }
+    for &u in &fiber.open_upvalues {
+        heap.mark_ref(u);
+    }
+}
+
 fn describe_duration(d: Duration) -> String {
     if d.subsec_nanos() == 0 {
         format!("{} s", d.as_secs())

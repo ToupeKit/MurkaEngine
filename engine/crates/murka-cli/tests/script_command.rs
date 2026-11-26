@@ -203,3 +203,128 @@ fn imports_use_the_project_root_and_show_the_import_chain() {
         "{stderr}"
     );
 }
+
+#[test]
+fn wait_really_sleeps() {
+    // Three waits of 0.2 s and one of 0.1 s: the script takes at least 0.7 s.
+    let path = temp_script(
+        "wait_loop.murka",
+        "var n = 0\nwhile n < 3 do\n    wait(0.2)\n    n += 1\n    print(\"tick\", n)\nend\n\
+         func later()\n    wait(0.1)\n    return \"later\"\nend\nprint(later())\n",
+    );
+    let start = std::time::Instant::now();
+    let out = murka()
+        .arg("script")
+        .arg(&path)
+        .output()
+        .expect("run murka");
+    let elapsed = start.elapsed();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "tick 1\ntick 2\ntick 3\nlater\n"
+    );
+    assert!(
+        elapsed >= std::time::Duration::from_millis(700),
+        "{elapsed:?}"
+    );
+
+    // `--no-timeout` and `--root` still work with waits.
+    let out = murka()
+        .args(["script", "--no-timeout", "--root"])
+        .arg(Path::new(env!("CARGO_TARGET_TMPDIR")))
+        .arg(&path)
+        .output()
+        .expect("run murka");
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn wait_errors_name_their_line() {
+    let path = temp_script(
+        "wait_error.murka",
+        "print(\"a\")\nwait(0)\n[3, 1].sort(func(x)\n    wait(1)\n    return x\nend)\n",
+    );
+    let out = murka()
+        .arg("script")
+        .arg(&path)
+        .output()
+        .expect("run murka");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "a\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            ":4:5: runtime error: wait cannot be used in a function that is called by a built-in \
+             function (such as a sort key function or toString)"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn output_before_a_wait_appears_before_the_sleep_ends() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let path = temp_script(
+        "wait_flush.murka",
+        "print(\"before\")\nwait(1.5)\nprint(\"after\")\n",
+    );
+    let start = std::time::Instant::now();
+    let mut child = murka()
+        .arg("script")
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("run murka");
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read first line");
+    let first_at = start.elapsed();
+    assert_eq!(line, "before\n");
+    // The process is still sleeping: the line was not held back until exit.
+    assert!(
+        child.try_wait().expect("try_wait").is_none(),
+        "exited already at {first_at:?}"
+    );
+    assert!(
+        first_at < std::time::Duration::from_millis(1200),
+        "{first_at:?}"
+    );
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut rest).unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    assert_eq!(rest, "after\n");
+    assert!(
+        start.elapsed() >= std::time::Duration::from_millis(1500),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_busy_loop_after_a_wait_hits_the_timeout() {
+    // The timeout counts per resume: the wait itself is fine, the loop after it is not.
+    let path = temp_script(
+        "wait_then_busy.murka",
+        "print(\"start\")\nwait(0.1)\nprint(\"busy\")\nwhile true do end\n",
+    );
+    let start = std::time::Instant::now();
+    let out = murka()
+        .arg("script")
+        .arg(&path)
+        .output()
+        .expect("run murka");
+    let elapsed = start.elapsed();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "start\nbusy\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("runtime error"), "{stderr}");
+    assert!(stderr.to_lowercase().contains("time"), "{stderr}");
+    assert!(
+        elapsed >= std::time::Duration::from_secs(5)
+            && elapsed < std::time::Duration::from_secs(10),
+        "{elapsed:?}"
+    );
+}

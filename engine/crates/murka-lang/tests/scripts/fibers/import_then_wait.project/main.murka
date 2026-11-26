@@ -1,0 +1,6 @@
+# Functions of an imported file may wait when a fiber calls them.
+import "timers"
+print(timers.after(2, "two seconds"), frame())   # expect: two seconds 120
+spawn(timers.after, 1, "spawned")
+wait(1.5)
+print(timers.log)                                 # expect: ["two seconds", "spawned"]

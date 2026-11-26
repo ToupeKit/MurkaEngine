@@ -1,0 +1,44 @@
+# Where wait cannot suspend: a function called by a built-in function (it runs in a nested
+# loop), and bad arguments. These errors can be caught.
+xs = [3, 1, 2]
+try
+    xs.sort(func(x)
+        wait(1)
+        return x
+    end)
+catch e
+    print(e.message)
+end
+# expect: wait cannot be used in a function that is called by a built-in function (such as a sort key function or toString)
+
+class Slow
+    func toString()
+        wait
+        return "slow"
+    end
+end
+try
+    print(str(Slow()))
+catch e
+    print(e.message)
+end
+# expect: wait cannot be used in a function that is called by a built-in function (such as a sort key function or toString)
+
+func tryWait(v)
+    try
+        wait(v)
+        return "waited"
+    catch e
+        return e.message
+    end
+end
+print(tryWait(-1))          # expect: wait() cannot wait a negative time (-1 seconds)
+print(tryWait(-0.5))        # expect: wait() cannot wait a negative time (-0.5 seconds)
+print(tryWait(math.nan))    # expect: wait() expects a number of seconds, got nan
+print(tryWait(math.inf))    # expect: wait() needs a finite number of seconds
+print(tryWait("2"))         # expect: wait() expects a number of seconds, got string
+print(tryWait(nil))         # expect: wait() expects a number of seconds, got nil
+print(tryWait(true))        # expect: wait() expects a number of seconds, got bool
+print(frame())              # expect: 0
+print(tryWait(0))           # expect: waited
+print(frame())              # expect: 1

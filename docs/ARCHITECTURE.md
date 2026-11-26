@@ -295,7 +295,8 @@ An error that escapes a callback is logged with message and trace (`file:line`).
 - **Exported game**: log and continue (the failing callback is skipped for that frame).
   (Decided by the user, §20 D9.)
 
-The script timeout (`docs/murkapl.md` §21.6) is **5 s per top-level script call in editor runs**
+The script timeout (`docs/murkapl.md` §21.6) is **5 s per top-level script call (or per resume of
+a waiting fiber) in editor runs**
 (and in desktop `murka run` unless `--no-timeout`), and **disabled in exported games** (§20 D10).
 A timeout is reported like any other uncaught script error.
 
@@ -736,7 +737,8 @@ murka check <game_dir>        compile all scripts and parse all scenes, print di
 murka script [--no-timeout] [--root <dir>] <file.murka>
                               run a MurkaPL file (and the modules it imports) with only
                               the core library (script timeout 5 s unless --no-timeout;
-                              project root: the file's folder unless --root)
+                              project root: the file's folder unless --root); the file's
+                              top level runs on a fiber and wait(seconds) sleeps
 ```
 
 - `run` opens a winit window sized to the design resolution (scaled to fit the monitor), creates a
@@ -848,8 +850,9 @@ Notes:
   arithmetic, explicit type checks, no interpreter-dependent behavior), so an ahead-of-time
   translator (bytecode → C or Rust, compiled on a desktop) or a JIT stays possible. On-device AOT
   is unlikely (no toolchain on the phone), so the VM remains the primary execution path.
-- **Coroutines**: the VM's `Fiber` struct exists from the start (`docs/murkapl.md` §21.4). The
-  engine API's `wait(seconds)` makes them a v1 feature (milestone M4.6).
+- **Coroutines**: the VM has fibers and `wait(seconds)` (milestone M4.6, `docs/murkapl.md`
+  §21.4, §24.10); the host spawns, resumes and cancels them. Script-level coroutines
+  (`yield`, creating fibers from scripts) stay possible later on the same mechanism.
 - **Hot reload**: modules are addressed by path, and node state lives in instances with named
   fields, which makes reloading a script in a running game feasible later.
 

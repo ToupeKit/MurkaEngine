@@ -1,0 +1,22 @@
+# The same function may run on several fibers at once (an event handler started again while
+# an earlier run still waits): each run has its own locals.
+func onTap(n)
+    var mine = n * 10
+    wait(1)
+    print("tap", n, mine, frame())
+end
+
+spawn(onTap, 1)
+wait(0.5)
+spawn(onTap, 2)
+wait(0.25)
+spawn(onTap, 3)
+# expect: tap 1 10 60
+# expect: tap 2 20 90
+# expect: tap 3 30 105
+
+# The top-level fiber may wait for the others with a loop.
+while fiberCount() > 1 do
+    wait
+end
+print("all done", fiberCount(), frame())  # expect: all done 1 105

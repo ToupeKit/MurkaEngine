@@ -1,0 +1,29 @@
+var counter = 0
+func inc()
+    counter = counter + 1
+end
+func w(tag)
+    var n = 0
+    local = func()
+        n = n + 1
+        return n
+    end
+    while true do
+        wait
+        print(tag, local())
+        if frame() > 3 then
+            return
+        end
+    end
+end
+h = spawn(w, "a")
+h2 = spawn(w, "b")
+wait
+cancel(h)
+wait(0.2)
+print(cancel(h), cancel(h2), fiberCount())
+# expect: b 1
+# expect: b 2
+# expect: b 3
+# expect: b 4
+# expect: false false 1

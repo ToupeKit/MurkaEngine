@@ -27,13 +27,168 @@
 //! `expect-runtime-error` may name another file of the project before the line:
 //! `# expect-error: enemy.murka:3: message`. Without a file name they mean the entry file.
 //!
+//! **Fibers and `wait`** (`docs/murkapl.md` §21.4): the entry file's top-level code runs on a
+//! fiber with a virtual clock of 60 frames per second, so `wait(seconds)` resolves at once.
+//! `wait(s)` wakes the fiber after `max(1, ceil(s * 60))` frames; fibers that wake in the
+//! same frame run in the order they were scheduled. The test host adds these natives:
+//! `spawn(f, args...)` and `spawnOwned(owner, f, args...)` start `f` on a new fiber in the
+//! current frame (after the running one) and return a handle (an int); `cancel(handle)` and
+//! `cancelOwner(owner)` cancel fibers; `frame()` is the current frame number, `now()` the
+//! time in seconds, `fiberCount()` the number of live fibers. The test runs until no fiber
+//! is left; an uncaught error in any fiber ends it like an error of the entry file.
+//!
 //! Run one test only with `MURKA_SCRIPT=<substring> cargo test -p murka-lang --test scripts`.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use murka_lang::{BufferSink, GcConfig, LineInput, MemoryLoader, MurkaError, Vm, VmConfig};
+use murka_lang::{
+    BufferSink, FiberId, FiberOwner, FiberResult, GcConfig, LineInput, MemoryLoader, MurkaError,
+    RuntimeError, Value, Vm, VmConfig,
+};
+
+/// Virtual frames per second of the test scheduler.
+const FPS: f64 = 60.0;
+/// A test that is still running after this many virtual frames (about 4.6 hours) fails.
+const MAX_FRAMES: u64 = 1_000_000;
+
+/// The test host: a scheduler with a virtual clock.
+#[derive(Default)]
+struct Sched {
+    frame: u64,
+    /// (wake-up frame, order, fiber).
+    queue: Vec<(u64, u64, FiberId)>,
+    order: u64,
+    /// Fibers by script handle.
+    handles: Vec<FiberId>,
+}
+
+impl Sched {
+    fn schedule(&mut self, fiber: FiberId, frame: u64) {
+        self.order += 1;
+        self.queue.push((frame, self.order, fiber));
+    }
+
+    fn next(&mut self) -> Option<(u64, FiberId)> {
+        let i = (0..self.queue.len()).min_by_key(|&i| (self.queue[i].0, self.queue[i].1))?;
+        let (frame, _, fiber) = self.queue.swap_remove(i);
+        Some((frame, fiber))
+    }
+}
+
+/// Frames until a fiber that waits `seconds` wakes up (at least the next frame).
+fn wait_frames(seconds: f64) -> u64 {
+    // The small bias keeps `0.1 * 60` (6.000000000000001) at 6 frames.
+    ((seconds * FPS - 1e-9).ceil() as u64).max(1)
+}
+
+fn int_arg(vm: &Vm<Sched>, func: &str, v: Value) -> Result<i64, RuntimeError> {
+    match v {
+        Value::Int(i) => Ok(i),
+        _ => Err(RuntimeError::new(format!(
+            "{func}() expects an int, got {}",
+            vm.type_name(v)
+        ))),
+    }
+}
+
+fn spawn_fiber(
+    vm: &mut Vm<Sched>,
+    host: &mut Sched,
+    owner: u64,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let fiber = vm.spawn_call(args[0], &args[1..], FiberOwner(owner));
+    host.schedule(fiber, host.frame);
+    host.handles.push(fiber);
+    Ok(Value::Int(host.handles.len() as i64 - 1))
+}
+
+fn native_spawn(
+    vm: &mut Vm<Sched>,
+    host: &mut Sched,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    spawn_fiber(vm, host, 0, args)
+}
+
+fn native_spawn_owned(
+    vm: &mut Vm<Sched>,
+    host: &mut Sched,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let owner = int_arg(vm, "spawnOwned", args[0])?;
+    spawn_fiber(vm, host, owner as u64, &args[1..])
+}
+
+fn native_cancel(
+    vm: &mut Vm<Sched>,
+    host: &mut Sched,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let handle = int_arg(vm, "cancel", args[0])?;
+    let fiber = usize::try_from(handle)
+        .ok()
+        .and_then(|h| host.handles.get(h).copied())
+        .ok_or_else(|| RuntimeError::new("cancel(): unknown fiber handle"))?;
+    Ok(Value::Bool(vm.cancel_fiber(fiber)))
+}
+
+fn native_cancel_owner(
+    vm: &mut Vm<Sched>,
+    _: &mut Sched,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let owner = int_arg(vm, "cancelOwner", args[0])?;
+    Ok(Value::Int(
+        vm.cancel_fibers_of(FiberOwner(owner as u64)) as i64
+    ))
+}
+
+fn native_frame(_: &mut Vm<Sched>, host: &mut Sched, _: &[Value]) -> Result<Value, RuntimeError> {
+    Ok(Value::Int(host.frame as i64))
+}
+
+fn native_now(_: &mut Vm<Sched>, host: &mut Sched, _: &[Value]) -> Result<Value, RuntimeError> {
+    Ok(Value::Float(host.frame as f64 / FPS))
+}
+
+fn native_fiber_count(
+    vm: &mut Vm<Sched>,
+    _: &mut Sched,
+    _: &[Value],
+) -> Result<Value, RuntimeError> {
+    Ok(Value::Int(vm.fiber_count() as i64))
+}
+
+/// Runs the entry module on a fiber, and every fiber it spawns, until none is left.
+fn run_fibers(vm: &mut Vm<Sched>, host: &mut Sched, entry: &str) -> Result<(), MurkaError> {
+    let (_, main) = vm.spawn_module(entry, FiberOwner(0))?;
+    host.schedule(main, 0);
+    while let Some((frame, fiber)) = host.next() {
+        host.frame = host.frame.max(frame);
+        if host.frame > MAX_FRAMES {
+            return Err(MurkaError::Load {
+                path: entry.to_owned(),
+                message: format!("still running after {MAX_FRAMES} virtual frames"),
+            });
+        }
+        // A fiber cancelled while it waited is skipped.
+        if !vm.fiber_exists(fiber) {
+            continue;
+        }
+        match vm.resume(host, fiber) {
+            FiberResult::Finished(_) | FiberResult::Cancelled => {}
+            FiberResult::Suspended(request) => {
+                host.schedule(fiber, host.frame + wait_frames(request.seconds));
+            }
+            FiberResult::Failed(error) => return Err(MurkaError::Runtime(error)),
+        }
+        vm.collect_garbage_if_needed();
+    }
+    Ok(())
+}
 
 /// Where an expected error is: a file of the project (`None`: the entry file) and a line.
 type Place = (Option<String>, u32);
@@ -160,7 +315,7 @@ impl TestCase {
 fn run_script(case: &TestCase, exp: &Expectations, stress: bool) -> Vec<String> {
     let name = case.entry.as_str();
     let mut problems = Vec::new();
-    let mut vm: Vm<()> = Vm::new(VmConfig {
+    let mut vm: Vm<Sched> = Vm::new(VmConfig {
         gc: GcConfig {
             stress,
             ..GcConfig::default()
@@ -175,8 +330,16 @@ fn run_script(case: &TestCase, exp: &Expectations, stress: bool) -> Vec<String> 
         loader.insert(path.as_str(), text.as_str());
     }
     vm.set_loader(Box::new(loader));
+    vm.register_native("spawn", 1, None, native_spawn);
+    vm.register_native("spawnOwned", 2, None, native_spawn_owned);
+    vm.register_native("cancel", 1, Some(1), native_cancel);
+    vm.register_native("cancelOwner", 1, Some(1), native_cancel_owner);
+    vm.register_native("frame", 0, Some(0), native_frame);
+    vm.register_native("now", 0, Some(0), native_now);
+    vm.register_native("fiberCount", 0, Some(0), native_fiber_count);
 
-    let result = vm.load_module(&mut (), name);
+    let mut host = Sched::default();
+    let result = run_fibers(&mut vm, &mut host, name);
     // Any script that started running allocated its module, so stress mode must have
     // collected at least once; otherwise the stress run tested nothing.
     let started = !matches!(

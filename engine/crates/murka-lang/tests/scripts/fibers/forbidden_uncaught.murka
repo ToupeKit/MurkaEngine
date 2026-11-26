@@ -1,0 +1,8 @@
+# An uncaught wait error inside a sort key function points at the wait.
+func key(x)
+    wait(1)                 # expect-runtime-error: wait cannot be used in a function that is called by a built-in function (such as a sort key function or toString)
+    return x
+end
+print("before")             # expect: before
+[2, 1].sort(key)
+print("not reached")

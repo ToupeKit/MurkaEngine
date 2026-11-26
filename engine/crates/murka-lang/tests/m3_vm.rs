@@ -229,3 +229,23 @@ fn error_objects_survive_native_reentry_from_the_host() {
     let functions: Vec<&str> = e.trace.iter().map(|t| t.function.as_str()).collect();
     assert_eq!(functions, vec!["bad", "run"]);
 }
+
+#[test]
+fn builtin_hiding_a_script_member_warns_at_the_use_site() {
+    let (mut vm, out) = vm_with(VmConfig::default());
+    vm.run_source(
+        &mut (),
+        "q.murka",
+        "class Q\n    func wait(x) return x end\n    func go()\n        print(type(1), self.wait(2))\n    end\nend\n\
+         class R\n    func wait(x) return x end\n    func go() print(wait(3)) end\nend\nQ().go()\n",
+    )
+    .unwrap();
+    assert_eq!(out.contents(), "int 2\n");
+    let warnings = vm.take_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].loc.line, 9);
+    assert_eq!(
+        warnings[0].message,
+        "'wait' here is the built-in wait, not the method R.wait: write self.wait to use the method"
+    );
+}

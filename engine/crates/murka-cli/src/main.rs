@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use murka_lang::{MurkaError, SourceLoader, StdinInput, Vm, VmConfig, render_diagnostics};
+use murka_lang::{
+    FiberId, FiberOwner, FiberResult, MurkaError, SourceLoader, StdinInput, Vm, VmConfig,
+    render_diagnostics,
+};
 
 // Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
 use murka_audio as _;
@@ -21,6 +24,11 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Script timeout of desktop runs (docs/ARCHITECTURE.md §6.4, docs/murkapl.md §21.6).
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The shortest `wait` of `murka script`: one frame at 60 Hz, as in a game, where waiting
+/// code wakes up at the next frame at the earliest (so `while true do wait() end` does not
+/// spin).
+const FRAME: Duration = Duration::from_nanos(16_666_667);
+
 const USAGE: &str = "\
 Usage:
   murka run <game_dir>         run a game in a window
@@ -31,7 +39,8 @@ Usage:
                                found next to the importing file, then in the project
                                root (--root, default: the file's folder); with --root,
                                every script in the root is indexed (globals and classes
-                               of files that are not imported)
+                               of files that are not imported); wait(seconds)
+                               really sleeps
   murka --version              print the version
   murka --help                 print this help";
 
@@ -265,8 +274,9 @@ fn project_entry(path: &Path, root: Option<&Path>) -> Result<(PathBuf, String), 
 
 /// `murka script <file>`: runs a MurkaPL file (and the modules it imports) with only the core
 /// library. Output of `print` goes to stdout, `input()` reads stdin, warnings, diagnostics
-/// and runtime errors go to stderr (exit code 1 on errors). The top-level code may run for
-/// at most [`SCRIPT_TIMEOUT`] unless `timeout` is false.
+/// and runtime errors go to stderr (exit code 1 on errors). The top-level code runs on a
+/// fiber, so `wait(seconds)` works (it sleeps); it may run for at most [`SCRIPT_TIMEOUT`]
+/// between two waits unless `timeout` is false.
 fn run_script(path: &Path, timeout: bool, root: Option<&Path>) -> ExitCode {
     let (root_dir, entry) = match project_entry(path, root) {
         Ok(found) => found,
@@ -288,9 +298,10 @@ fn run_script(path: &Path, timeout: bool, root: Option<&Path>) -> ExitCode {
     let entry_name = loader.display_name(&entry);
     vm.set_loader(Box::new(loader));
     vm.set_input(Box::new(StdinInput));
-    let result = vm.load_module(&mut (), &entry);
-    // Warnings come from compilation, so they are shown before any runtime error.
+    let result = vm.spawn_module(&entry, FiberOwner::default());
+    // Warnings come from compilation, so they are shown before the script runs.
     eprint!("{}", render_diagnostics(&vm.take_warnings(), vm.sources()));
+    let result = result.and_then(|(_, fiber)| run_fiber(&mut vm, fiber, &mut std::thread::sleep));
     match result {
         Ok(_) => ExitCode::SUCCESS,
         // A load error of the entry file names it as the user typed it.
@@ -301,6 +312,29 @@ fn run_script(path: &Path, timeout: bool, root: Option<&Path>) -> ExitCode {
         Err(error) => {
             eprint!("{}", error.render(vm.sources()));
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Resumes the script's fiber until it ends, calling `sleep` for every `wait` (at least one
+/// [`FRAME`]).
+fn run_fiber(
+    vm: &mut Vm<()>,
+    fiber: FiberId,
+    sleep: &mut impl FnMut(Duration),
+) -> Result<(), MurkaError> {
+    loop {
+        match vm.resume(&mut (), fiber) {
+            FiberResult::Finished(_) | FiberResult::Cancelled => return Ok(()),
+            FiberResult::Failed(error) => return Err(MurkaError::Runtime(error)),
+            FiberResult::Suspended(request) => {
+                // What the script printed shows before it sleeps.
+                vm.flush_output();
+                vm.collect_garbage_if_needed();
+                // A wait too long for a `Duration` sleeps "forever".
+                let time = Duration::try_from_secs_f64(request.seconds).unwrap_or(Duration::MAX);
+                sleep(time.max(FRAME));
+            }
         }
     }
 }
@@ -465,5 +499,34 @@ mod tests {
         assert_eq!(murka_runtime::VERSION, VERSION);
         assert_eq!(murka_core::VERSION, VERSION);
         assert_eq!(murka_audio::VERSION, VERSION);
+    }
+
+    #[test]
+    fn script_waits_sleep() {
+        let mut vm: Vm<()> = Vm::new(VmConfig::default());
+        let out = murka_lang::BufferSink::new();
+        vm.set_output(Box::new(out.clone()));
+        let (_, fiber) = vm
+            .spawn_source(
+                "main.murka",
+                "print(1)\nwait(0.5)\nprint(2)\nwait\nwait(1e300)\nprint(3)\n",
+                FiberOwner::default(),
+            )
+            .unwrap();
+        let mut slept = Vec::new();
+        run_fiber(&mut vm, fiber, &mut |d| slept.push(d)).unwrap();
+        assert_eq!(
+            slept,
+            vec![Duration::from_millis(500), FRAME, Duration::MAX]
+        );
+        assert_eq!(out.contents(), "1\n2\n3\n");
+
+        let (_, fiber) = vm
+            .spawn_source("bad.murka", "wait(1)\nx = nil + 1\n", FiberOwner::default())
+            .unwrap();
+        match run_fiber(&mut vm, fiber, &mut |_| {}) {
+            Err(MurkaError::Runtime(e)) => assert_eq!(e.trace[0].loc.line, 2),
+            other => panic!("expected a runtime error, got {other:?}"),
+        }
     }
 }

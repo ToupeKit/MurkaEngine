@@ -28,7 +28,8 @@
 //! event handler tables, keywords as member names, and `global` variables. M4.5 (part B) adds
 //! the [`ProjectIndex`] over every file of a project, known object and sound names, optional
 //! `self`, the host's default base class, class-body property lines and callbacks that never
-//! hide built-ins (see [`HostInfo`]).
+//! hide built-ins (see [`HostInfo`]). M4.6 adds fibers and `wait(seconds)`: the host spawns,
+//! resumes and cancels fibers ([`Vm::spawn_call`], [`Vm::resume`], [`FiberResult`]).
 
 #![forbid(unsafe_code)]
 
@@ -70,9 +71,9 @@ pub use resolver::{
 pub use source::{SourceFile, SourceId, SourceLoc, SourceMap, Span};
 pub use value::{GcRef, Value};
 pub use vm::{
-    CALLBACK_NAMES, EventHandler, HostNameHook, NativeClassDesc, NativeConstructFailed, NativeFn,
-    NativeHooks, NativeMethod, NativeOp, NativeProperty, NativeRef, RootHandle, RuntimeError, Vm,
-    VmConfig,
+    CALLBACK_NAMES, EventHandler, FiberId, FiberOwner, FiberResult, HostNameHook, NativeClassDesc,
+    NativeConstructFailed, NativeFn, NativeHooks, NativeMethod, NativeOp, NativeProperty,
+    NativeRef, RootHandle, RuntimeError, Vm, VmConfig, WaitRequest,
 };
 
 /// Version of this crate (shared by the whole workspace).

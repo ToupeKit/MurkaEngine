@@ -132,8 +132,9 @@ fn fnv1a(bytes: &[u8]) -> u32 {
 /// How a closure finds one captured variable (`docs/murkapl.md` §21.2).
 #[derive(Clone, Copy, Debug)]
 pub enum Upvalue {
-    /// The variable still lives on the fiber stack at this absolute index.
-    Open(usize),
+    /// The variable still lives on a fiber stack: the fiber's slot (`Vm::fiber_key`, the
+    /// root fiber has its own key) and the absolute stack index.
+    Open(u32, usize),
     /// The variable's frame (or `for` iteration) ended; the value moved here.
     Closed(Value),
 }
@@ -817,7 +818,7 @@ impl Heap {
                     children.extend(c.upvalues.iter().map(|&u| Value::Obj(u)));
                 }
                 // An open upvalue's variable is on the stack, which is a root.
-                Object::Upvalue(Upvalue::Open(_)) => {}
+                Object::Upvalue(Upvalue::Open(..)) => {}
                 Object::Upvalue(Upvalue::Closed(v)) => children.push(*v),
                 Object::Module(m) => {
                     children.extend_from_slice(&m.vars);

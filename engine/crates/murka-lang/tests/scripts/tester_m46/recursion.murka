@@ -1,0 +1,19 @@
+func deep(n)
+    if n == 0 then
+        wait(1)
+        return 0
+    end
+    return 1 + deep(n - 1)
+end
+print(deep(900))  # expect: 900
+func inf(n)
+    if n == 0 then
+        wait
+    end
+    return inf(n + 1)
+end
+try
+    inf(1)
+catch e
+    print(e.message)  # expect: stack overflow (more than 1000 nested calls)
+end

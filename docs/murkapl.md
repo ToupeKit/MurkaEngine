@@ -11,9 +11,9 @@ Code lives in `engine/crates/murka-lang` (see `docs/ARCHITECTURE.md`).
 > (part A: camelCase core names, statement-level calls, multi-value lists, `.smooth`, event
 > handler declarations, keywords after `.`, `global`, `static` unreserved; part B: the project
 > index, known object and sound names, optional `self`, the host's default base class,
-> class-body property lines, callbacks that never hide built-ins) are implemented and described
-> in the sections below; the rest (`wait`, range checks) are listed in section 16.1 and are
-> **not implemented yet**. No part of the language or VM depends on specific API names.
+> class-body property lines, callbacks that never hide built-ins) and of milestone M4.6 (fibers
+> and `wait`, §21.4) are implemented and described in the sections below; the rest (range
+> checks) is listed in section 16.1 and is **not implemented yet**. No part of the language or VM depends on specific API names.
 
 User decisions reflected in this spec (see `docs/ARCHITECTURE.md` §20.2): 0-based indexing,
 `import` binds a module object (plus `from ... import`), objects are created with `Player()`,
@@ -791,6 +791,10 @@ end
   a new variable` (for a built-in that is not a member: `cannot assign to the built-in name
   'print' inside a method: write var print = ... for a new variable`). A module variable or a
   global named like a built-in hides it as before.
+  Reading or calling a built-in name in a method of a class that declares a method or field of
+  the same name compiles with a warning (`'wait' here is the built-in wait, not the method
+  Q.wait: write self.wait to use the method`); engine-base properties such as `type` give no
+  warning.
 - Compile errors for stores: `cannot assign to 'jump': it is a method of Cube`, `cannot assign
   to constant 'K'`, `cannot assign to 'isGrounded': it is a read-only property of Cube`.
 - A parent the compiler cannot find (for example a class value made at run time) adds no
@@ -1045,7 +1049,7 @@ project only when `--root` is given; a single file is not a project.
 Always available, can be shadowed by module or local names:
 
 `print(...)`, `input(prompt = "")`, `len(x)`, `str(x)`, `int(x)`, `float(x)`, `type(x)`,
-`range(...)`, `assert(cond, msg)`, `Error`, and the core library modules `math` (with `pi`,
+`range(...)`, `assert(cond, msg)`, `wait(seconds = 0)` (§21.4), `Error`, and the core library modules `math` (with `pi`,
 `sqrt`, `sin`, `floor`, `clamp`, `lerp`, ...), `string` helpers, and `random` (seedable).
 
 `math.min`/`math.max` return the first of equal arguments and NaN if any argument is NaN; `math.clamp` returns NaN for a NaN value and raises `clamp bounds must not be nan` for a NaN bound. `len(range(...))` raises `range is too long` if the count does not fit in an int (iteration still works).
@@ -1104,8 +1108,8 @@ be a call, a member access or a name (§6.2).
 
 ## 16. Not in v0.1 (reserved or later)
 
-Coroutines/`await`/`yield` (the VM design keeps this possible, section 21.4; `wait` comes with
-M4.6), `match`, `enum`, signals in the language, static methods (with a syntax other than
+Coroutines/`await`/`yield` as language features (the VM has fibers and `wait`, section 21.4,
+but scripts cannot create or resume fibers themselves), `match`, `enum`, signals in the language, static methods (with a syntax other than
 `static`),
 operator overloading for user classes, typed containers, return types, named and variadic
 arguments, iterator protocol for user classes, Unicode identifiers, format specifiers.
@@ -1122,11 +1126,11 @@ keywords as member names (§2.3), L10 `global` (§4.5, §24.8), L11 `static` unr
 statement-level calls (§6.2), L13 camelCase core names (§9.3, §10.1, §11.2, §21.3); part B — L1
 project index (§13.6), L2 known object and sound names (§4.6), L3 optional `self` (§4.1, §9.4),
 L4 default base class (§9.3), L5 class-body property lines (§9.5), L16 callbacks never hide
-built-ins (§8.2), see also §24.9. Still to implement:
+built-ins (§8.2), see also §24.9. **Implemented in M4.6**: L14 fibers and `wait(seconds)`
+(§14, §21.1, §21.4, §21.6, §24.10). Still to implement:
 
 | Id | Change | Affects | Milestone |
 |----|--------|---------|-----------|
-| L14 | Fibers: one per host entry, suspending natives (`wait(seconds)`), host scheduling API | §21.1, §21.4, §21.6 | M4.6 |
 | L15 | Compile-time range checks for literal values stored into engine properties | §5.2 | M5 |
 
 ---
@@ -1320,8 +1324,15 @@ struct CallFrame { closure: GcRef, ip: u32, base: u32 }
 - Call depth limit (default 1000, configurable) raises a catchable "stack overflow" error before the
   Rust stack is at risk. Native → script → native re-entry uses a nested dispatch loop and counts
   toward the limit.
-- v0.1 has one fiber per VM. The `Fiber` struct exists from the start so coroutines can be added
-  later (section 21.4).
+- Resolved in M4.6: a VM has many fibers (section 21.4). The running one is `Vm::fiber`, so the
+  dispatch loop reads the stack and frames exactly as before (no per-instruction cost); a
+  resume swaps the fiber in and out (a move of a few `Vec` headers). The host's plain calls
+  (`Vm::call`, `load_module`, ...) run on the **root fiber**, which is empty between calls.
+  Native re-entry runs on the fiber of the native's caller. The call depth limit counts per
+  fiber.
+- Open upvalues record the fiber they point into (`Upvalue::Open(fiber, index)`): a closure
+  made on one fiber may be called on another while the first is suspended, and both see the
+  same variable. When a fiber ends or is cancelled its open upvalues are closed.
 
 ### 21.2 Closures and upvalues
 
@@ -1356,16 +1367,54 @@ Lua-style: an upvalue is "open" (points at a stack slot) while the enclosing fun
   3 find them, and script subclasses copy them); engine properties are looked up in step 4,
   then the class's dynamic member hook. `Instance.native` holds the engine class id and handle.
 
-### 21.4 Future: coroutines
+### 21.4 Fibers and `wait` (M4.6)
 
-Coroutines (for `wait(1.0)`-style game logic) would be one `Fiber` per coroutine, resumed by the
-engine each frame. As in Lua, a fiber cannot yield across a native call frame; the design keeps
-native re-entry explicit so this rule can be enforced.
+`wait(seconds)` (`docs/engine-api.md` §9) pauses the running piece of code and lets the game go
+on; after the time it continues on the next line. It is a prelude native:
 
-Proposed (`docs/engine-api.md` §9, milestone M4.6): the engine runs every entry (scene-script top
-level, `ready`, each event handler call) on its own fiber; `wait(seconds)` is a native that
-suspends the current fiber; `update`/`physicsUpdate`/`draw`/`input`, module imports and nested
-native calls cannot suspend (error). The script timeout (21.6) applies per resume.
+- `wait`, `wait()` and `wait(0)` wait until the next frame; `wait(2)` and `wait(0.5)` wait that
+  many seconds (game time: the engine applies `game.timeScale` and `game.paused`). The call's
+  value is `nil`.
+- A negative time (`wait() cannot wait a negative time (-1 seconds)`), NaN (`wait() expects a
+  number of seconds, got nan`), infinity (`wait() needs a finite number of seconds`) and
+  non-numbers (`wait() expects a number of seconds, got string`) are catchable runtime errors.
+- `try`/`catch`/`finally` blocks, locals, loops and the call chain all survive a wait.
+
+**Where code can wait.** The host runs every entry that may wait on its own **fiber** (the engine:
+the scene script's top level, `ready()`, each event handler call; `murka script`: the file's top
+level). Code called from there (functions, methods, constructors) may wait. A fiber suspends
+only in its own outermost dispatch loop. As in Lua, it cannot suspend across a native call frame
+(the native's Rust stack cannot be saved), so these are runtime errors at the `wait` call:
+
+| Where | Message |
+|-------|---------|
+| a function called by a native (a `sort` key function, `toString` called by `str()`, an engine method calling a script override) | `wait cannot be used in a function that is called by a built-in function (such as a sort key function or toString)` |
+| the top-level code of an imported file (also `Vm::load_module`/`run_source`) | `wait does not work while a file is being imported` |
+| an entry the host marked with `Vm::without_wait` (`update(dt)`, `physicsUpdate(dt)`, `draw()`, `input(event)`) | the host's message, e.g. `wait does not work in update(dt); use a timer or call a function from ready()` |
+| a plain host call (`Vm::call`) | `wait cannot be used here: this code was not started as a fiber` |
+
+A host reason wins over the nested-call rule (a sort key function inside `update` reports the
+`update` message).
+
+**Scheduling is the host's.** `Vm::resume` returns `Suspended(WaitRequest { seconds })`; the host
+decides when to resume (the engine wakes fibers in the ANIMATE step of a frame; `murka script`
+sleeps, at least one 60 Hz frame). Several fibers may run the same function at once (an event
+handler started again while an earlier run waits), each with its own locals.
+
+**Cancelling.** The host gives each fiber an opaque owner tag (`FiberOwner`, e.g. an object or
+scene id) and cancels fibers one by one or by owner when the object is destroyed or the scene
+ends. A cancelled fiber is dropped at once: **its `finally` blocks do not run** (engine-api.md
+§9). Closures that captured its locals keep the last values. A fiber cancelled while it runs (a
+native cancels its own caller, e.g. an object destroys itself in its handler) goes on until its
+next `wait` and is dropped there; its `resume` returns `Cancelled`.
+
+**Module fibers.** `Vm::spawn_module`/`spawn_source` run a module's top-level code on a fiber.
+The module is registered at once and stays "loading" while its code waits (an importer sees the
+names defined so far; others are an import-cycle style "not defined yet" error); it is loaded
+when the fiber finishes or is cancelled and is forgotten if the fiber fails.
+
+**GC.** Suspended and not yet started fibers are roots (their stacks, frames, open upvalues and
+start values). Values a fiber returns or the `Error` object of a failed fiber are not rooted.
 
 ### 21.5 Type locks at runtime
 
@@ -1381,7 +1430,8 @@ To protect the editor from `while true do end`, the VM counts instructions on ba
 calls. Every N (for example 65 536) it checks a deadline set by the host for the current top-level
 call. Exceeding it raises a "script timeout" error.
 
-Decided values: **5 s** per top-level call (one engine callback, or one module's top-level code) in
+Decided values: **5 s** per top-level call (one engine callback, one module's top-level code, or
+one resume of a fiber: the time a fiber spends waiting does not count) in
 **editor runs** and desktop `murka run`; **disabled in exported games**. The check is cheap (one
 counter decrement per backward jump or call) and costs nothing when disabled (the host sets no
 deadline).
@@ -1394,7 +1444,9 @@ Resolved in M3: the host sets the limit with `VmConfig::script_timeout` (or
 `Vm::set_script_timeout`); the deadline starts when a call from the host enters the VM (native
 re-entry belongs to the same call). The clock is read every `VmConfig::timeout_check_interval`
 backward jumps and calls (65 536). The error has `ScriptError::catchable == false`. `murka
-script` uses 5 s unless `--no-timeout` is given.
+script` uses 5 s unless `--no-timeout` is given. Resolved in M4.6: `Vm::resume` starts a new
+deadline for each resume, so `while true do ... wait(1) end` never times out, while a loop
+without `wait` times out in its resume and ends the fiber.
 
 ## 22. Diagnostics
 
@@ -1610,6 +1662,54 @@ end
   initializer in body order. No new instructions: members are `GetField`/`SetField`/`Invoke` on
   `self`, object names `GetHostName`, a class with the default base gets its parent with
   `GetPrelude`.
+
+### 24.10 Implemented in M4.6 (fibers)
+
+All in `murka_lang` (`vm/fibers.rs`), re-exported at the crate root:
+
+```rust
+pub struct FiberId { /* slot index + generation: stale ids are detected */ }
+pub struct FiberOwner(pub u64);                 // opaque host tag
+pub struct WaitRequest { pub seconds: f64 }     // 0 = next frame; never negative or NaN
+pub enum FiberResult { Finished(Value), Suspended(WaitRequest), Failed(ScriptError), Cancelled }
+
+impl<H> Vm<H> {
+    // Spawning runs nothing; the callee and arguments are kept by the fiber. Natives may spawn.
+    pub fn spawn_call(&mut self, f: Value, args: &[Value], owner: FiberOwner) -> FiberId;
+    pub fn spawn_method(&mut self, obj: Value, name: &str, args: &[Value], owner: FiberOwner)
+        -> FiberId;
+    pub fn spawn_handler(&mut self, handler: &EventHandler, receiver: Option<Value>,
+        event: Value, owner: FiberOwner) -> Result<FiberId, ScriptError>;
+    pub fn spawn_module(&mut self, path: &str, owner: FiberOwner)
+        -> Result<(Value, FiberId), MurkaError>;              // compiles like load_module
+    pub fn spawn_source(&mut self, name: &str, text: &str, owner: FiberOwner)
+        -> Result<(Value, FiberId), MurkaError>;              // like run_source
+    pub fn resume(&mut self, host: &mut H, id: FiberId) -> FiberResult;   // host only
+    pub fn cancel_fiber(&mut self, id: FiberId) -> bool;
+    pub fn cancel_fibers_of(&mut self, owner: FiberOwner) -> usize;
+    pub fn fiber_exists(&self, id: FiberId) -> bool;
+    pub fn fiber_owner(&self, id: FiberId) -> Option<FiberOwner>;
+    pub fn fiber_count(&self) -> usize;
+    pub fn current_fiber(&self) -> Option<FiberId>;
+    // For suspending natives: `return vm.suspend(WaitRequest { seconds })`.
+    pub fn suspend(&self, request: WaitRequest) -> Result<Value, RuntimeError>;
+    // Marks an entry where `wait` is an error with `message`.
+    pub fn without_wait<R>(&mut self, message: &str, f: impl FnOnce(&mut Self) -> R) -> R;
+}
+```
+
+- A suspending native returns the value of `Vm::suspend`: either an internal request (the VM
+  replaces the call's result with `nil` and leaves the dispatch loop with `Raise::Suspend`) or the
+  error of the table in §21.4. Only natives called by a call instruction (functions, built-in and
+  engine methods) can suspend; an engine hook (getter, setter, operator, host name hook) that
+  returns the request gets `cannot wait here: only a function call can wait`.
+- `resume` from inside a script (a native) fails with `a fiber can only be resumed by the host,
+  not while a script runs`; resuming an id that finished or was cancelled fails with `this
+  fiber does not exist any more (it finished or was cancelled)`. Both are `Failed` results, not
+  panics.
+- No new instructions, `Instr` is unchanged. Costs: one compare in `GetUpvalue`/`SetUpvalue`
+  (is the upvalue's fiber the running one), one branch on a native's error path, and a few field
+  saves per host call.
 
 ## 25. Limits and safety
 

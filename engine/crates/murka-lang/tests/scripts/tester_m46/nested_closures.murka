@@ -1,0 +1,42 @@
+func inner(n)
+    wait(n)
+    return n * 2
+end
+func mid(n)
+    return inner(n) + 1
+end
+print(mid(1), frame())  # expect: 3 60
+var f = func(x)
+    wait(0.5)
+    return x + frame()
+end
+print(f(1))             # expect: 91
+func mk()
+    var c = 0
+    return func()
+        c = c + 1
+        wait
+        return c
+    end
+end
+g = mk()
+print(g(), g(), frame())   # expect: 1 2 92
+class A
+    func hello()
+        wait(1)
+        return "A"
+    end
+end
+class B extends A
+    func hello()
+        return super.hello() + "B"
+    end
+end
+print(B().hello())      # expect: AB
+class C
+    var v = 0
+    func init()
+        wait(1)
+        v = 5
+    end
+end

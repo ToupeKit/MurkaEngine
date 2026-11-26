@@ -5,7 +5,7 @@
 
 use crate::heap::{Object, RangeObj};
 use crate::value::Value;
-use crate::vm::{RuntimeError, Vm};
+use crate::vm::{RuntimeError, Vm, WaitRequest};
 
 pub(crate) fn register_core<H>(vm: &mut Vm<H>) {
     vm.register_native("print", 0, None, print);
@@ -17,6 +17,7 @@ pub(crate) fn register_core<H>(vm: &mut Vm<H>) {
     vm.register_native("assert", 1, Some(2), assert);
     vm.register_native("range", 1, Some(3), range);
     vm.register_native("input", 0, Some(1), input);
+    vm.register_native("wait", 0, Some(1), wait);
     crate::methods::register(vm);
     crate::corelib::register(vm);
 }
@@ -230,6 +231,37 @@ fn assert<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Runtime
         Some(&msg) => format!("assertion failed: {}", vm.display(msg)),
         None => "assertion failed".to_owned(),
     }))
+}
+
+/// `wait(seconds)` (engine-api.md §9): suspends the running fiber; `wait`, `wait()` and
+/// `wait(0)` wait until the next frame.
+fn wait<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
+    let seconds = match args.first() {
+        None => 0.0,
+        Some(&Value::Int(i)) => i as f64,
+        Some(&Value::Float(f)) => f,
+        Some(&v) => {
+            return Err(RuntimeError::new(format!(
+                "wait() expects a number of seconds, got {}",
+                vm.type_name(v)
+            )));
+        }
+    };
+    if seconds.is_nan() {
+        return Err(RuntimeError::new(
+            "wait() expects a number of seconds, got nan",
+        ));
+    }
+    if seconds < 0.0 {
+        return Err(RuntimeError::new(format!(
+            "wait() cannot wait a negative time ({} seconds)",
+            vm.display(args[0])
+        )));
+    }
+    if seconds.is_infinite() {
+        return Err(RuntimeError::new("wait() needs a finite number of seconds"));
+    }
+    vm.suspend(WaitRequest { seconds })
 }
 
 #[cfg(test)]

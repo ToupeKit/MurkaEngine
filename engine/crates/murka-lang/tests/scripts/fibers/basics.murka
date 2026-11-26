@@ -1,0 +1,76 @@
+# wait(seconds) on the entry file's fiber (murkapl.md §21.4, engine-api.md §9). The test
+# scheduler runs 60 virtual frames per second.
+print("start", frame())              # expect: start 0
+wait(1)
+print("after 1 s", frame())          # expect: after 1 s 60
+wait
+print("bare wait", frame())          # expect: bare wait 61
+wait()
+print("empty parens", frame())       # expect: empty parens 62
+wait(0)
+print("zero", frame())               # expect: zero 63
+wait(0.0001)
+print("tiny", frame())               # expect: tiny 64
+wait(0.1)
+print("tenth", frame())              # expect: tenth 70
+x = wait(0.5)
+print("wait gives", x, frame())      # expect: wait gives nil 100
+
+# A loop with wait inside runs once per wait.
+count = 0
+while count < 3 do
+    wait(2)
+    count += 1
+    print(f"tick {count} at {frame()}")
+end
+# expect: tick 1 at 220
+# expect: tick 2 at 340
+# expect: tick 3 at 460
+
+for i in range(2) do
+    wait
+    print("for", i, frame())
+end
+# expect: for 0 461
+# expect: for 1 462
+
+# Functions called from the fiber may wait; locals and arguments survive.
+func pause(seconds, label)
+    var before = frame()
+    wait(seconds)
+    return f"{label}: {frame() - before} frames"
+end
+print(pause(1.5, "pause"))           # expect: pause: 90 frames
+
+func nested(depth)
+    if depth == 0 then
+        wait(1)
+        return 0
+    end
+    return 1 + nested(depth - 1)
+end
+print(nested(5), frame())            # expect: 5 612
+
+# Methods and constructors run in the same loop, so they may wait too.
+class Walker
+    var steps: int = 0
+
+    func init(n)
+        wait(n)
+        steps = n
+    end
+
+    func walk()
+        wait(1)
+        steps += 1
+        return steps
+    end
+end
+w = Walker(2)
+print(w.steps, frame())              # expect: 2 732
+print(w.walk(), frame())             # expect: 3 792
+
+# The wait time may be an int or a float.
+wait(1)
+wait(0.25)
+print(frame())                       # expect: 867

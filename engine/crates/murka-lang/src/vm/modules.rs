@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
-use super::{Raise, RuntimeError, Vm};
+use super::{NoWait, Raise, RuntimeError, Vm};
 use crate::ast::StmtKind;
 use crate::bytecode::ModuleProto;
 use crate::compiler::compile;
@@ -524,6 +524,20 @@ impl<H> Vm<H> {
     /// is registered (and so visible to cyclic imports) before its code runs. A module
     /// whose top-level code fails is marked failed and forgotten.
     pub(super) fn start_module(&mut self, host: &mut H, path: &str) -> Result<GcRef, ScriptError> {
+        let (module, main) = self.new_entry_module(path)?;
+        self.loading.push(module);
+        // `wait` cannot suspend a file while it is imported (engine-api.md §9).
+        let saved_block = self.wait_block.replace(NoWait::Import);
+        let result = self.call(host, Value::Obj(main), &[]);
+        self.wait_block = saved_block;
+        self.loading.pop();
+        self.module_finished(path, module, result.is_ok());
+        result.map(|_| module)
+    }
+
+    /// A new module object for the compiled module `path`, registered (so visible to
+    /// cyclic imports) before its code runs, and the closure of its top-level code.
+    pub(super) fn new_entry_module(&mut self, path: &str) -> Result<(GcRef, GcRef), ScriptError> {
         let Some(proto) = self.compiled.get(path).cloned() else {
             return Err(ScriptError {
                 error_value: Value::Nil,
@@ -534,15 +548,17 @@ impl<H> Vm<H> {
         };
         let module = self.new_module_obj(path, proto.clone());
         self.modules.insert(path.to_owned(), module);
-        self.loading.push(module);
         let main = self.heap.alloc(Object::Closure(Closure {
             proto: proto.main.clone(),
             module,
             upvalues: Box::new([]),
         }));
-        let result = self.call(host, Value::Obj(main), &[]);
-        self.loading.pop();
-        let state = if result.is_ok() {
+        Ok((module, main))
+    }
+
+    /// Marks a module whose top-level code ended as loaded, or as failed (and forgets it).
+    pub(super) fn module_finished(&mut self, path: &str, module: GcRef, ok: bool) {
+        let state = if ok {
             ModuleState::Loaded
         } else {
             if self.modules.get(path) == Some(&module) {
@@ -553,7 +569,6 @@ impl<H> Vm<H> {
         if let Some(m) = self.heap.module_mut(module) {
             m.state = state;
         }
-        result.map(|_| module)
     }
 
     /// `Import(i)`: pushes the module of import `i` of the running module, loading it first.

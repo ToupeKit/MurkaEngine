@@ -2453,6 +2453,9 @@ impl Compiler<'_> {
         let Some(binding) = self.check(result, span) else {
             return false;
         };
+        if matches!(binding, Some(Binding::Prelude(_))) {
+            self.warn_hidden_member(name, span);
+        }
         match binding {
             Some(Binding::Module(i)) if !class_only && self.is_class_and_object(name, i) => {
                 self.emit_object_name(name, span)
@@ -2513,6 +2516,34 @@ impl Compiler<'_> {
             return None;
         }
         Some(kind)
+    }
+
+    /// A bare read or call of a built-in name in a method of a class that declares a method
+    /// or field of the same name: the built-in wins (murkapl.md §9.4), which is easy to miss.
+    /// Engine-base properties are not reported (`type` is a common property).
+    fn warn_hidden_member(&mut self, name: &str, span: Span) {
+        let Some(ctx) = &self.class_ctx else {
+            return;
+        };
+        let Some(kind) = ctx.members.get(name).copied() else {
+            return;
+        };
+        let class = ctx.name.clone();
+        let what = match kind {
+            MemberKind::Method => "method",
+            MemberKind::Field => "field",
+            _ => return,
+        };
+        if name == "self" {
+            return;
+        }
+        self.warn(
+            span,
+            format!(
+                "'{name}' here is the built-in {name}, not the {what} {class}.{name}: write \
+                 self.{name} to use the {what}"
+            ),
+        );
     }
 
     /// True if a bare `name` here is a member of `self` (no local has that name).
@@ -3565,6 +3596,29 @@ mod tests {
             m.warnings[0].message,
             "P has no field 'sped' (did you mean 'speed'?)"
         );
+    }
+
+    #[test]
+    fn builtin_name_hiding_a_script_member_warns() {
+        let m = compile_ok(
+            "class Q\n  var print = 1\n  func len(x) return x end\n  \
+             func go() print(len(3)) end\nend",
+        );
+        let msgs: Vec<&str> = m.warnings.iter().map(|w| w.message.as_str()).collect();
+        assert_eq!(
+            msgs,
+            vec![
+                "'print' here is the built-in print, not the field Q.print: write self.print \
+                 to use the field",
+                "'len' here is the built-in len, not the method Q.len: write self.len \
+                 to use the method",
+            ]
+        );
+        // self.len(...) and a parameter named like the built-in are fine.
+        let m = compile_ok(
+            "class Q\n  func len(x) return x end\n  func go(print) self.len(print) end\nend",
+        );
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
     }
 
     #[test]

@@ -1,0 +1,7 @@
+# The entry file may wait; a file it imports may not wait while it is imported.
+wait(1)
+print("main waited")        # expect: main waited
+import "lib"
+print("not reached")
+# expect: lib starts
+# expect-runtime-error: lib.murka:3: wait does not work while a file is being imported

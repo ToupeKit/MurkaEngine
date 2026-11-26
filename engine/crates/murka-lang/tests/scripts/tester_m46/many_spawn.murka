@@ -1,0 +1,11 @@
+var total = 0
+func worker(i)
+    var data = [i, str(i)]
+    wait(0.05 * (i % 5))
+    total = total + data[0]
+end
+for i in range(500) do
+    spawn(worker, i)
+end
+wait(1)
+print(total, fiberCount())  # expect: 124750 1

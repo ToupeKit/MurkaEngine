@@ -68,7 +68,7 @@ truth** (decisions E1–E11 in its §22). Key points:
 - Multiple files, linked with `import "file"` (like Love2D's multi-file projects).
 - Pipeline: lexer → parser → AST → bytecode compiler → bytecode VM.
 - Engine modules are always available (no import). Approved language changes for the engine API
-  are listed in `docs/murkapl.md` §16.1 (milestones M4.5 and M4.6 = `wait(seconds)` on fibers).
+  are listed in `docs/murkapl.md` §16.1; `wait(seconds)` runs on VM fibers (§21.4, M4.6).
 
 Example (target syntax, see `docs/engine-api.md`):
 
