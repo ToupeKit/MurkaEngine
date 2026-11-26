@@ -1,0 +1,14 @@
+mproj 1
+
+# Fixture for headless tests: two scenes, sub-scene instancing, overrides, fixed objects.
+name = "Scenes"
+package = "com.example.scenes"
+mainScene = "Menu"
+scenes = {
+    Menu: {file: res("scenes/menu.mscn"), script: res("scripts/menu.murka")},
+    Level: {file: res("scenes/level.mscn")},
+    Empty: {},
+}
+display = {width: 1280, height: 720, orientation: "landscape"}
+game = {gravity: 100.0, timeScale: 1.0, fpsLimit: 60, multitouch: true}
+rendering = {clearColor: "#1d1d26"}

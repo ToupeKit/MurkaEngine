@@ -43,6 +43,53 @@ pub struct HostInfo {
     /// `input`, ...). Such a function named like a built-in does not hide the built-in
     /// (engine-api.md §20 L16); the host still finds it with [`crate::Vm::module_var`].
     pub module_callbacks: Vec<String>,
+    /// Allowed values of engine properties, for the compile-time check of number literals
+    /// stored into them (engine-api.md §4.3, §20 L15). Keys are a property name (`alpha`), a
+    /// part property (`texture.rounding`, `color.r`) or an engine module property
+    /// (`game.timeScale`). One range applies to every value of a list (`size = 100, -5`);
+    /// several ranges apply by position (`color = 300, 0, 0`).
+    pub property_ranges: HashMap<String, Vec<ValueRange>>,
+    /// Allowed values of the arguments of built-in functions, by function name (`RGB`,
+    /// `RGBA`): number literals out of range are errors, like for `property_ranges` (one
+    /// range for every argument, or one per position).
+    pub call_ranges: HashMap<String, Vec<ValueRange>>,
+    /// Calls of engine-module members that are compile errors, by dotted path, with the
+    /// message (`create.Square` when the project has a class `Square`, engine-api.md §6.1).
+    pub call_errors: HashMap<String, String>,
+    /// The known object names are complete (every scene and script of the project is
+    /// indexed): a handler `func pressed("A")` for a name nothing defines gets a warning.
+    pub object_names_complete: bool,
+}
+
+/// An inclusive range of allowed numbers; `None` means no bound on that side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ValueRange {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+impl ValueRange {
+    pub fn contains(&self, v: f64) -> bool {
+        self.min.is_none_or(|m| v >= m) && self.max.is_none_or(|m| v <= m)
+    }
+
+    /// `0 to 100`, `0 or more`, `at most 5`.
+    pub fn describe(&self) -> String {
+        // Whole bounds read as whole numbers (`0 to 100`, not `0.0 to 100.0`).
+        let num = |v: f64| {
+            if v.fract() == 0.0 && v.abs() < 1e15 {
+                format!("{}", v as i64)
+            } else {
+                crate::value::format_float(v)
+            }
+        };
+        match (self.min, self.max) {
+            (Some(lo), Some(hi)) => format!("{} to {}", num(lo), num(hi)),
+            (Some(lo), None) => format!("{} or more", num(lo)),
+            (None, Some(hi)) => format!("at most {}", num(hi)),
+            (None, None) => "any number".to_owned(),
+        }
+    }
 }
 
 impl HostInfo {
@@ -973,7 +1020,7 @@ pub(crate) fn suggest<'a>(
 }
 
 /// Levenshtein distance over characters; a case-only difference counts as one edit.
-fn edit_distance(a: &str, b: &str) -> usize {
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
     if a.eq_ignore_ascii_case(b) {
         return 1;
     }

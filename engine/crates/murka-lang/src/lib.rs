@@ -67,6 +67,7 @@ pub use parser::parse;
 pub use project::ProjectIndex;
 pub use resolver::{
     CompileEnv, GlobalInfo, HandlerEvent, HostInfo, NameDefiningCall, NameKind, NativeClassInfo,
+    ValueRange,
 };
 pub use source::{SourceFile, SourceId, SourceLoc, SourceMap, Span};
 pub use value::{GcRef, Value};

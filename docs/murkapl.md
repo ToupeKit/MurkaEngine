@@ -1127,11 +1127,8 @@ statement-level calls (§6.2), L13 camelCase core names (§9.3, §10.1, §11.2, 
 project index (§13.6), L2 known object and sound names (§4.6), L3 optional `self` (§4.1, §9.4),
 L4 default base class (§9.3), L5 class-body property lines (§9.5), L16 callbacks never hide
 built-ins (§8.2), see also §24.9. **Implemented in M4.6**: L14 fibers and `wait(seconds)`
-(§14, §21.1, §21.4, §21.6, §24.10). Still to implement:
-
-| Id | Change | Affects | Milestone |
-|----|--------|---------|-----------|
-| L15 | Compile-time range checks for literal values stored into engine properties | §5.2 | M5 |
+(§14, §21.1, §21.4, §21.6, §24.10). **Implemented in M5**: L15 compile-time range checks
+(§24.11). All approved changes are implemented.
 
 ---
 
@@ -1685,6 +1682,7 @@ impl<H> Vm<H> {
     pub fn spawn_source(&mut self, name: &str, text: &str, owner: FiberOwner)
         -> Result<(Value, FiberId), MurkaError>;              // like run_source
     pub fn resume(&mut self, host: &mut H, id: FiberId) -> FiberResult;   // host only
+    pub fn resume_nested(&mut self, host: &mut H, id: FiberId) -> FiberResult; // natives (M5)
     pub fn cancel_fiber(&mut self, id: FiberId) -> bool;
     pub fn cancel_fibers_of(&mut self, owner: FiberOwner) -> usize;
     pub fn fiber_exists(&self, id: FiberId) -> bool;
@@ -1707,9 +1705,51 @@ impl<H> Vm<H> {
   not while a script runs`; resuming an id that finished or was cancelled fails with `this
   fiber does not exist any more (it finished or was cancelled)`. Both are `Failed` results, not
   panics.
+- **Added in M5:** `resume_nested` is for natives that start code which may wait (the engine's
+  `create.class` runs `ready()` this way). The fiber runs on top of the calling code, in its
+  own outermost dispatch loop, until it finishes, fails or suspends; the interrupted code (a
+  fiber, or the root fiber of a host call) is parked meanwhile in its own slot (the root fiber
+  in `Vm::parked_root`), so its open upvalues stay reachable and it is a GC root. The caller's
+  script timeout goes on, finalizers run after the outer call, and nesting counts against
+  `max_native_depth`. Resuming a fiber that is running (the caller itself) fails with `this
+  fiber is running already`. Outside a native it behaves like `resume`.
 - No new instructions, `Instr` is unchanged. Costs: one compare in `GetUpvalue`/`SetUpvalue`
   (is the upvalue's fiber the running one), one branch on a native's error path, and a few field
   saves per host call.
+
+### 24.11 Implemented in M5 (engine bindings)
+
+- **Host accessors** (`vm/host_api.rs`, generic, no engine names): `Vm::class_of(value)`,
+  `Vm::class_name(class)`, `Vm::class_parent(class)`, `Vm::class_native_base(class)`,
+  `Vm::store_field(instance, name, value)` (a script field, lock checked),
+  `Vm::map_entries(map)`, `Vm::make_map(entries)`, `Vm::loaded_modules()` (for module
+  handler tables) and `Vm::compile_module(path)` (compile a module and its imports without
+  running anything; used by `murka check` and before a game starts).
+- **L15 range diagnostics**: `HostInfo::property_ranges` maps a key to `ValueRange`s. The
+  compiler checks number literals (also `-5` and the items of a value list) stored into
+  `obj.p` (key `p`), `obj.part.p` (key `part.p`, e.g. `color.r`, `texture.rounding`),
+  `module.p` for an engine module (`game.timeScale`), a property set with optional `self`
+  and a class-body property line. One range applies to every list item, several apply by
+  position (`color = 300, 0, 0` → "300 is out of range for 'color' (0 to 255)"). The targets
+  of a smooth change (`A.alpha.smooth = 200, 1`, not the seconds) are checked the same way.
+  `HostInfo::call_ranges` does the same for the arguments of built-in functions by name
+  (`RGB`, `RGBA`), when the bare name means the built-in. Values computed at run time are
+  clamped by the engine instead (engine-api.md §4.3).
+- **More host information** (M5 part B fixes): `HostInfo::call_errors` (dotted call paths
+  under an engine module that are compile errors, with the message: `create.Square` when the
+  project has a class `Square`) and `HostInfo::object_names_complete` (the project index sees
+  every scene and script, so a handler `func pressed("A")` for a name nothing defines gets a
+  warning). An engine class (`Text`, `GameObject`, `Camera`) that is also a known object name
+  means the object, like a project class (engine-api.md §2.3).
+- **Native hooks** (M5 part B fixes): `NativeHooks::to_string` gives the text of an engine object
+  for `print`, `str` and f-strings (`<GameObject "A">`, `RGB(255, 0, 0)`); a script
+  `toString()` wins, and values inside lists and maps keep `<GameObject>`.
+  `NativeHooks::nil_hint` explains why a property read as `nil` when the very next instruction
+  fails on that `nil` (`A.texture.scale = 2` → "object 'A' has no texture: ..."): `GetField`
+  notes the engine object, the property and the frame position; `GetField`/`SetField` with a
+  `nil` receiver right after it ask the hook for the message.
+- **Hint:** an undefined name that is a member of `math` (`round`, `sqrt`, `pi`, ...) says
+  "(did you mean math.round?)".
 
 ## 25. Limits and safety
 

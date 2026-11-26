@@ -1,0 +1,971 @@
+//! Engine classes for scripts (`docs/engine-api.md` §4, §5, §18): `GameObject`, `Text` and
+//! `Camera` (node classes), their parts (`obj.texture`, `obj.color`, `obj.body`,
+//! `obj.groundCheck`, `camera.limit`) and the value types `Texture`, `Font`, `Color` and
+//! `Event`, plus the callable helpers behind `create.class.Player(...)`.
+//!
+//! A node's VM object has the node id as its handle. Getters and setters look the node up
+//! on every access, so a destroyed object gives "object 'X' was destroyed". Properties are
+//! stored and clamped by the class registry ([`crate::classdb`]); this file only converts
+//! between script values and registry values.
+
+use murka_lang::{
+    LockType, NativeClassDesc, NativeClassId, NativeHandle, NativeHooks, NativeRef, RuntimeError,
+    Value, Vm,
+};
+
+use super::values::{check_not_drawing, destroyed, err, finite, number, to_property_data};
+use super::{EventData, NativeIds, ObjEntry, TweenTarget, modules};
+use crate::classdb::{ClassRegistry, PropValue};
+use crate::engine::World;
+use crate::node::NodeKind;
+use crate::tree::{NodeId, PropertyError};
+use crate::value::Color;
+use crate::vfs::ResPath;
+
+pub(crate) const PART_TEXTURE: u32 = 1;
+pub(crate) const PART_COLOR: u32 = 2;
+pub(crate) const PART_BODY: u32 = 3;
+pub(crate) const PART_GROUND: u32 = 4;
+/// `limit` of a `Camera` node.
+pub(crate) const PART_LIMIT: u32 = 5;
+/// `camera.limit` of the `camera` module (the scene's camera node is looked up on use).
+pub(crate) const PART_MODULE_LIMIT: u32 = 6;
+
+pub(crate) fn ids(w: &World) -> Result<NativeIds, RuntimeError> {
+    w.script
+        .ids
+        .ok_or_else(|| err("internal error: the engine classes are not registered"))
+}
+
+pub(crate) fn handle(id: NodeId) -> NativeHandle {
+    NativeHandle(id.to_bits())
+}
+
+/// "... is not available yet (M10)": features of later milestones.
+pub(crate) fn not_yet(what: &str, milestone: &str) -> RuntimeError {
+    err(format!("{what} not available yet ({milestone})"))
+}
+
+/// The node of an object (or the owner of a part).
+pub(crate) fn node_of(w: &World, r: NativeRef) -> Result<NodeId, RuntimeError> {
+    let id = NodeId::from_bits(r.handle.0);
+    if w.tree.is_alive(id) {
+        Ok(id)
+    } else {
+        Err(destroyed(w, id))
+    }
+}
+
+/// The node behind a script value (an object made by the engine or a script class).
+pub(crate) fn node_of_value(vm: &Vm<World>, w: &World, v: Value) -> Option<NodeId> {
+    let ids = w.script.ids?;
+    let r = vm.native_ref(v)?;
+    let is_node = r.part.is_none()
+        && (r.class == ids.game_object || r.class == ids.text || r.class == ids.camera);
+    is_node.then(|| NodeId::from_bits(r.handle.0))
+}
+
+/// The registry class name of a node (for messages).
+fn class_name(w: &World, id: NodeId) -> &'static str {
+    w.tree
+        .get(id)
+        .map_or("object", |n| w.registry.class(n.class()).name)
+}
+
+/// The native class for a node's kind; `None` for plain `Node`s (scene roots).
+pub(crate) fn native_class_of(w: &World, id: NodeId) -> Option<NativeClassId> {
+    let ids = w.script.ids?;
+    match w.tree.get(id)?.class() {
+        ClassRegistry::GAME_OBJECT => Some(ids.game_object),
+        ClassRegistry::TEXT => Some(ids.text),
+        ClassRegistry::CAMERA => Some(ids.camera),
+        _ => None,
+    }
+}
+
+/// Is this node an object scripts can see (not a scene root)?
+pub(crate) fn is_object(w: &World, id: NodeId) -> bool {
+    native_class_of(w, id).is_some()
+}
+
+/// The VM object of a node, made (and rooted) on first use: one VM object per node.
+pub(crate) fn object_value(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    id: NodeId,
+) -> Result<Value, RuntimeError> {
+    if let Some(e) = w.script.objects.get(&id) {
+        return Ok(vm.rooted(&e.root));
+    }
+    if !w.tree.is_alive(id) {
+        return Err(destroyed(w, id));
+    }
+    let class = native_class_of(w, id).ok_or_else(|| err("this node is not an object"))?;
+    let value = vm.new_native_object(class, handle(id))?;
+    register_object(vm, w, id, value);
+    Ok(value)
+}
+
+/// Records `value` as the VM object of `id` and roots it while the node lives.
+pub(crate) fn register_object(vm: &mut Vm<World>, w: &mut World, id: NodeId, value: Value) {
+    let class = vm.class_of(value);
+    let mask = class.and_then(|c| vm.class_callback_mask(c)).unwrap_or(0);
+    let root = vm.root(value);
+    if let Some(old) = w.script.objects.insert(id, ObjEntry { root, class, mask }) {
+        vm.unroot(old.root);
+    }
+}
+
+/// Script values for registry values. Colors and resources are handled by the callers.
+fn prop_value(vm: &mut Vm<World>, value: PropValue) -> Result<Value, RuntimeError> {
+    Ok(match value {
+        PropValue::Nil => Value::Nil,
+        PropValue::Bool(b) => Value::Bool(b),
+        PropValue::Int(i) => Value::Int(i),
+        PropValue::Float(f) => Value::Float(f),
+        PropValue::Str(s) => vm.new_string(s)?,
+        PropValue::Pair([x, y]) => vm.new_list(vec![Value::Float(x), Value::Float(y)]),
+        PropValue::Color(c) => vm.new_list(vec![
+            Value::Float(c.r),
+            Value::Float(c.g),
+            Value::Float(c.b),
+            Value::Float(c.a),
+        ]),
+        PropValue::Res(p) => vm.new_string(p.as_str().to_owned())?,
+    })
+}
+
+fn property_error(w: &World, id: NodeId, name: &str, e: PropertyError) -> RuntimeError {
+    match e {
+        PropertyError::NotAlive => destroyed(w, id),
+        PropertyError::Unknown(_) => err(format!("{} has no property '{name}'", class_name(w, id))),
+        PropertyError::ReadOnly(_) => err(format!("'{name}' cannot be changed")),
+        PropertyError::Type(m) => err(m),
+    }
+}
+
+// ---- smooth changes that a direct change stops -------------------------------------------
+
+/// Properties whose smooth changes stop together (`x` stops an `xy` change and the other way
+/// around; `color` and its channels).
+fn tween_group(name: &str) -> &str {
+    match name {
+        "x" | "y" | "xy" => "xy",
+        n if n == "color" || n.starts_with("color.") => "color",
+        n => n,
+    }
+}
+
+/// Stops the smooth changes of `name` on a node (setting a property directly stops them,
+/// `engine-api.md` §8).
+pub(crate) fn cancel_tweens(vm: &mut Vm<World>, w: &mut World, id: NodeId, name: &str) {
+    let group = tween_group(name);
+    let mut i = 0;
+    while i < w.script.tweens.len() {
+        let t = &w.script.tweens[i];
+        let hit = matches!(t.target, TweenTarget::Node(n) if n == id)
+            && tween_group(&t.property) == group;
+        if hit {
+            let t = w.script.tweens.remove(i);
+            if let TweenTarget::Field(root, _) = t.target {
+                vm.unroot(root);
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
+// ---- GameObject / Text / Camera properties -------------------------------------------------
+
+fn get_node_prop(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    name: &str,
+) -> Result<Value, RuntimeError> {
+    let id = node_of(w, r)?;
+    let ids = ids(w)?;
+    let kind = &w.tree.get(id).ok_or_else(|| destroyed(w, id))?.kind;
+    match name {
+        "color" => return vm.new_native_part(ids.color, r, PART_COLOR),
+        "texture" => {
+            let has_texture = kind.object().is_some_and(|o| o.texture.is_some());
+            return if has_texture {
+                vm.new_native_part(ids.texture, r, PART_TEXTURE)
+            } else {
+                Ok(Value::Nil)
+            };
+        }
+        "font" => {
+            let font = match kind {
+                NodeKind::Text(_, t) => t.font.clone(),
+                _ => None,
+            };
+            return match font {
+                Some(path) => font_value(vm, w, path),
+                None => Ok(Value::Nil),
+            };
+        }
+        "body" => return vm.new_native_part(ids.body, r, PART_BODY),
+        "groundCheck" => return vm.new_native_part(ids.ground_check, r, PART_GROUND),
+        "limit" => return vm.new_native_part(ids.camera_limit, r, PART_LIMIT),
+        "animation" => return Err(not_yet("animations are", "M12")),
+        "isGrounded" => return Err(not_yet("isGrounded needs physics, which is", "M10")),
+        _ => {}
+    }
+    let value = w
+        .tree
+        .property(id, name)
+        .ok_or_else(|| err(format!("{} has no property '{name}'", class_name(w, id))))?;
+    prop_value(vm, value)
+}
+
+fn set_node_prop(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    name: &str,
+    v: Value,
+) -> Result<(), RuntimeError> {
+    check_not_drawing(w, &format!("changing '{name}'"))?;
+    let id = node_of(w, r)?;
+    match name {
+        "color" => {
+            let color = to_color(vm, w, v)?;
+            let info = color_info(w, id)?;
+            w.tree
+                .set_converted(id, &info, PropValue::Color(color))
+                .map_err(|e| property_error(w, id, name, e))?;
+        }
+        "texture" => {
+            let path = texture_arg(vm, w, v)?;
+            let object = w
+                .tree
+                .get_mut(id)
+                .and_then(|n| n.kind.object_mut())
+                .ok_or_else(|| err("only objects have a texture"))?;
+            object.texture = path;
+        }
+        "font" => {
+            let path = font_arg(vm, w, v)?;
+            match w.tree.get_mut(id).map(|n| &mut n.kind) {
+                Some(NodeKind::Text(_, t)) => t.font = path,
+                _ => return Err(err("only texts have a font")),
+            }
+        }
+        _ => {
+            let data = to_property_data(vm, v).map_err(err)?;
+            w.tree
+                .set_property(&w.registry, id, name, &data)
+                .map_err(|e| property_error(w, id, name, e))?;
+        }
+    }
+    cancel_tweens(vm, w, id, name);
+    Ok(())
+}
+
+fn color_info(w: &World, id: NodeId) -> Result<crate::classdb::PropertyInfo, RuntimeError> {
+    let class = w.tree.get(id).ok_or_else(|| destroyed(w, id))?.class();
+    w.registry
+        .property(class, "color")
+        .map(|(_, info)| info.clone())
+        .ok_or_else(|| err(format!("{} has no color", class_name(w, id))))
+}
+
+// ---- parts -------------------------------------------------------------------------------
+
+/// The node a part belongs to; `camera.limit` finds (or, when `create` is set, makes) the
+/// scene's camera.
+fn part_node(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    create: bool,
+) -> Result<Option<NodeId>, RuntimeError> {
+    if r.part == Some(PART_MODULE_LIMIT) {
+        return modules::camera_node(vm, w, create);
+    }
+    node_of(w, r).map(Some)
+}
+
+fn get_part_prop(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    full: &str,
+) -> Result<Value, RuntimeError> {
+    if r.part.is_none() {
+        return Err(err(format!(
+            "this picture is not on an object; use obj.{full} to change how an object shows it"
+        )));
+    }
+    let Some(id) = part_node(vm, w, r, false)? else {
+        // No camera yet: the defaults.
+        let camera = NodeKind::Camera(Default::default());
+        return prop_value(vm, camera.get(full).unwrap_or(PropValue::Nil));
+    };
+    let value = w
+        .tree
+        .property(id, full)
+        .ok_or_else(|| err(format!("{} has no property '{full}'", class_name(w, id))))?;
+    prop_value(vm, value)
+}
+
+fn set_part_prop(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    full: &str,
+    v: Value,
+) -> Result<(), RuntimeError> {
+    if r.part.is_none() {
+        return Err(err(format!(
+            "this picture is not on an object; use obj.{full} to change how an object shows it"
+        )));
+    }
+    check_not_drawing(w, &format!("changing '{full}'"))?;
+    let Some(id) = part_node(vm, w, r, true)? else {
+        return Err(err("there is no scene to put a camera in"));
+    };
+    let data = to_property_data(vm, v).map_err(err)?;
+    w.tree
+        .set_property(&w.registry, id, full, &data)
+        .map_err(|e| property_error(w, id, full, e))?;
+    cancel_tweens(vm, w, id, full);
+    Ok(())
+}
+
+// ---- colors ------------------------------------------------------------------------------
+
+/// A new color value (`RGB(...)`, `RGBA(...)`).
+pub(crate) fn new_color(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    color: Color,
+) -> Result<Value, RuntimeError> {
+    let class = ids(w)?.color;
+    let h = w.script.colors.insert(color.clamped());
+    vm.new_native_object(class, NativeHandle(h))
+}
+
+/// The color of a color value or of an object's `color` part.
+fn color_of(w: &World, r: NativeRef) -> Result<Color, RuntimeError> {
+    if r.part == Some(PART_COLOR) {
+        let id = node_of(w, r)?;
+        return w
+            .tree
+            .get(id)
+            .and_then(|n| n.kind.object())
+            .map(|o| o.color)
+            .ok_or_else(|| err("this object has no color"));
+    }
+    w.script
+        .colors
+        .get(r.handle.0)
+        .copied()
+        .ok_or_else(|| err("internal error: the color was freed"))
+}
+
+/// A color from a script value: a color value, `[r, g, b]`, `[r, g, b, a]` or `"#hex"`.
+/// Channels are clamped (`engine-api.md` §4.3).
+pub(crate) fn to_color(vm: &Vm<World>, w: &World, v: Value) -> Result<Color, RuntimeError> {
+    if let (Some(r), Some(ids)) = (vm.native_ref(v), w.script.ids) {
+        if r.class == ids.color {
+            return color_of(w, r);
+        }
+    }
+    if let Some(s) = vm.as_str(v) {
+        return Color::from_hex(s).ok_or_else(|| {
+            err(format!(
+                "'{s}' is not a color (use \"#rgb\", \"#rrggbb\" or \"#rrggbbaa\")"
+            ))
+        });
+    }
+    if vm.list_items(v).is_some() {
+        let data = to_property_data(vm, v).map_err(err)?;
+        return Color::from_data(&data).map_err(err);
+    }
+    Err(err(format!(
+        "a color is 3 or 4 numbers (r, g, b, alpha), a text \"#rrggbb\", RGB(...) or \
+         RGBA(...); got {}",
+        vm.type_name(v)
+    )))
+}
+
+/// `print(color)`: `RGB(255, 0, 0)`, or `RGBA(255, 0, 0, 50)` when it is not solid.
+fn color_to_string(
+    _: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+) -> Result<Option<String>, RuntimeError> {
+    let c = color_of(w, r)?;
+    let num = |v: f64| {
+        if v.fract() == 0.0 {
+            format!("{}", v as i64)
+        } else {
+            format!("{v}")
+        }
+    };
+    Ok(Some(if c.a == 100.0 {
+        format!("RGB({}, {}, {})", num(c.r), num(c.g), num(c.b))
+    } else {
+        format!(
+            "RGBA({}, {}, {}, {})",
+            num(c.r),
+            num(c.g),
+            num(c.b),
+            num(c.a)
+        )
+    }))
+}
+
+/// `print(obj)`: `<GameObject "A">`, `<Text "Score">`, `<Player "Hero">` (a destroyed
+/// object says so).
+fn object_to_string(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+) -> Result<Option<String>, RuntimeError> {
+    if r.part.is_some() {
+        return Ok(None);
+    }
+    let id = NodeId::from_bits(r.handle.0);
+    let class = vm.type_name(r.value).to_owned();
+    let alive = w.tree.is_alive(id);
+    let name = w
+        .tree
+        .name_any(id)
+        .map(str::to_owned)
+        .or_else(|| w.script.graveyard.get(&id.to_bits()).cloned());
+    Ok(Some(match (name, alive) {
+        (Some(name), true) => format!("<{class} {name:?}>"),
+        (Some(name), false) => format!("<{class} {name:?} (destroyed)>"),
+        (None, _) => format!("<{class} (destroyed)>"),
+    }))
+}
+
+/// `A.texture.scale = 2` on an object without a texture (`obj.texture` is `nil` then).
+fn object_nil_hint(w: &World, _: NativeClassId, h: NativeHandle, name: &str) -> Option<String> {
+    if name != "texture" {
+        return None;
+    }
+    let object = w.tree.name_any(NodeId::from_bits(h.0))?;
+    Some(format!(
+        "object '{object}' has no texture: set {object}.texture = load.texture(...) first"
+    ))
+}
+
+fn channel(c: &Color, i: usize) -> f64 {
+    match i {
+        0 => c.r,
+        1 => c.g,
+        2 => c.b,
+        _ => c.a,
+    }
+}
+
+fn get_channel(w: &World, r: NativeRef, i: usize) -> Result<Value, RuntimeError> {
+    Ok(Value::Float(channel(&color_of(w, r)?, i)))
+}
+
+fn set_channel(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    i: usize,
+    v: Value,
+) -> Result<(), RuntimeError> {
+    let names = ["r", "g", "b", "a"];
+    let n = number(vm, v, &format!("color.{}", names[i]))?;
+    let mut c = color_of(w, r)?;
+    match i {
+        0 => c.r = n,
+        1 => c.g = n,
+        2 => c.b = n,
+        _ => c.a = n,
+    }
+    let c = c.clamped();
+    if r.part == Some(PART_COLOR) {
+        check_not_drawing(w, "changing a color")?;
+        let id = node_of(w, r)?;
+        if let Some(o) = w.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
+            o.color = c;
+        }
+        cancel_tweens(vm, w, id, "color");
+    } else if let Some(slot) = w.script.colors.get_mut(r.handle.0) {
+        *slot = c;
+    }
+    Ok(())
+}
+
+// ---- textures and fonts ------------------------------------------------------------------
+
+fn intern_path(list: &mut Vec<ResPath>, path: ResPath) -> u64 {
+    match list.iter().position(|p| *p == path) {
+        Some(i) => i as u64,
+        None => {
+            list.push(path);
+            (list.len() - 1) as u64
+        }
+    }
+}
+
+/// The value of `load.texture(path)` (the path is checked by the caller).
+pub(crate) fn texture_value(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    path: ResPath,
+) -> Result<Value, RuntimeError> {
+    let class = ids(w)?.texture;
+    let h = intern_path(&mut w.script.textures, path);
+    vm.new_native_object(class, NativeHandle(h))
+}
+
+pub(crate) fn font_value(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    path: ResPath,
+) -> Result<Value, RuntimeError> {
+    let class = ids(w)?.font;
+    let h = intern_path(&mut w.script.fonts, path);
+    vm.new_native_object(class, NativeHandle(h))
+}
+
+fn texture_arg(vm: &Vm<World>, w: &World, v: Value) -> Result<Option<ResPath>, RuntimeError> {
+    if v.is_nil() {
+        return Ok(None);
+    }
+    let ids = ids(w)?;
+    if let Some(r) = vm.native_ref(v).filter(|r| r.class == ids.texture) {
+        return match r.part {
+            None => Ok(w
+                .script
+                .textures
+                .get(usize::try_from(r.handle.0).unwrap_or(usize::MAX))
+                .cloned()),
+            Some(_) => {
+                let id = node_of(w, r)?;
+                Ok(w.tree
+                    .get(id)
+                    .and_then(|n| n.kind.object())
+                    .and_then(|o| o.texture.clone()))
+            }
+        };
+    }
+    if vm.as_str(v).is_some() {
+        return Err(err(
+            "texture needs a picture: write texture = load.texture(\"path/file.png\")",
+        ));
+    }
+    Err(err(format!(
+        "texture needs load.texture(...), got {}",
+        vm.type_name(v)
+    )))
+}
+
+fn font_arg(vm: &Vm<World>, w: &World, v: Value) -> Result<Option<ResPath>, RuntimeError> {
+    if v.is_nil() {
+        return Ok(None);
+    }
+    let ids = ids(w)?;
+    match vm.native_ref(v).filter(|r| r.class == ids.font) {
+        Some(r) => Ok(w
+            .script
+            .fonts
+            .get(usize::try_from(r.handle.0).unwrap_or(usize::MAX))
+            .cloned()),
+        None => Err(err(format!(
+            "font needs load.font(...), got {}",
+            vm.type_name(v)
+        ))),
+    }
+}
+
+// ---- events ------------------------------------------------------------------------------
+
+/// The hidden `event` value of a handler (`engine-api.md` §7.1).
+pub(crate) fn new_event(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    object: Option<NodeId>,
+) -> Result<Value, RuntimeError> {
+    let class = ids(w)?.event;
+    let h = w.script.events.insert(EventData {
+        object,
+        other: None,
+    });
+    vm.new_native_object(class, NativeHandle(h))
+}
+
+fn event_object(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    other: bool,
+) -> Result<Value, RuntimeError> {
+    let data = w.script.events.get(r.handle.0);
+    let id = data.and_then(|d| if other { d.other } else { d.object });
+    match id {
+        Some(id) if w.tree.is_alive(id) => object_value(vm, w, id),
+        _ => Ok(Value::Nil),
+    }
+}
+
+// ---- construction and lifetime -----------------------------------------------------------
+
+/// Creates the node of a new script object (`Player()`, `create.class.Player(...)`), or
+/// takes over the `.mscn` node the bindings are attaching a script to.
+fn construct_node(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    class: NativeClassId,
+    args: &[Value],
+) -> Result<NativeHandle, RuntimeError> {
+    let ids = ids(w)?;
+    let (registry_class, name) = if class == ids.text {
+        (ClassRegistry::TEXT, "Text")
+    } else if class == ids.game_object {
+        (ClassRegistry::GAME_OBJECT, "GameObject")
+    } else {
+        return Err(err("internal error: unknown engine class"));
+    };
+    if !args.is_empty() {
+        return Err(err(format!(
+            "{name}() takes no values; use create.Square(...) or create.class.X(...)"
+        )));
+    }
+    if let Some(id) = w.script.adopt.take() {
+        let node_class = w.tree.get(id).map(|n| n.class());
+        if node_class != Some(registry_class) {
+            let found = node_class.map_or("?", |c| w.registry.class(c).name);
+            let node = w.tree.name_any(id).unwrap_or("?").to_owned();
+            return Err(err(format!(
+                "the script class of '{node}' extends {name}, but the node is a {found}"
+            )));
+        }
+        return Ok(handle(id));
+    }
+    check_not_drawing(w, "creating an object")?;
+    let kind = NodeKind::for_class(registry_class)
+        .ok_or_else(|| err("internal error: not a node class"))?;
+    let id = w.tree.create("", kind).map_err(|e| err(e.to_string()))?;
+    let _ = vm;
+    Ok(handle(id))
+}
+
+/// Frees a node that never entered the scene (made with `Player()` and dropped, or whose
+/// construction failed).
+fn discard_detached(w: &mut World, id: NodeId) {
+    let detached = w
+        .tree
+        .get(id)
+        .is_some_and(|n| n.parent().is_none() && !n.is_in_tree())
+        && w.tree.root() != Some(id);
+    if detached {
+        let _ = w.tree.discard(id);
+    }
+}
+
+fn construct_failed(_: &mut Vm<World>, w: &mut World, r: NativeRef) {
+    discard_detached(w, NodeId::from_bits(r.handle.0));
+}
+
+fn finalize_node(w: &mut World, _: NativeClassId, h: NativeHandle) {
+    w.script.graveyard.remove(&h.0);
+    discard_detached(w, NodeId::from_bits(h.0));
+}
+
+// ---- methods -----------------------------------------------------------------------------
+
+fn receiver(vm: &Vm<World>, args: &[Value]) -> Result<NativeRef, RuntimeError> {
+    args.first()
+        .and_then(|&v| vm.native_ref(v))
+        .ok_or_else(|| err("internal error: no object"))
+}
+
+/// `obj.move(dx, dy)`: until physics (M10) a plain move, like `x += dx; y += dy`.
+fn object_move(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    let r = receiver(vm, args)?;
+    let dx = number(vm, args[1], "move's dx")?;
+    let dy = number(vm, args[2], "move's dy")?;
+    check_not_drawing(w, "move")?;
+    let id = node_of(w, r)?;
+    if let Some(o) = w.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
+        o.x = finite(o.x + dx);
+        o.y = finite(o.y + dy);
+    }
+    Ok(Value::Nil)
+}
+
+fn object_jump(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    node_of(w, receiver(vm, args)?)?;
+    Err(not_yet("jump needs physics, which is", "M10"))
+}
+
+fn object_is_touching(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    node_of(w, receiver(vm, args)?)?;
+    Err(not_yet("isTouching needs physics, which is", "M10"))
+}
+
+// ---- create.class.X ------------------------------------------------------------------------
+
+/// The callable behind `create.class.Player` / `create.Player`.
+pub(crate) fn maker(vm: &mut Vm<World>, w: &mut World, class: &str) -> Result<Value, RuntimeError> {
+    let id = ids(w)?.maker;
+    let index = match w.script.makers.iter().position(|m| m == class) {
+        Some(i) => i,
+        None => {
+            w.script.makers.push(class.to_owned());
+            w.script.makers.len() - 1
+        }
+    };
+    vm.new_native_object(id, NativeHandle(index as u64))
+}
+
+fn maker_call(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let class = usize::try_from(r.handle.0)
+        .ok()
+        .and_then(|i| w.script.makers.get(i))
+        .cloned()
+        .ok_or_else(|| err("internal error: unknown class maker"))?;
+    modules::create_class(vm, w, &class, args)
+}
+
+/// `create.class.<Name>`.
+fn factory_member(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    _: NativeRef,
+    name: Value,
+) -> Result<Option<Value>, RuntimeError> {
+    let Some(name) = vm.as_str(name).map(str::to_owned) else {
+        return Ok(None);
+    };
+    if !modules::project_has_class(vm, &name) {
+        return Err(err(format!(
+            "there is no class named '{name}' in the project"
+        )));
+    }
+    maker(vm, w, &name).map(Some)
+}
+
+// ---- registration ------------------------------------------------------------------------
+
+/// Read/write node properties: `props!(desc; "x", "y")`.
+macro_rules! props {
+    ($desc:expr; $($name:literal),* $(,)?) => {
+        $desc $(.property(
+            $name,
+            LockType::Any,
+            |vm, w, r| get_node_prop(vm, w, r, $name),
+            Some(|vm, w, r, v| set_node_prop(vm, w, r, $name, v)),
+        ))*
+    };
+}
+
+/// Read-only node properties (parts, values of later milestones).
+macro_rules! read_only {
+    ($desc:expr; $($name:literal),* $(,)?) => {
+        $desc $(.property($name, LockType::Any, |vm, w, r| get_node_prop(vm, w, r, $name), None))*
+    };
+}
+
+/// Properties of a part: `part_props!(desc; "scale" => "texture.scale")`.
+macro_rules! part_props {
+    ($desc:expr; $($name:literal => $full:literal),* $(,)?) => {
+        $desc $(.property(
+            $name,
+            LockType::Any,
+            |vm, w, r| get_part_prop(vm, w, r, $full),
+            Some(|vm, w, r, v| set_part_prop(vm, w, r, $full, v)),
+        ))*
+    };
+}
+
+/// The script names of the registry's node properties bound above (parts are bound
+/// through their part classes). A test checks this list against the registry.
+#[cfg(test)]
+pub(crate) const GAME_OBJECT_PROPERTIES: &[&str] = &[
+    "name", "x", "y", "xy", "rotation", "scale", "size", "alpha", "color", "texture", "rounding",
+    "shape", "fixed", "type", "gravity",
+];
+#[cfg(test)]
+pub(crate) const TEXT_PROPERTIES: &[&str] = &["text", "font"];
+#[cfg(test)]
+pub(crate) const CAMERA_PROPERTIES: &[&str] = &["name", "x", "y", "zoom", "offset", "smooth"];
+
+/// Registers the engine classes. Returns their ids (the `camera` module is added later).
+pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> {
+    let node_hooks = NativeHooks {
+        to_string: Some(object_to_string),
+        nil_hint: Some(object_nil_hint),
+        on_construct_failed: Some(construct_failed),
+        finalize: Some(finalize_node),
+        ..NativeHooks::default()
+    };
+    let game_object = props!(NativeClassDesc::<World>::new("GameObject");
+        "name", "x", "y", "xy", "rotation", "scale", "size", "alpha", "color", "texture",
+        "rounding", "shape", "fixed", "type", "gravity");
+    let game_object = read_only!(game_object; "body", "groundCheck", "animation", "isGrounded")
+        .method("move", 2, Some(2), object_move)
+        .method("jump", 1, Some(1), object_jump)
+        .method("isTouching", 1, Some(1), object_is_touching)
+        .constructor(construct_node)
+        .hooks(node_hooks);
+    let game_object = vm.register_native_class(game_object)?;
+    let text = props!(NativeClassDesc::<World>::new("Text").parent(game_object); "text", "font");
+    let text = vm.register_native_class(text)?;
+    let camera = props!(NativeClassDesc::<World>::new("Camera");
+        "name", "x", "y", "zoom", "offset", "smooth");
+    let camera = read_only!(camera; "limit").hooks(node_hooks);
+    let camera = vm.register_native_class(camera)?;
+
+    let texture = part_props!(NativeClassDesc::<World>::new("Texture");
+        "scale" => "texture.scale", "rounding" => "texture.rounding");
+    let texture = vm.register_native_class(texture)?;
+    let font = vm.register_native_class(NativeClassDesc::<World>::new("Font"))?;
+    let color = NativeClassDesc::<World>::new("Color")
+        .property(
+            "r",
+            LockType::Any,
+            |_, w, r| get_channel(w, r, 0),
+            Some(|vm, w, r, v| set_channel(vm, w, r, 0, v)),
+        )
+        .property(
+            "g",
+            LockType::Any,
+            |_, w, r| get_channel(w, r, 1),
+            Some(|vm, w, r, v| set_channel(vm, w, r, 1, v)),
+        )
+        .property(
+            "b",
+            LockType::Any,
+            |_, w, r| get_channel(w, r, 2),
+            Some(|vm, w, r, v| set_channel(vm, w, r, 2, v)),
+        )
+        .property(
+            "a",
+            LockType::Any,
+            |_, w, r| get_channel(w, r, 3),
+            Some(|vm, w, r, v| set_channel(vm, w, r, 3, v)),
+        )
+        .hooks(NativeHooks {
+            to_string: Some(color_to_string),
+            finalize: Some(|w, _, h| w.script.colors.remove(h.0)),
+            ..NativeHooks::default()
+        });
+    let color = vm.register_native_class(color)?;
+    let body = part_props!(NativeClassDesc::<World>::new("Body");
+        "rounding" => "body.rounding", "shape" => "body.shape", "canRotate" => "body.canRotate");
+    let body = vm.register_native_class(body)?;
+    let ground_check = part_props!(NativeClassDesc::<World>::new("GroundCheck");
+        "distance" => "groundCheck.distance", "angle" => "groundCheck.angle");
+    let ground_check = vm.register_native_class(ground_check)?;
+    let camera_limit = part_props!(NativeClassDesc::<World>::new("CameraLimit");
+        "left" => "limit.left", "right" => "limit.right", "top" => "limit.top",
+        "bottom" => "limit.bottom");
+    let camera_limit = vm.register_native_class(camera_limit)?;
+    let event = NativeClassDesc::<World>::new("Event")
+        .property(
+            "object",
+            LockType::Any,
+            |vm, w, r| event_object(vm, w, r, false),
+            None,
+        )
+        .property(
+            "other",
+            LockType::Any,
+            |vm, w, r| event_object(vm, w, r, true),
+            None,
+        )
+        // Fingers arrive with touch input (M8); injected presses have none.
+        .property("touch", LockType::Any, |_, _, _| Ok(Value::Nil), None)
+        .hooks(NativeHooks {
+            finalize: Some(|w, _, h| w.script.events.remove(h.0)),
+            ..NativeHooks::default()
+        });
+    let event = vm.register_native_class(event)?;
+    let maker = vm.register_native_class(NativeClassDesc::<World>::new("ClassMaker").hooks(
+        NativeHooks {
+            call: Some(maker_call),
+            ..NativeHooks::default()
+        },
+    ))?;
+    let class_factory = vm.register_native_class(
+        NativeClassDesc::<World>::new("ClassFactory").hooks(NativeHooks {
+            get_member: Some(factory_member),
+            ..NativeHooks::default()
+        }),
+    )?;
+    let shape_factory = vm.register_native_class(
+        NativeClassDesc::<World>::new("ShapeFactory")
+            .method("Square", 5, Some(5), modules::shape_square)
+            .method("Circle", 4, Some(4), modules::shape_circle),
+    )?;
+    Ok(NativeIds {
+        game_object,
+        text,
+        camera,
+        texture,
+        font,
+        color,
+        body,
+        ground_check,
+        camera_limit,
+        event,
+        maker,
+        class_factory,
+        shape_factory,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Every registry property of the node classes is reachable from scripts: directly, or
+    // through a part (`texture.scale` → the Texture part's `scale`).
+    #[test]
+    fn bindings_cover_the_registry() {
+        let r = ClassRegistry::builtin();
+        let parts = [
+            "texture.scale",
+            "texture.rounding",
+            "body.rounding",
+            "body.shape",
+            "body.canRotate",
+            "groundCheck.distance",
+            "groundCheck.angle",
+            "limit.left",
+            "limit.right",
+            "limit.top",
+            "limit.bottom",
+        ];
+        for (class, own) in [
+            (ClassRegistry::GAME_OBJECT, GAME_OBJECT_PROPERTIES),
+            (ClassRegistry::TEXT, TEXT_PROPERTIES),
+            (ClassRegistry::CAMERA, CAMERA_PROPERTIES),
+        ] {
+            for p in r.class(class).properties.iter() {
+                assert!(
+                    own.contains(&p.name) || parts.contains(&p.name),
+                    "{} is not bound",
+                    p.name
+                );
+            }
+        }
+        assert_eq!(tween_group("y"), "xy");
+        assert_eq!(tween_group("color.g"), "color");
+        assert_eq!(tween_group("alpha"), "alpha");
+    }
+}

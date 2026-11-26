@@ -89,6 +89,14 @@ pub type NativeSetIndex<H> =
 /// it for these operands (the usual type error follows).
 pub type NativeOperator<H> =
     fn(&mut Vm<H>, &mut H, NativeOp, Value, Value) -> Result<Option<Value>, RuntimeError>;
+/// How `print`, `str` and f-strings show an engine object (`<GameObject "Player">`):
+/// `Ok(None)` for the default (`<GameObject>`). Values inside lists and maps keep the default.
+pub type NativeToString<H> =
+    fn(&mut Vm<H>, &mut H, NativeRef) -> Result<Option<String>, RuntimeError>;
+/// Explains why property `name` of an engine object read as `nil`, for the error when the
+/// very next step uses that `nil` (`A.texture.scale = 2` on an object without a texture):
+/// `None` keeps the VM's message.
+pub type NativeNilHint<H> = fn(&H, NativeClassId, NativeHandle, &str) -> Option<String>;
 /// False when the engine object behind `handle` no longer exists.
 pub type NativeIsAlive<H> = fn(&H, NativeHandle) -> bool;
 /// Called right after the VM object of a new engine object is created (by `Class(...)` or
@@ -132,6 +140,8 @@ pub struct NativeHooks<H> {
     pub get_index: Option<NativeGetIndex<H>>,
     pub set_index: Option<NativeSetIndex<H>>,
     pub operator: Option<NativeOperator<H>>,
+    pub to_string: Option<NativeToString<H>>,
+    pub nil_hint: Option<NativeNilHint<H>>,
     pub is_alive: Option<NativeIsAlive<H>>,
     pub on_create: Option<NativeOnCreate<H>>,
     pub on_construct_failed: Option<NativeConstructFailed<H>>,
@@ -147,6 +157,8 @@ impl<H> Default for NativeHooks<H> {
             get_index: None,
             set_index: None,
             operator: None,
+            to_string: None,
+            nil_hint: None,
             is_alive: None,
             on_create: None,
             on_construct_failed: None,
@@ -173,6 +185,8 @@ impl<H> NativeHooks<H> {
             get_index: self.get_index.or(parent.get_index),
             set_index: self.set_index.or(parent.set_index),
             operator: self.operator.or(parent.operator),
+            to_string: self.to_string.or(parent.to_string),
+            nil_hint: self.nil_hint.or(parent.nil_hint),
             is_alive: self.is_alive.or(parent.is_alive),
             on_create: self.on_create.or(parent.on_create),
             on_construct_failed: self.on_construct_failed.or(parent.on_construct_failed),
@@ -695,6 +709,59 @@ impl<H> Vm<H> {
     }
 
     // ---- use from the dispatch loop ---------------------------------------------------------
+
+    /// The engine class's [`NativeHooks::to_string`] text for `v`, if it has one.
+    pub(super) fn native_to_string(
+        &mut self,
+        host: &mut H,
+        v: Value,
+    ) -> Result<Option<String>, RuntimeError> {
+        let Some(r) = self.native_ref(v) else {
+            return Ok(None);
+        };
+        match self.entry(r.class).ok().and_then(|e| e.hooks.to_string) {
+            Some(hook) => hook(self, host, r),
+            None => Ok(None),
+        }
+    }
+
+    /// Remembers that `object.name` (an engine object) just read as `nil` (see
+    /// [`NativeHooks::nil_hint`]); called by `GetField` with the frame position.
+    pub(super) fn note_nil_member(&mut self, object: Value, name: Value) {
+        let Some(r) = self.native_ref(object).filter(|r| r.part.is_none()) else {
+            return;
+        };
+        let has_hook = self
+            .native_classes
+            .get(r.class.0 as usize)
+            .is_some_and(|e| e.hooks.nil_hint.is_some());
+        let Some(frame) = self.fiber.frames.last().filter(|_| has_hook) else {
+            return;
+        };
+        self.nil_member = Some(super::NilMember {
+            class: r.class,
+            handle: r.handle,
+            name: self.as_str(name).unwrap_or_default().to_owned(),
+            fiber: self.fiber_key,
+            depth: self.fiber.frames.len(),
+            ip: frame.ip,
+        });
+    }
+
+    /// The engine's explanation for a `nil` receiver, when that `nil` was read by the
+    /// instruction right before this one (see [`Vm::note_nil_member`]).
+    pub(super) fn nil_hint(&self, host: &H, noted: Option<super::NilMember>) -> Option<String> {
+        let noted = noted?;
+        let frame = self.fiber.frames.last()?;
+        let adjacent = noted.fiber == self.fiber_key
+            && noted.depth == self.fiber.frames.len()
+            && frame.ip == noted.ip + 1;
+        if !adjacent {
+            return None;
+        }
+        let hook = self.entry(noted.class).ok()?.hooks.nil_hint?;
+        hook(host, noted.class, noted.handle, &noted.name)
+    }
 
     fn entry(&self, class: NativeClassId) -> Result<&NativeClassEntry<H>, String> {
         self.native_classes

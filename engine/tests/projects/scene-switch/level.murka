@@ -1,0 +1,14 @@
+# The level: three seconds of score, then back to the menu (or a restart after two visits).
+global score = 0
+print(f"level, visits {visits}, score {score}")
+while score < visits * 3 do
+    wait(1)
+    score += 1
+    Coin.x += 10
+    print(f"score {score}")
+end
+if visits >= 2 then
+    game.restart()
+else
+    scene.switch("Menu")
+end

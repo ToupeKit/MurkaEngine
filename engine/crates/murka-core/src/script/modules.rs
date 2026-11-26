@@ -1,0 +1,1268 @@
+//! Engine modules for scripts (`docs/engine-api.md` §6, §8, §14, §15): `create`, `destroy`,
+//! `find`, `load`, `save`, `scene`, `game`, `screen`, `draw`, `camera`, and the modules of
+//! later milestones (`audio` M11, `touch` M8, `device`/`hardware` M7), which answer with a
+//! "not available yet" error. Also the prelude (`GameObject`, `Text`, `Camera`, `RGB`,
+//! `RGBA`, `dynamic`, `static`, `kinematic`), the smooth-change hook and the object-name
+//! hook.
+
+use murka_lang::{
+    FiberOwner, FiberResult, LockType, NativeClassDesc, NativeHandle, NativeHooks, NativeRef,
+    RuntimeError, Value, Vm,
+};
+
+use super::objects::{
+    self, PART_COLOR, PART_MODULE_LIMIT, PART_TEXTURE, cancel_tweens, ids, is_object, node_of,
+    node_of_value, not_yet, object_value, register_object, to_color,
+};
+use super::values::{
+    arg_number, check_not_drawing, err, finite, from_data, number, text, to_property_data,
+    to_save_data,
+};
+use super::{Tween, TweenTarget, callback};
+use crate::classdb::{ClassKind, ClassRegistry, PropValue, ResKind};
+use crate::draw::{DrawCmd, DrawColor};
+use crate::engine::{EngineError, World};
+use crate::node::{DEFAULT_OBJECT_SIZE, NodeKind, Shape};
+use crate::tree::NodeId;
+use crate::value::{Color, DataValue};
+use crate::vfs::ResPath;
+
+fn engine_error(e: EngineError) -> RuntimeError {
+    match e {
+        EngineError::NoScene => err("no scene is running"),
+        other => err(other.render().trim_end().to_owned()),
+    }
+}
+
+// ---- names and classes ---------------------------------------------------------------------
+
+/// The oldest object named `name` in the current scene (`engine-api.md` §2.2).
+pub(crate) fn find_object(w: &World, name: &str) -> Option<NodeId> {
+    w.tree
+        .find_all_by_name(name)
+        .iter()
+        .copied()
+        .find(|&id| is_object(w, id))
+}
+
+/// Is there a class `name` in any file of the project?
+pub(crate) fn project_has_class(vm: &mut Vm<World>, name: &str) -> bool {
+    vm.project_index()
+        .classes()
+        .iter()
+        .any(|(class, _)| *class == name)
+}
+
+/// Finds a class of the project by name and loads its file if needed
+/// (`engine-api.md` §3.4: class names are global in the project).
+pub(crate) fn find_class(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    name: &str,
+) -> Result<Value, RuntimeError> {
+    let index = vm.project_index();
+    let paths: Vec<String> = index
+        .classes()
+        .into_iter()
+        .filter(|(class, _)| *class == name)
+        .map(|(_, path)| path.to_owned())
+        .collect();
+    let path = match paths.as_slice() {
+        [] => {
+            return Err(err(format!(
+                "there is no class named '{name}' in the project"
+            )));
+        }
+        [path] => path.clone(),
+        several => {
+            return Err(err(format!(
+                "class '{name}' is declared in several files ({}); class names must be unique \
+                 in the project",
+                several.join(", ")
+            )));
+        }
+    };
+    if let Some(scene) = w.script.scene_scripts.get(&path) {
+        let current = w
+            .current_scene()
+            .and_then(|s| s.script.as_ref())
+            .is_some_and(|s| s.as_str() == path);
+        if !current {
+            return Err(err(format!(
+                "class '{name}' is in the scene script of scene '{scene}', which only runs \
+                 with its scene; move the class into its own file"
+            )));
+        }
+    }
+    let module = match vm.load_module(w, &path) {
+        Ok(m) => m,
+        Err(e) => {
+            let text = e.render(vm.sources());
+            return Err(err(format!(
+                "cannot load '{path}' for class '{name}':\n{}",
+                text.trim_end()
+            )));
+        }
+    };
+    vm.module_var(module, name)
+        .filter(|&v| vm.class_name(v).is_some())
+        .ok_or_else(|| {
+            err(format!(
+                "class '{name}' is not defined yet (its 'class' line has not run)"
+            ))
+        })
+}
+
+/// Does the class (or a parent) have this name?
+fn class_chain_has(vm: &Vm<World>, class: Value, name: &str) -> bool {
+    let mut current = Some(class);
+    // Class chains are short; the bound only guards against a broken heap.
+    for _ in 0..256 {
+        let Some(c) = current else { return false };
+        if vm.class_name(c) == Some(name) {
+            return true;
+        }
+        current = vm.class_parent(c);
+    }
+    false
+}
+
+/// The objects of class `name` (a script class or `GameObject`/`Text`/`Camera`, with
+/// subclasses) in the current scene, in tree order.
+fn objects_of_class(
+    vm: &mut Vm<World>,
+    w: &World,
+    name: &str,
+) -> Result<Vec<NodeId>, RuntimeError> {
+    let engine = w
+        .registry
+        .id(name)
+        .filter(|&c| w.registry.class(c).kind == ClassKind::Node && c != ClassRegistry::NODE);
+    if engine.is_none() && !project_has_class(vm, name) {
+        return Err(err(format!(
+            "there is no class named '{name}' in the project"
+        )));
+    }
+    Ok(w.tree.find_all(|id, node| {
+        if !is_object(w, id) {
+            return false;
+        }
+        match engine {
+            Some(c) => w.registry.is_subclass(node.class(), c),
+            None => w
+                .script
+                .objects
+                .get(&id)
+                .and_then(|e| e.class)
+                .is_some_and(|class| class_chain_has(vm, class, name)),
+        }
+    }))
+}
+
+// ---- create ------------------------------------------------------------------------------
+
+/// `create.class.X(name, x, y, extra...)` (`engine-api.md` §3.4): the object is made with
+/// the class body and `init(extra...)`, then named and placed, then it enters the scene and
+/// `ready()` runs on its own fiber (owned by the object) inside this call until it ends or
+/// first waits; the rest runs later on the game clock (`engine-api.md` §22.1).
+pub(crate) fn create_class(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    class_name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "create")?;
+    if w.current_scene().is_none() {
+        return Err(err("no scene is running"));
+    }
+    if args.len() < 3 {
+        return Err(err(format!(
+            "create.class.{class_name}(name, x, y, ...) needs a name and a position"
+        )));
+    }
+    let name = text(vm, args[0], "the object's name")?;
+    let x = finite(number(vm, args[1], "x")?);
+    let y = finite(number(vm, args[2], "y")?);
+    let class = find_class(vm, w, class_name)?;
+    let object = vm.call(w, class, &args[3..]).map_err(RuntimeError::from)?;
+    let id = node_of_value(vm, w, object)
+        .ok_or_else(|| err(format!("class '{class_name}' does not make game objects")))?;
+    if !w.tree.is_alive(id) {
+        return Err(super::values::destroyed(w, id));
+    }
+    w.tree.rename(id, name).map_err(|e| err(e.to_string()))?;
+    if let Some(o) = w.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
+        o.x = x;
+        o.y = y;
+    }
+    w.add_object(id).map_err(engine_error)?;
+    register_object(vm, w, id, object);
+    let mask = w.script.objects.get(&id).map_or(0, |e| e.mask);
+    if mask & callback::READY != 0 {
+        let fiber = vm.spawn_method(object, "ready", &[], FiberOwner(id.to_bits()));
+        match vm.resume_nested(w, fiber) {
+            FiberResult::Suspended(request) => {
+                w.script.started_waits.push((fiber, request.seconds))
+            }
+            FiberResult::Failed(e) => return Err(RuntimeError::from(e)),
+            FiberResult::Finished(_) | FiberResult::Cancelled => {}
+        }
+    }
+    Ok(object)
+}
+
+fn shape_args(
+    vm: &Vm<World>,
+    args: &[Value],
+    what: &str,
+) -> Result<(String, f64, f64), RuntimeError> {
+    let name = text(vm, args[1], &format!("the name in {what}"))?;
+    let x = arg_number(vm, args, 2, "x")?;
+    let y = arg_number(vm, args, 3, "y")?;
+    Ok((name, x, y))
+}
+
+/// `create.shape.Square(name, x, y, width, height)`.
+pub(crate) fn shape_square(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "create")?;
+    let (name, x, y) = shape_args(vm, args, "create.Square")?;
+    let width = arg_number(vm, args, 4, "the width")?;
+    let height = arg_number(vm, args, 5, "the height")?;
+    let id = w
+        .create_square(&name, x, y, width, height)
+        .map_err(engine_error)?;
+    object_value(vm, w, id)
+}
+
+/// `create.shape.Circle(name, x, y, radius)`.
+pub(crate) fn shape_circle(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "create")?;
+    let (name, x, y) = shape_args(vm, args, "create.Circle")?;
+    let radius = arg_number(vm, args, 4, "the radius")?;
+    let id = w.create_circle(&name, x, y, radius).map_err(engine_error)?;
+    object_value(vm, w, id)
+}
+
+/// `create.Square` is a shape unless the project has a class `Square` (then it must say
+/// which, `engine-api.md` §6.1).
+fn check_shape_name(vm: &mut Vm<World>, shape: &str) -> Result<(), RuntimeError> {
+    if project_has_class(vm, shape) {
+        return Err(err(shape_clash(shape)));
+    }
+    Ok(())
+}
+
+/// The `create` members that a project class of the same name makes unclear.
+pub(crate) const CREATE_KINDS: &[&str] = &["Square", "Circle", "Text"];
+
+/// The message for `create.Square(...)` when the project has a class `Square` (a compile
+/// error, and the run-time error for cases the compiler cannot see).
+pub(crate) fn shape_clash(kind: &str) -> String {
+    if kind == "Text" {
+        format!(
+            "'{kind}' is both an engine object kind and your class: write \
+             create.class.{kind}(...) for your class, or rename the class to make text \
+             objects with create.{kind}(...)"
+        )
+    } else {
+        format!(
+            "'{kind}' is both a shape and your class: write create.shape.{kind}(...) or \
+             create.class.{kind}(...)"
+        )
+    }
+}
+
+fn create_square(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "Square")?;
+    shape_square(vm, w, args)
+}
+
+fn create_circle(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "Circle")?;
+    shape_circle(vm, w, args)
+}
+
+/// `create.Text(name, x, y, scale, color, "text")`.
+fn create_text(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "create")?;
+    check_shape_name(vm, "Text")?;
+    let (name, x, y) = shape_args(vm, args, "create.Text")?;
+    let scale = arg_number(vm, args, 4, "the scale")?;
+    let color = to_color(vm, w, args[5])?;
+    let shown = match vm.as_str(args[6]) {
+        Some(s) => s.to_owned(),
+        None => vm.display(args[6]),
+    };
+    let id = w
+        .create_text(&name, x, y, scale, color, &shown)
+        .map_err(engine_error)?;
+    object_value(vm, w, id)
+}
+
+/// `create.Player(...)`: the class `Player` (`engine-api.md` §6.1).
+fn create_member(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    _: NativeRef,
+    name: Value,
+) -> Result<Option<Value>, RuntimeError> {
+    let Some(name) = vm.as_str(name).map(str::to_owned) else {
+        return Ok(None);
+    };
+    if project_has_class(vm, &name) {
+        return objects::maker(vm, w, &name).map(Some);
+    }
+    Ok(None)
+}
+
+// ---- destroy and find --------------------------------------------------------------------
+
+/// Destroys an object and its children: names stop working now, the nodes are freed at the
+/// end of the frame; their waiting code and smooth changes stop.
+pub(crate) fn destroy_node(vm: &mut Vm<World>, w: &mut World, id: NodeId) {
+    let mut stack = vec![id];
+    let mut all = Vec::new();
+    while let Some(n) = stack.pop() {
+        if !w.tree.is_alive(n) {
+            continue;
+        }
+        all.push(n);
+        stack.extend(w.tree.children(n));
+    }
+    for &n in &all {
+        if w.script.objects.contains_key(&n) {
+            if let Some(name) = w.tree.name_any(n) {
+                let name = name.to_owned();
+                w.script.graveyard.insert(n.to_bits(), name);
+            }
+        }
+        vm.cancel_fibers_of(FiberOwner(n.to_bits()));
+        let mut i = 0;
+        while i < w.script.tweens.len() {
+            if w.script.tweens[i].node() == n {
+                let t = w.script.tweens.remove(i);
+                if let TweenTarget::Field(root, _) = t.target {
+                    vm.unroot(root);
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+    w.tree.destroy(id);
+}
+
+fn destroy_object(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "destroy")?;
+    let target = args[1];
+    let id = if let Some(name) = vm.as_str(target) {
+        let name = name.to_owned();
+        find_object(w, &name)
+            .ok_or_else(|| err(format!("there is no object named '{name}' in this scene")))?
+    } else if let Some(id) = node_of_value(vm, w, target) {
+        if !w.tree.is_alive(id) {
+            // Destroying an object twice changes nothing.
+            return Ok(Value::Nil);
+        }
+        id
+    } else {
+        return Err(err(format!(
+            "destroy.object needs an object or its name, got {}",
+            vm.type_name(target)
+        )));
+    };
+    destroy_node(vm, w, id);
+    Ok(Value::Nil)
+}
+
+fn destroy_shape(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "destroy")?;
+    let name = text(vm, args[1], "the shape")?;
+    let shape = Shape::parse(&name).ok_or_else(|| {
+        err(format!(
+            "'{name}' is not a shape (the shapes are \"Square\" and \"Circle\")"
+        ))
+    })?;
+    let ids = w
+        .tree
+        .find_all(|_, n| n.kind.object().and_then(|o| o.shape) == Some(shape));
+    for id in ids {
+        destroy_node(vm, w, id);
+    }
+    Ok(Value::Nil)
+}
+
+fn destroy_class(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "destroy")?;
+    let name = text(vm, args[1], "the class name")?;
+    for id in objects_of_class(vm, w, &name)? {
+        destroy_node(vm, w, id);
+    }
+    Ok(Value::Nil)
+}
+
+fn destroy_all(vm: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "destroy")?;
+    let Some(root) = w.current_scene().map(|s| s.root) else {
+        return Ok(Value::Nil);
+    };
+    let children: Vec<NodeId> = w.tree.children(root).collect();
+    for id in children {
+        destroy_node(vm, w, id);
+    }
+    Ok(Value::Nil)
+}
+
+fn find_object_native(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let name = text(vm, args[1], "the object's name")?;
+    match find_object(w, &name) {
+        Some(id) => object_value(vm, w, id),
+        None => Ok(Value::Nil),
+    }
+}
+
+fn find_class_native(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let name = text(vm, args[1], "the class name")?;
+    let mut values = Vec::new();
+    for id in objects_of_class(vm, w, &name)? {
+        values.push(object_value(vm, w, id)?);
+    }
+    Ok(vm.new_list(values))
+}
+
+// ---- load and save -----------------------------------------------------------------------
+
+/// A project file for `load.*`: a valid path with the right extension that exists.
+fn resource_path(
+    vm: &Vm<World>,
+    w: &World,
+    v: Value,
+    kind: ResKind,
+    what: &str,
+) -> Result<ResPath, RuntimeError> {
+    let text = text(vm, v, &format!("the file of {what}"))?;
+    let path = ResPath::new(&text).map_err(|e| err(format!("'{text}': {e}")))?;
+    let ext = path.extension().map(str::to_ascii_lowercase);
+    if !ext
+        .as_deref()
+        .is_some_and(|e| kind.extensions().contains(&e))
+    {
+        return Err(err(format!(
+            "{what} needs a {} file, got '{text}'",
+            kind.extensions().join(", ")
+        )));
+    }
+    if !w.vfs().exists(&path) {
+        return Err(err(format!("there is no file '{text}' in the project")));
+    }
+    Ok(path)
+}
+
+fn load_texture(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    let path = resource_path(vm, w, args[1], ResKind::Texture, "load.texture")?;
+    objects::texture_value(vm, w, path)
+}
+
+fn load_font(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    let path = resource_path(vm, w, args[1], ResKind::Font, "load.font")?;
+    objects::font_value(vm, w, path)
+}
+
+fn log_save_problem(w: &mut World) {
+    if let Some(problem) = w.script.saves.load_error.take() {
+        w.script.log.push(format!("warning: {problem}\n"));
+    }
+}
+
+/// `load.data(name)`, `load.data(name, default)`.
+fn load_data(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    let key = text(vm, args[1], "the name of the saved value")?;
+    let found = w.script.saves.get(&key);
+    log_save_problem(w);
+    match found {
+        Some(data) => from_data(vm, &data),
+        None => Ok(args.get(2).copied().unwrap_or(Value::Nil)),
+    }
+}
+
+fn save_data(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "save.data")?;
+    let key = text(vm, args[1], "the name of the saved value")?;
+    let data = to_save_data(vm, args[2]).map_err(|m| err(format!("cannot save '{key}': {m}")))?;
+    w.script.saves.set(&key, data);
+    log_save_problem(w);
+    Ok(Value::Nil)
+}
+
+fn save_delete(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "save.delete")?;
+    let key = text(vm, args[1], "the name of the saved value")?;
+    w.script.saves.delete(&key);
+    log_save_problem(w);
+    Ok(Value::Nil)
+}
+
+/// `save.all()`: every global under its own name (E9); values that cannot be saved are
+/// skipped with a warning.
+fn save_all(vm: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "save.all")?;
+    for (name, value) in vm.globals() {
+        match to_save_data(vm, value) {
+            Ok(data) => w.script.saves.set(&name, data),
+            Err(m) => w.script.log.push(format!(
+                "warning: save.all() did not save the global '{name}': {m}\n"
+            )),
+        }
+    }
+    log_save_problem(w);
+    Ok(Value::Nil)
+}
+
+// ---- scene and game ----------------------------------------------------------------------
+
+fn scene_switch(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "scene.switch")?;
+    let name = text(vm, args[1], "the scene's name")?;
+    w.switch_scene(&name).map_err(engine_error)?;
+    Ok(Value::Nil)
+}
+
+fn scene_reload(_: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "scene.reload")?;
+    w.reload_scene().map_err(engine_error)?;
+    Ok(Value::Nil)
+}
+
+fn scene_preload(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    let name = text(vm, args[1], "the scene's name")?;
+    w.preload_scene(&name).map_err(engine_error)?;
+    Ok(Value::Nil)
+}
+
+fn scene_unload(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    let name = text(vm, args[1], "the scene's name")?;
+    if w.manifest().scene(&name).is_none() {
+        return Err(err(format!("there is no scene named '{name}'")));
+    }
+    w.unload_scene(&name);
+    Ok(Value::Nil)
+}
+
+fn game_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, RuntimeError> {
+    let g = &w.game;
+    Ok(match name {
+        "gravity" => Value::Float(g.gravity),
+        "paused" => Value::Bool(g.paused),
+        "timeScale" => Value::Float(g.time_scale),
+        "fpsLimit" => Value::Int(i64::from(g.fps_limit)),
+        "multitouch" => Value::Bool(g.multitouch),
+        other => {
+            let _ = vm;
+            return Err(err(format!("game has no property '{other}'")));
+        }
+    })
+}
+
+fn game_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result<(), RuntimeError> {
+    check_not_drawing(w, &format!("changing game.{name}"))?;
+    let module = w
+        .registry
+        .id("game")
+        .ok_or_else(|| err("internal error: no game module"))?;
+    let info = w
+        .registry
+        .property(module, name)
+        .map(|(_, i)| i.clone())
+        .ok_or_else(|| err(format!("game has no property '{name}'")))?;
+    let data = to_property_data(vm, v).map_err(err)?;
+    let value = info.convert(&data).map_err(|m| err(format!("game.{m}")))?;
+    let g = &mut w.game;
+    match (name, value) {
+        ("gravity", PropValue::Float(f)) => g.gravity = f,
+        ("paused", PropValue::Bool(b)) => g.paused = b,
+        ("timeScale", PropValue::Float(f)) => g.time_scale = f,
+        ("fpsLimit", PropValue::Int(i)) => g.fps_limit = u32::try_from(i).unwrap_or(u32::MAX),
+        ("multitouch", PropValue::Bool(b)) => g.multitouch = b,
+        _ => return Err(err(format!("game.{name} cannot be set to this value"))),
+    }
+    Ok(())
+}
+
+fn screen_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, RuntimeError> {
+    let d = &w.manifest().display;
+    Ok(match name {
+        "width" => Value::Float(f64::from(d.width)),
+        "height" => Value::Float(f64::from(d.height)),
+        "orientation" => vm.new_string(d.orientation.as_str().to_owned())?,
+        // Physical values come from the device (M7); 160 is Android's baseline density.
+        "dpi" => Value::Float(160.0),
+        other => return Err(err(format!("screen has no property '{other}'"))),
+    })
+}
+
+// ---- draw --------------------------------------------------------------------------------
+
+fn drawing(w: &World, what: &str) -> Result<(), RuntimeError> {
+    if w.script.draw.active {
+        Ok(())
+    } else {
+        Err(err(format!("{what} can only be used inside func draw()")))
+    }
+}
+
+fn draw_color(vm: &Vm<World>, w: &World, v: Option<Value>) -> Result<DrawColor, RuntimeError> {
+    let color = match v {
+        None | Some(Value::Nil) => Color::WHITE,
+        Some(v) => to_color(vm, w, v)?,
+    };
+    Ok(DrawColor::from_color(color, 1.0))
+}
+
+fn push_drawing(w: &mut World, cmd: DrawCmd) {
+    let fixed = w.script.draw.fixed;
+    w.script.draw.items.push((fixed, cmd));
+}
+
+/// `draw.rect(x, y, width, height, color)`: `x, y` is the top-left corner; the rectangle
+/// extends to the right and down (`engine-api.md` §6.6).
+fn draw_rect(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    drawing(w, "draw.rect")?;
+    let x = finite(arg_number(vm, args, 1, "x")?);
+    let y = finite(arg_number(vm, args, 2, "y")?);
+    let width = finite(arg_number(vm, args, 3, "the width")?);
+    let height = finite(arg_number(vm, args, 4, "the height")?);
+    let color = draw_color(vm, w, args.get(5).copied())?;
+    push_drawing(
+        w,
+        DrawCmd::Rect {
+            center: [(x + width / 2.0) as f32, (y - height / 2.0) as f32],
+            size: [width.abs() as f32, height.abs() as f32],
+            rotation: 0.0,
+            rounding: 0.0,
+            color,
+        },
+    );
+    Ok(Value::Nil)
+}
+
+fn draw_circle(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    drawing(w, "draw.circle")?;
+    let x = finite(arg_number(vm, args, 1, "x")?);
+    let y = finite(arg_number(vm, args, 2, "y")?);
+    let radius = finite(arg_number(vm, args, 3, "the radius")?).max(0.0);
+    let color = draw_color(vm, w, args.get(4).copied())?;
+    push_drawing(
+        w,
+        DrawCmd::Circle {
+            center: [x as f32, y as f32],
+            radius: radius as f32,
+            color,
+        },
+    );
+    Ok(Value::Nil)
+}
+
+fn draw_line(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    drawing(w, "draw.line")?;
+    let mut p = [0.0f32; 4];
+    for (i, slot) in p.iter_mut().enumerate() {
+        *slot = finite(arg_number(vm, args, i + 1, "a coordinate")?) as f32;
+    }
+    let width = match args.get(5) {
+        None | Some(Value::Nil) => 1.0,
+        Some(&v) => finite(number(vm, v, "the width")?).max(0.0),
+    };
+    let color = draw_color(vm, w, args.get(6).copied())?;
+    push_drawing(
+        w,
+        DrawCmd::Line {
+            from: [p[0], p[1]],
+            to: [p[2], p[3]],
+            width: width as f32,
+            color,
+        },
+    );
+    Ok(Value::Nil)
+}
+
+// ---- camera ------------------------------------------------------------------------------
+
+/// The scene's camera: the first `Camera` node in tree order. With `create`, a camera is
+/// added to the scene when there is none (`engine-api.md` §1.3).
+pub(crate) fn camera_node(
+    _: &mut Vm<World>,
+    w: &mut World,
+    create: bool,
+) -> Result<Option<NodeId>, RuntimeError> {
+    let found = w
+        .tree
+        .find_by_class(&w.registry, ClassRegistry::CAMERA)
+        .into_iter()
+        .next();
+    if found.is_some() || !create {
+        return Ok(found);
+    }
+    check_not_drawing(w, "the camera")?;
+    let id = w
+        .create_object("Camera", NodeKind::Camera(Default::default()))
+        .map_err(engine_error)?;
+    Ok(Some(id))
+}
+
+fn camera_get(vm: &mut Vm<World>, w: &mut World, name: &str) -> Result<Value, RuntimeError> {
+    let value = match camera_node(vm, w, false)? {
+        Some(id) => w.tree.property(id, name),
+        None => NodeKind::Camera(Default::default()).get(name),
+    };
+    match value {
+        Some(PropValue::Pair([x, y])) => Ok(vm.new_list(vec![Value::Float(x), Value::Float(y)])),
+        Some(PropValue::Float(f)) => Ok(Value::Float(f)),
+        Some(PropValue::Nil) | None => Ok(Value::Nil),
+        Some(_) => Err(err(format!("camera.{name} cannot be read"))),
+    }
+}
+
+fn camera_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result<(), RuntimeError> {
+    check_not_drawing(w, &format!("changing camera.{name}"))?;
+    let id = camera_node(vm, w, true)?.ok_or_else(|| err("no scene is running"))?;
+    let data = to_property_data(vm, v).map_err(err)?;
+    w.tree
+        .set_property(&w.registry, id, name, &data)
+        .map_err(|e| err(format!("camera.{name}: {e}")))?;
+    cancel_tweens(vm, w, id, name);
+    Ok(())
+}
+
+fn camera_limit(vm: &mut Vm<World>, w: &mut World, r: NativeRef) -> Result<Value, RuntimeError> {
+    let class = ids(w)?.camera_limit;
+    vm.new_native_part(class, r, PART_MODULE_LIMIT)
+}
+
+fn camera_reset(vm: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "camera.reset")?;
+    if let Some(id) = camera_node(vm, w, false)? {
+        if let Some(node) = w.tree.get_mut(id) {
+            node.kind = NodeKind::Camera(Default::default());
+        }
+        for name in ["x", "y", "zoom", "offset"] {
+            cancel_tweens(vm, w, id, name);
+        }
+    }
+    Ok(Value::Nil)
+}
+
+// ---- smooth changes (engine-api.md §8) ---------------------------------------------------
+
+/// The numbers of a property for smooth changes (`color` has four).
+fn read_numbers(w: &World, id: NodeId, full: &str) -> Option<Vec<f64>> {
+    let object = w.tree.get(id)?.kind.object();
+    if let Some(channel) = full.strip_prefix("color.") {
+        let c = object?.color;
+        return Some(vec![match channel {
+            "r" => c.r,
+            "g" => c.g,
+            "b" => c.b,
+            "a" => c.a,
+            _ => return None,
+        }]);
+    }
+    if full == "color" {
+        let c = object?.color;
+        return Some(vec![c.r, c.g, c.b, c.a]);
+    }
+    match w.tree.property(id, full)? {
+        PropValue::Float(f) => Some(vec![f]),
+        PropValue::Int(i) => Some(vec![i as f64]),
+        PropValue::Pair([x, y]) => Some(vec![x, y]),
+        PropValue::Nil if full == "size" => Some(DEFAULT_OBJECT_SIZE.to_vec()),
+        _ => None,
+    }
+}
+
+fn write_numbers(w: &mut World, id: NodeId, full: &str, values: &[f64]) {
+    if full == "color" || full.starts_with("color.") {
+        let Some(o) = w.tree.get_mut(id).and_then(|n| n.kind.object_mut()) else {
+            return;
+        };
+        let mut c = o.color;
+        match (full, values) {
+            ("color", [r, g, b, a]) => {
+                c = Color {
+                    r: *r,
+                    g: *g,
+                    b: *b,
+                    a: *a,
+                }
+            }
+            ("color.r", [v]) => c.r = *v,
+            ("color.g", [v]) => c.g = *v,
+            ("color.b", [v]) => c.b = *v,
+            ("color.a", [v]) => c.a = *v,
+            _ => return,
+        }
+        o.color = c.clamped();
+        return;
+    }
+    let data = match values {
+        [v] => DataValue::Float(*v),
+        many => DataValue::List(many.iter().map(|&v| DataValue::Float(v)).collect()),
+    };
+    let _ = w.tree.set_property(&w.registry, id, full, &data);
+}
+
+fn can_be_smooth(w: &World, id: NodeId, full: &str) -> bool {
+    if full.starts_with("color.") {
+        return true;
+    }
+    let Some(class) = w.tree.get(id).map(|n| n.class()) else {
+        return false;
+    };
+    w.registry
+        .property(class, full)
+        .is_some_and(|(_, info)| info.smooth)
+}
+
+/// The tween hook: `obj.p.smooth = targets..., seconds` gives
+/// `[obj, "p", [targets], seconds]`.
+pub(crate) fn tween_hook(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let [object, property, targets, seconds] = args else {
+        return Err(err("internal error: a smooth change takes 4 values"));
+    };
+    check_not_drawing(w, "a smooth change")?;
+    let property = text(vm, *property, "the property")?;
+    let seconds = number(vm, *seconds, "the time of a smooth change")?;
+    if !(seconds >= 0.0 && seconds.is_finite()) {
+        return Err(err(
+            "the time of a smooth change must be a number of seconds, 0 or more",
+        ));
+    }
+    let items = vm
+        .list_items(*targets)
+        .map(<[Value]>::to_vec)
+        .unwrap_or_default();
+    let mut to = Vec::with_capacity(items.len());
+    for item in items {
+        to.push(number(vm, item, "the new value of a smooth change")?);
+    }
+
+    // A number field of a script object (`self.hp.smooth = 0, 1`).
+    if let Some(field) = vm.instance_field(*object, &property) {
+        let from = match field {
+            Value::Int(i) => i as f64,
+            Value::Float(f) => f,
+            other => {
+                return Err(err(format!(
+                    "only numbers can change smoothly; '{property}' is a {}",
+                    vm.type_name(other)
+                )));
+            }
+        };
+        if to.len() != 1 {
+            return Err(err(format!(
+                "{property}.smooth needs one new value and the time"
+            )));
+        }
+        let id = node_of_value(vm, w, *object)
+            .ok_or_else(|| err("smooth changes work on fields of game objects"))?;
+        node_of(
+            w,
+            vm.native_ref(*object).ok_or_else(|| err("not an object"))?,
+        )?;
+        let whole = matches!(field, Value::Int(_)) && to[0].fract() == 0.0;
+        remove_tween(vm, w, id, &property, true);
+        let root = vm.root(*object);
+        start_tween(
+            vm,
+            w,
+            Tween {
+                target: TweenTarget::Field(root, id),
+                property,
+                from: vec![from],
+                to,
+                duration: seconds,
+                elapsed: 0.0,
+                whole,
+            },
+        );
+        return Ok(Value::Nil);
+    }
+
+    let Some(r) = vm.native_ref(*object) else {
+        return Err(err(format!(
+            "smooth changes work on object properties; {} has no property '{property}'",
+            vm.type_name(*object)
+        )));
+    };
+    let ids = ids(w)?;
+    let (id, full) = if r.part.is_none() && vm.native_class_name(r.class) == Some("camera") {
+        let id = camera_node(vm, w, true)?.ok_or_else(|| err("no scene is running"))?;
+        (id, property.clone())
+    } else {
+        let id = node_of(w, r)?;
+        let full = match r.part {
+            None if r.class == ids.game_object || r.class == ids.text || r.class == ids.camera => {
+                property.clone()
+            }
+            Some(PART_TEXTURE) => format!("texture.{property}"),
+            Some(PART_COLOR) => format!("color.{property}"),
+            Some(_) | None => {
+                return Err(err(format!(
+                    "{}.{property} cannot change smoothly",
+                    vm.type_name(*object)
+                )));
+            }
+        };
+        (id, full)
+    };
+    let from = read_numbers(w, id, &full)
+        .filter(|_| can_be_smooth(w, id, &full))
+        .ok_or_else(|| err(format!("'{full}' cannot change smoothly")))?;
+    if full == "color" && to.len() == 3 {
+        // `color.smooth = r, g, b, seconds` keeps the color's alpha.
+        to.push(from[3]);
+    }
+    if to.len() != from.len() {
+        return Err(err(format!(
+            "{full}.smooth needs {} new value{} and the time in seconds",
+            from.len(),
+            if from.len() == 1 { "" } else { "s" }
+        )));
+    }
+    remove_tween(vm, w, id, &full, false);
+    start_tween(
+        vm,
+        w,
+        Tween {
+            target: TweenTarget::Node(id),
+            property: full,
+            from,
+            to,
+            duration: seconds,
+            elapsed: 0.0,
+            whole: false,
+        },
+    );
+    Ok(Value::Nil)
+}
+
+/// A new smooth change replaces one of the same property (`engine-api.md` §8).
+fn remove_tween(vm: &mut Vm<World>, w: &mut World, id: NodeId, property: &str, field: bool) {
+    let mut i = 0;
+    while i < w.script.tweens.len() {
+        let t = &w.script.tweens[i];
+        let same_kind = matches!(t.target, TweenTarget::Field(..)) == field;
+        if same_kind && t.node() == id && t.property == property {
+            let t = w.script.tweens.remove(i);
+            if let TweenTarget::Field(root, _) = t.target {
+                vm.unroot(root);
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn start_tween(vm: &mut Vm<World>, w: &mut World, tween: Tween) {
+    w.script.tweens.push(tween);
+    if w.script.tweens.last().is_some_and(|t| t.duration == 0.0) {
+        // A time of 0 jumps to the end at once.
+        advance_tweens(vm, w, 0.0);
+    }
+}
+
+/// Moves every smooth change on by `dt` (the ANIMATE phase), with a soft start and a soft
+/// end (smoothstep).
+pub(crate) fn advance_tweens(vm: &mut Vm<World>, w: &mut World, dt: f64) {
+    let running = std::mem::take(&mut w.script.tweens);
+    let mut keep = Vec::with_capacity(running.len());
+    for mut t in running {
+        let id = t.node();
+        if !w.tree.is_alive(id) {
+            if let TweenTarget::Field(root, _) = t.target {
+                vm.unroot(root);
+            }
+            continue;
+        }
+        t.elapsed += dt;
+        let p = if t.duration <= 0.0 {
+            1.0
+        } else {
+            (t.elapsed / t.duration).clamp(0.0, 1.0)
+        };
+        let eased = p * p * (3.0 - 2.0 * p);
+        let values: Vec<f64> = t
+            .from
+            .iter()
+            .zip(&t.to)
+            .map(|(a, b)| a + (b - a) * eased)
+            .collect();
+        let ok = match &t.target {
+            TweenTarget::Node(id) => {
+                write_numbers(w, *id, &t.property, &values);
+                true
+            }
+            TweenTarget::Field(root, _) => {
+                let object = vm.rooted(root);
+                let value = if t.whole {
+                    Value::Int(values[0].round() as i64)
+                } else {
+                    Value::Float(values[0])
+                };
+                match vm.store_field(object, &t.property, value) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        w.script.log.push(format!(
+                            "warning: the smooth change of '{}' stopped: {}\n",
+                            t.property, e.message
+                        ));
+                        false
+                    }
+                }
+            }
+        };
+        if ok && p < 1.0 {
+            keep.push(t);
+        } else if let TweenTarget::Field(root, _) = t.target {
+            vm.unroot(root);
+        }
+    }
+    keep.append(&mut w.script.tweens);
+    w.script.tweens = keep;
+}
+
+// ---- hooks for the VM --------------------------------------------------------------------
+
+/// A bare object name (`Player.x`): the oldest object of that name in the scene.
+fn host_name(vm: &mut Vm<World>, w: &mut World, name: Value) -> Result<Value, RuntimeError> {
+    let name = text(vm, name, "an object name")?;
+    match find_object(w, &name) {
+        Some(id) => object_value(vm, w, id),
+        None => Err(err(format!(
+            "there is no object named '{name}' in this scene"
+        ))),
+    }
+}
+
+fn rgb(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    let what = ["red", "green", "blue", "alpha"];
+    let mut c = [0.0, 0.0, 0.0, 100.0];
+    for (i, &v) in args.iter().enumerate().take(4) {
+        c[i] = number(vm, v, &format!("the {} of a color", what[i]))?;
+    }
+    objects::new_color(
+        vm,
+        w,
+        Color {
+            r: c[0],
+            g: c[1],
+            b: c[2],
+            a: c[3],
+        },
+    )
+}
+
+fn removed(message: &'static str) -> RuntimeError {
+    err(message)
+}
+
+/// Read/write module properties backed by `get(vm, w, name)` / `set(vm, w, name, v)`.
+macro_rules! module_props {
+    ($desc:expr, $get:ident, $set:ident; $($name:literal),* $(,)?) => {
+        $desc $(.property(
+            $name,
+            LockType::Any,
+            |vm, w, _| $get(vm, w, $name),
+            Some(|vm, w, _, v| $set(vm, w, $name, v)),
+        ))*
+    };
+}
+
+macro_rules! module_read_only {
+    ($desc:expr, $get:ident; $($name:literal),* $(,)?) => {
+        $desc $(.property($name, LockType::Any, |vm, w, _| $get(vm, w, $name), None))*
+    };
+}
+
+/// Registers the engine modules, the prelude names and the VM hooks.
+pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), String> {
+    let class_ids = w.script.ids.ok_or("internal error: classes first")?;
+    let create = NativeClassDesc::<World>::new("create")
+        .method("Square", 5, Some(5), create_square)
+        .method("Circle", 4, Some(4), create_circle)
+        .method("Text", 6, Some(6), create_text)
+        .method("Animation", 1, None, |_, _, _| {
+            Err(not_yet("animations are", "M12"))
+        })
+        .method("Scene", 1, Some(1), |_, _, _| {
+            Err(removed(
+                "create.Scene was removed: scenes are made in the editor (New scene)",
+            ))
+        })
+        .property(
+            "class",
+            LockType::Any,
+            |vm, w, _| {
+                let class = ids(w)?.class_factory;
+                vm.new_native_object(class, NativeHandle(0))
+            },
+            None,
+        )
+        .property(
+            "shape",
+            LockType::Any,
+            |vm, w, _| {
+                let class = ids(w)?.shape_factory;
+                vm.new_native_object(class, NativeHandle(0))
+            },
+            None,
+        )
+        .hooks(NativeHooks {
+            get_member: Some(create_member),
+            ..NativeHooks::default()
+        });
+    let destroy = NativeClassDesc::<World>::new("destroy")
+        .method("object", 1, Some(1), destroy_object)
+        .method("shape", 1, Some(1), destroy_shape)
+        .method("class", 1, Some(1), destroy_class)
+        .method("all", 0, Some(0), destroy_all);
+    let find = NativeClassDesc::<World>::new("find")
+        .method("object", 1, Some(1), find_object_native)
+        .method("class", 1, Some(1), find_class_native);
+    let load = NativeClassDesc::<World>::new("load")
+        .method("texture", 1, Some(1), load_texture)
+        .method("font", 1, Some(1), load_font)
+        .method("audio", 2, Some(2), |_, _, _| {
+            Err(not_yet("sounds are", "M11"))
+        })
+        .method("data", 1, Some(2), load_data)
+        .method("scene", 1, Some(1), |_, _, _| {
+            Err(removed(
+                "load.scene was removed: use scene.switch(\"Name\") to go to a scene, or \
+                 scene.preload(\"Name\") to prepare it",
+            ))
+        });
+    let save = NativeClassDesc::<World>::new("save")
+        .method("data", 2, Some(2), save_data)
+        .method("delete", 1, Some(1), save_delete)
+        .method("all", 0, Some(0), save_all);
+    let scene = NativeClassDesc::<World>::new("scene")
+        .method("switch", 1, Some(1), scene_switch)
+        .method("reload", 0, Some(0), scene_reload)
+        .method("preload", 1, Some(1), scene_preload)
+        .method("unload", 1, Some(1), scene_unload)
+        .method("load", 1, Some(1), |_, _, _| {
+            Err(removed(
+                "scene.load was renamed: use scene.preload(\"Name\") to prepare a scene and \
+                 scene.switch(\"Name\") to go there",
+            ))
+        });
+    let game = module_props!(NativeClassDesc::<World>::new("game"), game_get, game_set;
+        "gravity", "paused", "timeScale", "fpsLimit", "multitouch")
+    .method("restart", 0, Some(0), |_, w, _| {
+        check_not_drawing(w, "game.restart")?;
+        w.restart();
+        Ok(Value::Nil)
+    })
+    .method("exit", 0, Some(0), |_, w, _| {
+        w.exit();
+        Ok(Value::Nil)
+    });
+    let screen = module_read_only!(NativeClassDesc::<World>::new("screen"), screen_get;
+        "width", "height", "orientation", "dpi");
+    let draw = NativeClassDesc::<World>::new("draw")
+        .property(
+            "fixed",
+            LockType::Bool,
+            |_, w, _| Ok(Value::Bool(w.script.draw.fixed)),
+            Some(|_, w, _, v| {
+                w.script.draw.fixed = v.is_truthy();
+                Ok(())
+            }),
+        )
+        .method("rect", 4, Some(5), draw_rect)
+        .method("circle", 3, Some(4), draw_circle)
+        .method("line", 4, Some(6), draw_line)
+        .method("clear", 0, Some(0), |_, _, _| {
+            Err(removed(
+                "draw.clear() was removed: drawings last one frame, so there is nothing to \
+                 clear",
+            ))
+        });
+    let camera = module_props!(NativeClassDesc::<World>::new("camera"), camera_get, camera_set;
+        "x", "y", "zoom", "offset", "smooth")
+    .property("limit", LockType::Any, camera_limit, None)
+    .method("follow", 1, Some(1), |_, _, _| {
+        Err(not_yet("camera.follow is", "M6"))
+    })
+    .method("stop", 0, Some(0), |_, _, _| Ok(Value::Nil))
+    .method("reset", 0, Some(0), camera_reset);
+    let later = NativeClassDesc::<World>::new;
+    let audio = later("audio").hooks(NativeHooks {
+        get_member: Some(|_, _, _, _| Err(not_yet("sounds are", "M11"))),
+        set_member: Some(|_, _, _, _, _| Err(not_yet("sounds are", "M11"))),
+        ..NativeHooks::default()
+    });
+    let touch = later("touch").hooks(NativeHooks {
+        get_member: Some(|_, _, _, _| Err(not_yet("touch input is", "M8"))),
+        get_index: Some(|_, _, _, _| Err(not_yet("touch input is", "M8"))),
+        ..NativeHooks::default()
+    });
+    let device = later("device").hooks(NativeHooks {
+        get_member: Some(|_, _, _, _| Err(not_yet("device information is", "M7"))),
+        ..NativeHooks::default()
+    });
+    let hardware = later("hardware").hooks(NativeHooks {
+        get_member: Some(|_, _, _, _| Err(not_yet("hardware information is", "M7"))),
+        ..NativeHooks::default()
+    });
+    for module in [
+        create, destroy, find, load, save, scene, game, screen, draw, camera, audio, touch, device,
+        hardware,
+    ] {
+        vm.register_native_module(module, NativeHandle(0))?;
+    }
+
+    for (name, id) in [
+        ("GameObject", class_ids.game_object),
+        ("Text", class_ids.text),
+        ("Camera", class_ids.camera),
+    ] {
+        let class = vm
+            .native_class(id)
+            .ok_or_else(|| format!("internal error: no class {name}"))?;
+        vm.set_prelude(name, class);
+    }
+    for body in ["dynamic", "static", "kinematic"] {
+        let value = vm.intern(body);
+        vm.set_prelude(body, value);
+    }
+    vm.register_native("RGB", 3, Some(3), rgb);
+    vm.register_native("RGBA", 4, Some(4), rgb);
+    vm.set_tween_hook(Some(tween_hook));
+    vm.set_host_name_hook(Some(host_name));
+    Ok(())
+}

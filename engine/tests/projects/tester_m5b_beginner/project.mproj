@@ -1,0 +1,11 @@
+mproj 1
+
+# Tester fixture (M5 part B): what a beginner writes, scenes from the editor plus scripts.
+name = "Beginner"
+package = "com.example.beginner"
+mainScene = "Menu"
+scenes = {
+    Menu: {file: res("scenes/menu.mscn"), script: res("scripts/menu.murka")},
+    Level: {file: res("scenes/level.mscn"), script: res("scripts/level.mpl")},
+}
+display = {width: 720, height: 1280, orientation: "portrait"}

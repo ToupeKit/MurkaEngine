@@ -317,15 +317,35 @@ impl<H> Vm<H> {
     // ---- resuming ---------------------------------------------------------------------------
 
     /// Runs the fiber until it finishes, fails or suspends again. Only the host may resume
-    /// (not a native while scripts run). The script timeout counts from here, for this
-    /// resume only (§21.6). Finalizers of collected engine objects run afterwards, as after
-    /// [`Vm::call`].
+    /// (not a native while scripts run; a native uses [`Vm::resume_nested`]). The script
+    /// timeout counts from here, for this resume only (§21.6). Finalizers of collected engine
+    /// objects run afterwards, as after [`Vm::call`].
     pub fn resume(&mut self, host: &mut H, id: FiberId) -> FiberResult {
         if self.native_depth != 0 {
             return FiberResult::Failed(host_error(
                 "a fiber can only be resumed by the host, not while a script runs",
             ));
         }
+        self.resume_fiber(host, id)
+    }
+
+    /// For a native: runs fiber `id` on top of the code that called the native, until the
+    /// fiber finishes, fails or suspends (the engine starts the `ready()` of an object made
+    /// by `create.class` this way, so it may `wait`). The interrupted code is parked like a
+    /// suspended fiber meanwhile; its script timeout goes on. Outside a native it is
+    /// [`Vm::resume`]. Resuming a fiber that is running (the caller itself) fails.
+    pub fn resume_nested(&mut self, host: &mut H, id: FiberId) -> FiberResult {
+        if self.native_depth >= self.config.max_native_depth {
+            return FiberResult::Failed(host_error(&format!(
+                "stack overflow (more than {} nested calls through native functions)",
+                self.config.max_native_depth
+            )));
+        }
+        self.resume_fiber(host, id)
+    }
+
+    fn resume_fiber(&mut self, host: &mut H, id: FiberId) -> FiberResult {
+        let nested = self.native_depth != 0;
         let index = id.index as usize;
         let Some(entry) = self
             .fibers
@@ -337,18 +357,29 @@ impl<H> Vm<H> {
                 "this fiber does not exist any more (it finished or was cancelled)",
             ));
         };
+        if entry.running {
+            return FiberResult::Failed(host_error("this fiber is running already"));
+        }
         entry.running = true;
         let start = entry.start.take();
         let module = entry.module;
-        // The root fiber is empty here (nothing runs); it waits in the slot meanwhile.
-        std::mem::swap(&mut self.fiber, &mut entry.fiber);
-        let saved_key = std::mem::replace(&mut self.fiber_key, id.index);
+        // The fiber's slot holds an empty fiber while it runs; the interrupted code (the
+        // root fiber, empty between host calls, or the fiber whose native resumes this one)
+        // is parked where its open upvalues find it.
+        let incoming = std::mem::take(&mut entry.fiber);
+        let outer = std::mem::replace(&mut self.fiber, incoming);
+        let outer_key = std::mem::replace(&mut self.fiber_key, id.index);
+        let placeholder = self.park(outer_key, outer);
         let saved_block = self.wait_block.take();
-        self.deadline = self
-            .config
-            .script_timeout
-            .and_then(|t| Instant::now().checked_add(t));
-        self.native_depth = 1;
+        let saved_deadline = self.deadline;
+        let saved_depth = self.native_depth;
+        if !nested {
+            self.deadline = self
+                .config
+                .script_timeout
+                .and_then(|t| Instant::now().checked_add(t));
+        }
+        self.native_depth = saved_depth + 1;
         // A module's top-level code counts as loading while it runs (import cycles).
         let loading = module.filter(|&m| {
             self.heap
@@ -364,8 +395,8 @@ impl<H> Vm<H> {
         if loading.is_some() {
             self.loading.pop();
         }
-        self.native_depth = 0;
-        self.deadline = None;
+        self.native_depth = saved_depth;
+        self.deadline = if nested { saved_deadline } else { None };
         self.wait_block = saved_block;
         if !matches!(outcome, RunOutcome::Suspended(_)) {
             // Normally empty already; closes whatever is left.
@@ -373,10 +404,12 @@ impl<H> Vm<H> {
             self.fiber.frames.clear();
             self.fiber.handlers.clear();
         }
-        self.fiber_key = saved_key;
+        let own = std::mem::take(&mut self.fiber);
+        self.fiber = self.unpark(outer_key, placeholder);
+        self.fiber_key = outer_key;
         let cancelled = match self.fibers[index].entry.as_mut() {
             Some(entry) => {
-                std::mem::swap(&mut self.fiber, &mut entry.fiber);
+                entry.fiber = own;
                 entry.running = false;
                 entry.cancelled
             }
@@ -398,8 +431,42 @@ impl<H> Vm<H> {
                 FiberResult::Failed(e)
             }
         };
-        self.run_finalizers(host);
+        if !nested {
+            self.run_finalizers(host);
+        }
         result
+    }
+
+    /// Parks the interrupted fiber with key `key` (its slot, or `parked_root` for the root
+    /// fiber) and returns what was there.
+    fn park(&mut self, key: u32, fiber: Fiber) -> Fiber {
+        if key == ROOT_FIBER {
+            return std::mem::replace(&mut self.parked_root, fiber);
+        }
+        match self
+            .fibers
+            .get_mut(key as usize)
+            .and_then(|s| s.entry.as_mut())
+        {
+            Some(entry) => std::mem::replace(&mut entry.fiber, fiber),
+            // A running fiber's slot is never freed; `unpark` gives the fiber back.
+            None => fiber,
+        }
+    }
+
+    /// Undoes [`Vm::park`]: returns the parked fiber and puts `placeholder` back.
+    fn unpark(&mut self, key: u32, placeholder: Fiber) -> Fiber {
+        if key == ROOT_FIBER {
+            return std::mem::replace(&mut self.parked_root, placeholder);
+        }
+        match self
+            .fibers
+            .get_mut(key as usize)
+            .and_then(|s| s.entry.as_mut())
+        {
+            Some(entry) => std::mem::replace(&mut entry.fiber, placeholder),
+            None => placeholder,
+        }
     }
 
     /// Starts or continues the running fiber.
@@ -560,10 +627,16 @@ impl<H> Vm<H> {
     /// function that runs on a suspended fiber, used by a closure on the running one).
     #[inline(never)]
     pub(super) fn parked_slot(&self, fiber: u32, at: usize) -> Result<Value, String> {
-        self.fibers
-            .get(fiber as usize)
-            .and_then(|s| s.entry.as_ref())
-            .and_then(|e| e.fiber.stack.get(at).copied())
+        let parked = if fiber == ROOT_FIBER {
+            Some(&self.parked_root)
+        } else {
+            self.fibers
+                .get(fiber as usize)
+                .and_then(|s| s.entry.as_ref())
+                .map(|e| &e.fiber)
+        };
+        parked
+            .and_then(|f| f.stack.get(at).copied())
             .ok_or_else(|| "internal error: upvalue of a missing fiber".to_owned())
     }
 
@@ -574,11 +647,16 @@ impl<H> Vm<H> {
         at: usize,
         v: Value,
     ) -> Result<(), String> {
-        let slot = self
-            .fibers
-            .get_mut(fiber as usize)
-            .and_then(|s| s.entry.as_mut())
-            .and_then(|e| e.fiber.stack.get_mut(at))
+        let parked = if fiber == ROOT_FIBER {
+            Some(&mut self.parked_root)
+        } else {
+            self.fibers
+                .get_mut(fiber as usize)
+                .and_then(|s| s.entry.as_mut())
+                .map(|e| &mut e.fiber)
+        };
+        let slot = parked
+            .and_then(|f| f.stack.get_mut(at))
             .ok_or_else(|| "internal error: upvalue of a missing fiber".to_owned())?;
         *slot = v;
         Ok(())

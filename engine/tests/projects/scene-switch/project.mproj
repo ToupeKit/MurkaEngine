@@ -1,0 +1,11 @@
+mproj 1
+
+# Fixture for headless tests: scene switching, globals that survive it, wait, restart.
+name = "Scene Switch"
+package = "com.example.sceneswitch"
+mainScene = "Menu"
+scenes = {
+    Menu: {script: res("menu.murka")},
+    Level: {file: res("level.mscn"), script: res("level.murka")},
+}
+display = {width: 720, height: 1280, orientation: "portrait"}

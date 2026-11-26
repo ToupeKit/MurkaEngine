@@ -1,0 +1,20 @@
+# Main menu
+mscn 1
+
+node Menu: Node
+    node Title: Text
+        y = 200.0
+        scale = 2.0
+        color = "#ffcc00"
+        text = "Cat Runner"
+    end
+    node PlayButton: GameObject
+        y = -100.0
+        size = [300.0, 120.0]
+        color = "#32a836"
+        rounding = 20.0
+        shape = "Square"
+    end
+    node Cam: Camera
+    end
+end

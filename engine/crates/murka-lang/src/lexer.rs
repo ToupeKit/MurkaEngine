@@ -38,7 +38,21 @@ pub fn tokenize(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
 /// Like [`tokenize`]; the flag is true when the nesting limit stopped the lexer. The rest of
 /// the input was skipped then, so the parser must not report follow-up errors.
 pub fn tokenize_checked(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagnostic>, bool) {
+    run(Lexer::new(source, text))
+}
+
+/// Tokenizes a data file in the shared value syntax (`.mscn`, `project.mproj`, save files;
+/// `docs/mscn.md` §4). The same rules as [`tokenize`], except that `$` is a token
+/// ([`TokenKind::Dollar`]) for local resource references, so strings and numbers behave
+/// exactly as in scripts.
+pub fn tokenize_data(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     let mut lexer = Lexer::new(source, text);
+    lexer.data_mode = true;
+    let (tokens, diagnostics, _) = run(lexer);
+    (tokens, diagnostics)
+}
+
+fn run(mut lexer: Lexer) -> (Vec<Token>, Vec<Diagnostic>, bool) {
     let mut tokens: Vec<Token> = Vec::new();
     while let Some(token) = lexer.scan() {
         if token.kind == TokenKind::Newline {
@@ -72,6 +86,8 @@ struct Lexer {
     /// Set when the nesting limit was hit inside an f-string: the rest of the input is skipped
     /// and every enclosing f-string gives up silently, so only the limit error is reported.
     fstring_aborted: bool,
+    /// Set by [`tokenize_data`]: `$` is a token.
+    data_mode: bool,
 }
 
 impl Lexer {
@@ -89,6 +105,7 @@ impl Lexer {
             diagnostics: Vec::new(),
             fstring_depth: 0,
             fstring_aborted: false,
+            data_mode: false,
         }
     }
 
@@ -250,6 +267,7 @@ impl Lexer {
             ',' => Comma,
             ':' => Colon,
             ';' => Semicolon,
+            '$' if self.data_mode => Dollar,
             '.' => {
                 if self.peek().is_some_and(|c| c.is_ascii_digit()) {
                     // Consume the digits so the error is reported once.
@@ -994,5 +1012,16 @@ mod tests {
             vec!["unexpected character '$'", "unexpected character '@'"]
         );
         assert_eq!(kinds("a != b"), vec![ident("a"), NotEq, ident("b"), Eof]);
+    }
+
+    #[test]
+    fn data_mode_lexes_dollar() {
+        let (tokens, diagnostics) = tokenize_data(SourceId(0), "x = $frames");
+        assert!(diagnostics.is_empty());
+        let kinds: Vec<TokenKind> = tokens.into_iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![ident("x"), Assign, Dollar, ident("frames"), Eof]
+        );
     }
 }

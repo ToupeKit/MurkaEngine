@@ -204,6 +204,13 @@ may run on any Kotlin thread (the editor calls them from a background dispatcher
   no child nodes needed) and `Text` (extends `GameObject`), plus `Node` (scene roots) and `Camera`.
   The enum above is expected to shrink to roughly `Node`, `GameObject(ObjectData)`,
   `Text(ObjectData, TextData)`, `Camera(CameraData)`; sounds are not nodes. Final shape: M5.
+  **Implemented (M5 part A, `murka-core::node`/`tree`):** exactly those four kinds; properties are
+  typed fields mapped to registry names (`NodeKind::get`/`set`). Nodes are created detached;
+  attaching to an in-tree parent makes the subtree enter the tree (post-order list returned for
+  `ready()`). Each node records its **scene run** (`SceneRunId`); ending a scene frees every node of
+  its run, in the tree or detached (objects made with `Player()` and never added die with the
+  scene). The name index holds alive in-tree nodes, oldest first. `NodeId::to_bits()` packs an id
+  into the `u64` of the VM's `NativeHandle`/`FiberOwner`.
 - **Class registry** (`murka-core::classdb`): for every node type and engine value type: name,
   parent class, properties (name, lock type, default, getter, setter, editor hints), methods
   (native functions), constructibility. It is the **single source of truth** used by:
@@ -263,7 +270,7 @@ dt = min(real_dt, 0.1 s)                       # no giant steps after a pause or
              (canvas layer, z_index, tree order) → DrawList
 ```
 
-The runtime then renders the `DrawList`. `fixed_dt = 1 / physics.tick_rate` (default 60 Hz).
+The runtime then renders the `DrawList`. `fixed_dt = 1 / physics.tickRate` (default 60 Hz).
 
 The engine API draft (`docs/engine-api.md` §17) fills in the pending names: step 1 dispatches
 `pressed`/`released` handlers, step 2 runs `hold` handlers once per fixed step and dispatches
@@ -312,6 +319,26 @@ and turned into a Java exception; the player process then shows a crash message.
 - **Update:** `docs/engine-api.md` §15 proposes scenes = name + optional `.mscn` + optional scene
   script (re-run fresh on every scene start), `scene.switch`/`preload`/`reload`/`unload`, and
   `global` variables in a VM-wide table that survives scene switches. No autoload nodes in v1.
+- **Implemented (M5 part A, `murka-core::engine`):** the frame loop with `FrameHooks` (one method per
+  phase), `World::switch_scene`/`reload_scene`/`restart`/`preload_scene`/`unload_scene`, and the scene
+  start order: free the old run → instantiate the `.mscn` (or an empty `Node` root named after the
+  scene) → `set_root` → `FrameHooks::scene_started(entered nodes in post-order)`, where part B runs
+  `ready()` and then the scene script. While `game.paused` is set, the fixed-step clock runs on
+  unscaled real time and each step only runs `hold` handlers. The automatic `Camera` node (engine-api
+  §1.3) is created by the `camera` module in M6; until then the `DrawList` uses the first `Camera`
+  node in tree order, or the default view.
+- **Implemented (M5 part B, `murka-core::script`):** the VM's host type is the `World`; the
+  bindings keep their state in `World::script` (object identity, tweens, drawings, saves).
+  `ScriptHooks` implements `FrameHooks`; `Game` = `Engine` + `ScriptHooks` (compile every
+  script, start, frames, injected presses for tests, error policy). A new hook,
+  `FrameHooks::prepare_draw(&mut World)`, runs the `draw()` callbacks before the `DrawList` is
+  built (the list builder only sees `&SceneTree`); their drawings are replayed by
+  `draw_object`/`draw_scene`. The world's VFS is an `Rc<dyn Vfs>` shared with the MurkaPL
+  source loader. Fibers wake on a virtual clock advanced in ANIMATE by the scaled `dt`.
+  Every `ready()` runs on its own fiber owned by its object (or the scene) and may `wait`:
+  `create.class.X(...)` starts it inside the create call with `Vm::resume_nested` (the creating
+  code is parked meanwhile) and the hooks schedule it when it waits.
+  Details and gap decisions: `engine-api.md` §22.1.
 
 ---
 
@@ -434,7 +461,7 @@ exercised on desktop by a `--simulate-context-loss` debug key for testing.
 - **User data on 32-bit**: Box2D's `userData` is a `void*` (32 bits on armv7), while a `NodeId` is 64
   bits. So `userData` stores a `u32` index into a side table that maps to the `NodeId`.
 - **Units**: the API uses pixels; Box2D works in meters (it is tuned for objects of 0.1–10 m).
-  `physics.pixels_per_meter` (default 100) converts at the wrapper boundary. Coordinates are
+  `physics.pixelsPerMeter` (default 100) converts at the wrapper boundary. Coordinates are
   **y-down** (screen-like, as in Godot), angles in radians, gravity default 980 px/s² (9.8 m/s²).
   **Superseded by the user's decision E1 (`docs/engine-api.md` §1.4):** world coordinates are
   **y-up** with (0, 0) at the screen center when the camera is at rest, angles in the script API are
@@ -523,6 +550,11 @@ pub trait Vfs {
 - `ApkAssetVfs` (in `murka-android`, `AAssetManager` via `ndk::asset`): exported games, rooted at
   `assets/game/` inside the APK.
 - The VFS is read-only. Writing (saves) goes through the save store with a real directory.
+- **Implemented (M5 part A):** `ResPath::new` normalizes (`.`, `..`, empty parts) and rejects
+  absolute paths, backslashes, control characters and `..` above the root. `DirVfs` canonicalizes
+  every access and refuses (and hides from `list`) paths whose real location is outside the
+  canonical root, so symlinks cannot leak files. `list` is sorted. `MemoryVfs` serves tests and
+  unsaved editor files.
 
 ### 11.2 Resource manager
 
@@ -536,7 +568,7 @@ Image formats in v1: PNG and JPEG (WebP later).
 ```
 MyGame/
   project.mproj        manifest (required, at the root); format in docs/mscn.md §8.1
-  main.mscn            main scene (the manifest's main_scene may point anywhere)
+  main.mscn            main scene (the manifest's scenes may point anywhere)
   scenes/  scripts/  sprites/  sounds/  fonts/      conventions only, any layout works
   .murka/              editor-private (caches, editor state, last run log); never exported
 ```
@@ -748,6 +780,14 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
   for a fixed number of frames with a fixed `dt`, and can dump the final `DrawList` and the log.
   Used by integration tests.
 - Exit code is non-zero on script errors in `check` and in `--headless` runs.
+- **Implemented (M5):** `murka run --headless [--frames N] [--dt S] [--snapshot] [--no-timeout]
+  [--continue-on-error] [--save-dir DIR] <dir>` (`--fixed-dt` is accepted as another name
+  for `--dt`; default 60 frames of 1/60 s; `--dt` must be more than 0, and a frame longer
+  than 0.1 s counts as 0.1 s like in the engine's frame loop; `murka run --help` prints the
+  usage; saves in memory unless `--save-dir`) and
+  `murka check <dir>` (manifest, every `.mscn` parsed and instantiated, every script
+  compiled with the engine's names and ranges; diagnostics on stderr with `file:line:col`,
+  a summary on stdout). `murka run` without `--headless` reports that the window comes in M6.
 - Argument parsing is hand-written (a handful of flags; no `clap`).
 
 ---
@@ -873,7 +913,7 @@ has a concrete demo or test.
 | M4.5 | **MurkaPL for the engine API** (new; `engine-api.md` §20 L1–L13, L16): project index pre-pass, known host names (class-vs-object and object-vs-sound rules), optional `self`, host default base class, class-body property lines, one-target multi-value packing, `.smooth` → `Tween`, event handler declarations with `event`, keywords as member names after `.`, `global`, unreserve `static`, statement-level calls without `()`, camelCase renames of the core (`physicsUpdate`, `toString`, `removeAt`, `indexOf`, `startsWith`, `endsWith`), callbacks never hide built-ins. | Language suite covers each change with a test host that defines a fake `GameObject` class, known names and handler events; M1–M3 suites and examples updated for the behavior changes (optional `self`, camelCase). |
 | M4.6 | **Fibers and `wait`** (new; L14): one fiber per host entry, suspending natives, host API to spawn/resume/cancel fibers, per-resume timeout, `wait` in `murka script`. | Tests with a virtual clock: loops with `wait`, cancellation, errors for `wait` in nested native calls. |
 | — | **Gate: engine API design.** `docs/engine-api.md` written; the user answered all questions (decisions E1–E11, 2026-11). M4.5 can start; M5+ bindings follow the document. | Done (answers recorded); later changes go through the architect. |
-| M5 | **Headless engine**: `SceneTree`, class registry (`GameObject`, `Text`, `Camera`, ranges), `.mscn` parse/write/instantiate, manifest (scene list), `DirVfs`, script attachment, scene scripts, object names index, `create`/`destroy`/`find`, globals across scene switches, fiber scheduling, handler tables, `game.paused`/`timeScale`, frame loop with callbacks, `murka run --headless`, `murka check`. | Fixture projects (incl. the user's two-button example without input) run N frames with expected output and DrawList snapshots. |
+| M5 | **Headless engine** (part A done: VFS, manifest, `.mscn` parse/write/instantiate, `SceneTree`, class registry, `DrawList`, frame loop and scene switching without scripts; part B done: MurkaPL bindings, script attachment, scene scripts, handlers, fibers, globals, `murka run --headless`, `murka check`): `SceneTree`, class registry (`GameObject`, `Text`, `Camera`, ranges), `.mscn` parse/write/instantiate, manifest (scene list), `DirVfs`, script attachment, scene scripts, object names index, `create`/`destroy`/`find`, globals across scene switches, fiber scheduling, handler tables, `game.paused`/`timeScale`, frame loop with callbacks, `murka run --headless`, `murka check`. | Fixture projects (incl. the user's two-button example without input) run N frames with expected output and DrawList snapshots. |
 | M6 | **Desktop window and objects**: winit/glutin, `murka-render` (batcher, textures, premultiplied alpha), `GameObject` drawing (shapes, textures, alpha, color, rounding, `fixed`), `camera` module, stretch modes, per-frame `draw()` with `draw.*`, `screen.*`. | `murka run examples/hello` shows objects moved by a script, in GL 3.3 and `--gles`. |
 | M7 | **Android bring-up**: `murka-android`, Gradle `player-core` + `player`, GLSurfaceView, `ApkAssetVfs`, GL loader, lifecycle, context loss, logcat, `device.*`/`hardware.*`/`screen.dpi`, `game.fpsLimit`. | The same example runs on arm64-v8a and armeabi-v7a devices; survives pause/resume and rotation. |
 | M8 | **Input**: touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `touch` module, `pressed`/`hold`/`released` handlers, `input(event)`. | Two-button example on device; headless tests with injected touches. |

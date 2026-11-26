@@ -12,6 +12,12 @@ use crate::stdlib::{expect_int, expect_list, expect_number, float_to_int};
 use crate::value::{Value, format_float};
 use crate::vm::{RuntimeError, Vm};
 
+/// The members of the `math` module, for the compiler's "did you mean math.round?" hint.
+pub(crate) const MATH_NAMES: &[&str] = &[
+    "pi", "inf", "nan", "sqrt", "sin", "cos", "tan", "atan2", "abs", "floor", "ceil", "round",
+    "min", "max", "clamp", "lerp",
+];
+
 pub(crate) fn register<H>(vm: &mut Vm<H>) {
     let math = vec![
         ("pi", Value::Float(std::f64::consts::PI)),
@@ -31,6 +37,7 @@ pub(crate) fn register<H>(vm: &mut Vm<H>) {
         ("clamp", vm.new_native("math.clamp", 3, Some(3), clamp)),
         ("lerp", vm.new_native("math.lerp", 3, Some(3), lerp)),
     ];
+    debug_assert!(math.iter().map(|(n, _)| *n).eq(MATH_NAMES.iter().copied()));
     let math = vm.new_builtin_module("math", math);
     vm.set_prelude("math", math);
 

@@ -1,0 +1,18 @@
+# The user's style: objects by name, smooth changes, events, per-frame drawing, wait.
+create.class.Player("Hero", 0, 0, 3)
+create.class.Enemy("Enemy", 100, 50)
+create.class.Enemy("Enemy", 200, 50)
+var kind = "Enemy"
+print(f"enemies: {len(find.class(kind))}")
+Hero.alpha.smooth = 0, 1
+
+func draw()
+    draw.fixed = true
+    draw.rect(-300, 600, Hero.lives * 10, 20, RGB(0, 255, 0))
+end
+
+wait(1)
+print(f"alpha {Hero.alpha}, x {Hero.x}")
+print(f"enemies left: {len(find.class(kind))}")
+destroy.class(kind)
+print(f"enemies after destroy.class: {len(find.class(kind))}")

@@ -522,7 +522,7 @@ fn record_defined_name(callee: &Expr, args: &[Expr], host: &HostInfo, file: &mut
 }
 
 /// `create.class.Player` → `["create", "class", "Player"]`.
-fn callee_path(expr: &Expr) -> Option<Vec<&str>> {
+pub(crate) fn callee_path(expr: &Expr) -> Option<Vec<&str>> {
     let mut parts = Vec::new();
     let mut current = expr;
     loop {

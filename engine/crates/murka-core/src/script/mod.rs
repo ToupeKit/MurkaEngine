@@ -1,0 +1,344 @@
+//! MurkaPL engine bindings (milestone M5 part B, `docs/engine-api.md`): the VM runs the
+//! game's scripts through [`ScriptHooks`], an implementation of [`FrameHooks`].
+//!
+//! - The VM's host type is the [`World`]: native functions get `&mut World`, and the
+//!   bindings keep their own state in [`World::script`] ([`ScriptState`]).
+//! - Engine classes `GameObject`, `Text` and `Camera` are native classes; script classes
+//!   extend them (`GameObject` by default). A node's VM object is its handle
+//!   (`NodeId::to_bits`); at most one VM object exists per node (the *identity*), rooted
+//!   while the node lives.
+//! - Engine modules (`create`, `destroy`, `find`, `load`, `save`, `scene`, `game`, `screen`,
+//!   `draw`, `camera`, ...) are singleton native objects. Parts of later milestones answer
+//!   with "not available yet (M…)" errors.
+//! - [`Game`] puts an [`Engine`] and the hooks together: start, frames, injected presses
+//!   (until touch input arrives in M8) and the error policy of `ARCHITECTURE.md` §6.4.
+
+mod check;
+mod hooks;
+mod loader;
+mod modules;
+mod objects;
+mod save;
+mod values;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use murka_lang::{FiberId, NativeClassId, OutputSink, RootHandle, Value, Vm};
+
+use crate::draw::{DrawCmd, DrawList};
+use crate::engine::{Engine, EngineError, FrameHooks, World};
+use crate::tree::NodeId;
+use crate::value::Color;
+use crate::vfs::{ResPath, Vfs};
+
+pub use check::{CheckReport, check_project};
+pub use hooks::ScriptHooks;
+pub use loader::VfsLoader;
+
+use save::SaveStore;
+use values::Slab;
+
+/// Bits of the VM's callback mask (`murka_lang::CALLBACK_NAMES` order).
+pub(crate) mod callback {
+    pub const READY: u32 = 1 << 0;
+    pub const UPDATE: u32 = 1 << 1;
+    pub const PHYSICS_UPDATE: u32 = 1 << 2;
+    pub const DRAW: u32 = 1 << 3;
+    pub const PRESSED: u32 = 1 << 5;
+    pub const HOLD: u32 = 1 << 6;
+    pub const RELEASED: u32 = 1 << 7;
+}
+
+/// The native classes registered in the VM.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NativeIds {
+    pub game_object: NativeClassId,
+    pub text: NativeClassId,
+    pub camera: NativeClassId,
+    pub texture: NativeClassId,
+    pub font: NativeClassId,
+    pub color: NativeClassId,
+    pub body: NativeClassId,
+    pub ground_check: NativeClassId,
+    pub camera_limit: NativeClassId,
+    pub event: NativeClassId,
+    pub maker: NativeClassId,
+    pub class_factory: NativeClassId,
+    pub shape_factory: NativeClassId,
+}
+
+/// The VM object of a node, rooted while the node lives.
+pub(crate) struct ObjEntry {
+    pub root: RootHandle,
+    /// The script class (`None` for objects without a script class).
+    pub class: Option<Value>,
+    /// The class's callback mask (which engine callbacks it defines).
+    pub mask: u32,
+}
+
+/// What a running smooth change (`engine-api.md` §8) changes.
+pub(crate) enum TweenTarget {
+    /// An engine property of a node (`x`, `color`, `texture.scale`, `color.r`).
+    Node(NodeId),
+    /// A number field of a script object (kept alive while the change runs).
+    Field(RootHandle, NodeId),
+}
+
+pub(crate) struct Tween {
+    pub target: TweenTarget,
+    pub property: String,
+    pub from: Vec<f64>,
+    pub to: Vec<f64>,
+    pub duration: f64,
+    pub elapsed: f64,
+    /// A field that held a whole number changes in whole steps (an `int` lock keeps fitting).
+    pub whole: bool,
+}
+
+impl Tween {
+    pub(crate) fn node(&self) -> NodeId {
+        match self.target {
+            TweenTarget::Node(id) | TweenTarget::Field(_, id) => id,
+        }
+    }
+}
+
+/// `draw()` state: drawings are collected while a `draw()` callback runs.
+#[derive(Default)]
+pub(crate) struct DrawState {
+    pub active: bool,
+    /// `draw.fixed`: every `draw()` call starts with `false`.
+    pub fixed: bool,
+    pub items: Vec<(bool, DrawCmd)>,
+}
+
+/// What an event object (`event` in handlers) describes.
+pub(crate) struct EventData {
+    pub object: Option<NodeId>,
+    pub other: Option<NodeId>,
+}
+
+/// The bindings' part of the [`World`].
+#[derive(Default)]
+pub struct ScriptState {
+    pub(crate) ids: Option<NativeIds>,
+    /// The identity of every node that has a VM object.
+    pub(crate) objects: HashMap<NodeId, ObjEntry>,
+    /// Names of destroyed objects whose VM objects may still be used (for "object 'X' was
+    /// destroyed"); an entry goes when its VM object is collected.
+    pub(crate) graveyard: HashMap<u64, String>,
+    /// A `.mscn` node that the next script-class construction takes over instead of
+    /// creating a new node.
+    pub(crate) adopt: Option<NodeId>,
+    pub(crate) textures: Vec<ResPath>,
+    pub(crate) fonts: Vec<ResPath>,
+    pub(crate) colors: Slab<Color>,
+    pub(crate) events: Slab<EventData>,
+    /// Class names reached through `create.class.<Name>` (a maker's handle is the index).
+    pub(crate) makers: Vec<String>,
+    pub(crate) tweens: Vec<Tween>,
+    /// Fibers that a native started and that wait now (`ready()` of an object made by
+    /// `create.class`), with their seconds, until the hooks schedule them.
+    pub(crate) started_waits: Vec<(FiberId, f64)>,
+    pub(crate) draw: DrawState,
+    pub(crate) saves: SaveStore,
+    /// Errors and warnings for the runner's log.
+    pub(crate) log: Vec<String>,
+    /// Scene script paths and their scenes (scene scripts are not shared between scenes).
+    pub(crate) scene_scripts: HashMap<String, String>,
+}
+
+/// How a game runs.
+#[derive(Clone, Debug)]
+pub struct GameConfig {
+    /// Editor runs and desktop `murka run` stop at the first uncaught script error; exported
+    /// games log it and go on (`ARCHITECTURE.md` §6.4, decision D9).
+    pub stop_on_error: bool,
+    /// Per script call or fiber resume (5 s in editor runs, none in exported games, D10).
+    pub script_timeout: Option<Duration>,
+    /// Where `save.data` keeps its file; `None` keeps saves in memory only.
+    pub save_dir: Option<PathBuf>,
+    /// Seed of the `random` module (tests); `None` seeds from the clock.
+    pub random_seed: Option<u64>,
+    /// Collect garbage on every allocation (tests of the bindings' rooting).
+    pub gc_stress: bool,
+}
+
+impl Default for GameConfig {
+    fn default() -> Self {
+        GameConfig {
+            stop_on_error: true,
+            script_timeout: Some(Duration::from_secs(5)),
+            save_dir: None,
+            random_seed: None,
+            gc_stress: false,
+        }
+    }
+}
+
+/// Why a game cannot go on.
+#[derive(Debug)]
+pub enum GameError {
+    Engine(EngineError),
+    /// The project's scripts have compile errors (rendered with positions).
+    Compile(String),
+    /// An uncaught script error stopped the game (rendered with the trace).
+    Script(String),
+}
+
+impl GameError {
+    /// The full message with `file:line:col` positions.
+    pub fn render(&self) -> String {
+        match self {
+            GameError::Engine(e) => e.render(),
+            GameError::Compile(text) | GameError::Script(text) => text.clone(),
+        }
+    }
+}
+
+impl fmt::Display for GameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GameError::Engine(e) => write!(f, "{e}"),
+            GameError::Compile(_) => f.write_str("the scripts have errors"),
+            GameError::Script(_) => f.write_str("a script error stopped the game"),
+        }
+    }
+}
+
+impl std::error::Error for GameError {}
+
+impl From<EngineError> for GameError {
+    fn from(e: EngineError) -> Self {
+        GameError::Engine(e)
+    }
+}
+
+/// A game with scripts: the engine plus the MurkaPL bindings.
+pub struct Game {
+    pub engine: Engine,
+    pub hooks: ScriptHooks,
+}
+
+impl Game {
+    /// Opens a project (reads `project.mproj`, sets up the VM). Nothing runs yet.
+    pub fn open(vfs: Box<dyn Vfs>, config: GameConfig) -> Result<Game, GameError> {
+        let (mut engine, warnings) = Engine::open(vfs)?;
+        let sources = {
+            let mut sources = murka_lang::SourceMap::new();
+            let text = engine
+                .world
+                .vfs()
+                .read_to_string(&ResPath::new(crate::manifest::MANIFEST_FILE).map_err(|e| {
+                    GameError::Engine(EngineError::NoManifest(std::io::Error::other(e)))
+                })?)
+                .unwrap_or_default();
+            sources.add(crate::manifest::MANIFEST_FILE, text);
+            sources
+        };
+        if !warnings.is_empty() {
+            let text = murka_lang::render_diagnostics(&warnings, &sources);
+            engine.world.script.log.push(text);
+        }
+        let hooks = ScriptHooks::new(&mut engine.world, &config);
+        Ok(Game { engine, hooks })
+    }
+
+    /// Where `print` writes (stdout by default).
+    pub fn set_output(&mut self, output: Box<dyn OutputSink>) {
+        self.hooks.vm.set_output(output);
+    }
+
+    /// Compiles every script of the project, then starts the main scene. A project with a
+    /// compile error anywhere does not start.
+    pub fn start(&mut self) -> Result<(), GameError> {
+        self.hooks
+            .compile_all(&mut self.engine.world)
+            .map_err(GameError::Compile)?;
+        self.engine.start(&mut self.hooks)?;
+        self.after_call()
+    }
+
+    /// Runs one frame of `dt` seconds.
+    pub fn frame(&mut self, dt: f64) -> Result<&DrawList, GameError> {
+        if let Some(error) = self.hooks.failure() {
+            return Err(GameError::Script(error.to_owned()));
+        }
+        self.engine.frame(dt, &mut self.hooks)?;
+        self.after_call()?;
+        Ok(self.engine.draw_list())
+    }
+
+    fn after_call(&mut self) -> Result<(), GameError> {
+        self.hooks.vm.flush_output();
+        let warnings = self.engine.world.take_warnings();
+        self.engine.world.script.log.extend(warnings);
+        match self.hooks.failure() {
+            Some(error) => Err(GameError::Script(error.to_owned())),
+            None => Ok(()),
+        }
+    }
+
+    /// A finger goes down on the (oldest) object named `name`: `pressed` handlers run in the
+    /// next frame's input phase and `hold` handlers run every physics step until
+    /// [`Game::release`]. Stands in for touch input until M8.
+    pub fn press(&mut self, name: &str) {
+        self.hooks.inject(hooks::Injected::Press(name.to_owned()));
+    }
+
+    /// The finger on `name` lifts: `released` handlers run in the next frame.
+    pub fn release(&mut self, name: &str) {
+        self.hooks.inject(hooks::Injected::Release(name.to_owned()));
+    }
+
+    /// [`Game::press`] and [`Game::release`] in the same frame.
+    pub fn tap(&mut self, name: &str) {
+        self.press(name);
+        self.release(name);
+    }
+
+    /// Errors and warnings logged since the last call (rendered).
+    pub fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.engine.world.script.log)
+    }
+
+    /// Uncaught script errors so far (in a game that goes on after errors, all of them).
+    pub fn error_count(&self) -> usize {
+        self.hooks.error_count()
+    }
+
+    /// `game.exit` was called.
+    pub fn exit_requested(&self) -> bool {
+        self.engine.world.exit_requested()
+    }
+
+    pub fn world(&self) -> &World {
+        &self.engine.world
+    }
+
+    /// The VM object of the (oldest) object named `name` in the current scene.
+    pub fn object(&mut self, name: &str) -> Option<Value> {
+        let id = modules::find_object(&self.engine.world, name)?;
+        objects::object_value(&mut self.hooks.vm, &mut self.engine.world, id).ok()
+    }
+
+    pub fn vm(&mut self) -> &mut Vm<World> {
+        &mut self.hooks.vm
+    }
+
+    /// The text snapshot of the last frame's `DrawList`.
+    pub fn snapshot(&self) -> String {
+        self.engine.draw_list().snapshot(&self.engine.world.tree)
+    }
+
+    /// Writes pending saves now (the frame loop also does this at the end of each frame).
+    pub fn flush_saves(&mut self) -> Result<(), String> {
+        self.engine.world.script.saves.flush()
+    }
+}
+
+// `Game` drives the engine with its own hooks; keep the trait object path checked.
+const _: fn(&mut ScriptHooks) -> &mut dyn FrameHooks = |h| h;

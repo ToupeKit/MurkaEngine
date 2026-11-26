@@ -1,22 +1,22 @@
 //! `murka`, the desktop runner: runs games in a window (`run`), checks projects (`check`) and
 //! runs standalone MurkaPL files (`script`). See `docs/ARCHITECTURE.md` §14.
 //!
-//! `script` works (with imports, relative to a project root); `run` and `check` are not
-//! implemented yet.
+//! `script` works (with imports, relative to a project root), `check` checks a project and
+//! `run --headless` runs a game without a window (the window arrives in M6).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use murka_core::{DirVfs, Game, GameConfig, check_project};
 use murka_lang::{
-    FiberId, FiberOwner, FiberResult, MurkaError, SourceLoader, StdinInput, Vm, VmConfig,
-    render_diagnostics,
+    FiberId, FiberOwner, FiberResult, MurkaError, SourceLoader, StdinInput, StdoutSink, Vm,
+    VmConfig, render_diagnostics,
 };
 
 // Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
 use murka_audio as _;
-use murka_core as _;
 use murka_runtime as _;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -31,7 +31,15 @@ const FRAME: Duration = Duration::from_nanos(16_666_667);
 
 const USAGE: &str = "\
 Usage:
-  murka run <game_dir>         run a game in a window
+  murka run --headless [--frames N] [--dt S] [--snapshot] [--no-timeout]
+            [--continue-on-error] [--save-dir DIR] <game_dir>
+                               run a game without a window for N frames (default 60)
+                               of S seconds (default 1/60; S must be more than 0, and a
+                               frame longer than 0.1 s counts as 0.1 s, as in the
+                               engine's frame loop); print shows on stdout,
+                               errors on stderr; --snapshot prints the last frame's
+                               DrawList; saves stay in memory unless --save-dir
+                               (a window comes in M6)
   murka check <game_dir>       compile all scripts and parse all scenes
   murka script [--no-timeout] [--root <dir>] <file.murka>
                                run a MurkaPL file with only the core library (5 s
@@ -46,17 +54,91 @@ Usage:
 
 /// A parsed command line. Paths stay `PathBuf` because they come from the OS and may not be
 /// valid UTF-8.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Command {
     Help,
     Version,
-    Run(PathBuf),
+    Run(RunOptions),
     Check(PathBuf),
     Script {
         path: PathBuf,
         timeout: bool,
         root: Option<PathBuf>,
     },
+}
+
+/// `murka run` options.
+#[derive(Debug, PartialEq)]
+struct RunOptions {
+    dir: PathBuf,
+    headless: bool,
+    frames: u64,
+    dt: f64,
+    snapshot: bool,
+    timeout: bool,
+    continue_on_error: bool,
+    save_dir: Option<PathBuf>,
+}
+
+/// `run [options] <game_dir>` (options may come in any order).
+fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
+    let mut o = RunOptions {
+        dir: PathBuf::new(),
+        headless: false,
+        frames: 60,
+        dt: 1.0 / 60.0,
+        snapshot: false,
+        timeout: true,
+        continue_on_error: false,
+        save_dir: None,
+    };
+    let mut dir = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| {
+            args.next()
+                .and_then(|v| v.to_str())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("'{name}' needs a value"))
+        };
+        match arg.to_str() {
+            Some("--headless") => o.headless = true,
+            Some("--snapshot") => o.snapshot = true,
+            Some("--no-timeout") => o.timeout = false,
+            Some("--continue-on-error") => o.continue_on_error = true,
+            Some("--frames") => {
+                let v = value("--frames")?;
+                o.frames = v
+                    .parse()
+                    .map_err(|_| format!("'--frames' needs a whole number, got '{v}'"))?;
+            }
+            Some("-h" | "--help") => return Ok(Command::Help),
+            Some(flag @ ("--dt" | "--fixed-dt")) => {
+                let v = value(flag)?;
+                let dt = v
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|d| d.is_finite())
+                    .ok_or_else(|| format!("'{flag}' needs a number of seconds, got '{v}'"))?;
+                if dt <= 0.0 {
+                    return Err(format!(
+                        "'{flag}' must be more than 0 seconds, got '{v}' (a frame must move \
+                         time forward)"
+                    ));
+                }
+                o.dt = dt;
+            }
+            Some("--save-dir") => {
+                let dir = args.next().ok_or("'--save-dir' needs a directory")?;
+                o.save_dir = Some(PathBuf::from(dir));
+            }
+            Some(a) if a.starts_with("--") => return Err(format!("unknown option {arg:?}")),
+            _ if dir.is_none() => dir = Some(PathBuf::from(arg)),
+            _ => return Err(format!("unexpected argument {arg:?}")),
+        }
+    }
+    o.dir = dir.ok_or("'run' needs <game_dir>")?;
+    Ok(Command::Run(o))
 }
 
 /// Parses the arguments after the program name. Hand-written on purpose (no `clap`, §14).
@@ -70,7 +152,7 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
     let (make, what): (fn(PathBuf) -> Command, &str) = match first {
         "-h" | "--help" | "help" => return expect_no_more(args, Command::Help),
         "-V" | "--version" | "version" => return expect_no_more(args, Command::Version),
-        "run" => (Command::Run, "<game_dir>"),
+        "run" => return parse_run_args(&args[1..]),
         "check" => (Command::Check, "<game_dir>"),
         "script" => return parse_script_args(&args[1..]),
         other => return Err(format!("unknown command '{other}'")),
@@ -339,6 +421,98 @@ fn run_fiber(
     }
 }
 
+/// Prints the game's log lines (errors and warnings) to stderr.
+fn print_log(game: &mut Game) {
+    for line in game.take_log() {
+        eprint!("{line}");
+    }
+}
+
+/// `murka run --headless`: runs the game for a number of frames without a window, GL or
+/// audio. Exit code 1 when a script error happened (`ARCHITECTURE.md` §14).
+fn run_game(o: &RunOptions) -> ExitCode {
+    if !o.headless {
+        eprintln!("murka: running in a window is not available yet (M6); use --headless");
+        return ExitCode::FAILURE;
+    }
+    let vfs = match DirVfs::new(&o.dir) {
+        Ok(vfs) => vfs,
+        Err(e) => {
+            eprintln!("murka: {}: {e}", o.dir.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let config = GameConfig {
+        stop_on_error: !o.continue_on_error,
+        script_timeout: o.timeout.then_some(SCRIPT_TIMEOUT),
+        save_dir: o.save_dir.clone(),
+        ..GameConfig::default()
+    };
+    let mut game = match Game::open(Box::new(vfs), config) {
+        Ok(game) => game,
+        Err(e) => {
+            eprint!("{}", e.render());
+            return ExitCode::FAILURE;
+        }
+    };
+    game.set_output(Box::new(StdoutSink));
+    let mut stopped = game.start().err();
+    print_log(&mut game);
+    let mut frames = 0;
+    while stopped.is_none() && frames < o.frames && !game.exit_requested() {
+        stopped = game.frame(o.dt).err();
+        frames += 1;
+        print_log(&mut game);
+    }
+    if let Err(message) = game.flush_saves() {
+        eprintln!("murka: {message}");
+    }
+    let failed = match &stopped {
+        // Script errors were printed with the log.
+        Some(murka_core::GameError::Script(_)) => true,
+        Some(other) => {
+            eprint!("{}", other.render());
+            true
+        }
+        None => game.error_count() > 0,
+    };
+    if o.snapshot {
+        println!("--- DrawList after {frames} frames ---");
+        print!("{}", game.snapshot());
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// `murka check`: diagnostics on stderr, a summary on stdout, exit code 1 on errors.
+fn check_game(dir: &Path) -> ExitCode {
+    let vfs = match DirVfs::new(dir) {
+        Ok(vfs) => vfs,
+        Err(e) => {
+            eprintln!("murka: {}: {e}", dir.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let report = check_project(Box::new(vfs));
+    eprint!("{}", report.text);
+    println!(
+        "{}: {} script(s), {} scene(s): {} error(s), {} warning(s)",
+        dir.display(),
+        report.scripts,
+        report.scenes,
+        report.errors,
+        report.warnings
+    );
+    if report.errors > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match parse_args(&args) {
@@ -355,10 +529,8 @@ fn main() -> ExitCode {
             timeout,
             root,
         }) => run_script(&path, timeout, root.as_deref()),
-        Ok(Command::Run(_) | Command::Check(_)) => {
-            eprintln!("murka: not implemented yet");
-            ExitCode::FAILURE
-        }
+        Ok(Command::Run(options)) => run_game(&options),
+        Ok(Command::Check(dir)) => check_game(&dir),
         Err(message) => {
             eprintln!("murka: {message}\n\n{USAGE}");
             // 2 is the conventional exit code for command-line usage errors.
@@ -378,7 +550,34 @@ mod tests {
 
     #[test]
     fn parses_subcommands_with_paths() {
-        assert_eq!(parse(&["run", "game"]), Ok(Command::Run("game".into())));
+        let Ok(Command::Run(o)) = parse(&["run", "--headless", "game", "--frames", "3"]) else {
+            panic!("run");
+        };
+        assert_eq!(
+            (o.dir.as_path(), o.headless, o.frames),
+            (Path::new("game"), true, 3)
+        );
+        let Ok(Command::Run(o)) = parse(&[
+            "run",
+            "--dt",
+            "0.5",
+            "--snapshot",
+            "--no-timeout",
+            "--continue-on-error",
+            "--save-dir",
+            "s",
+            "g",
+        ]) else {
+            panic!("run");
+        };
+        assert!(!o.headless && o.snapshot && !o.timeout && o.continue_on_error);
+        assert_eq!((o.dt, o.save_dir), (0.5, Some(PathBuf::from("s"))));
+        assert!(parse(&["run", "g", "--frames", "x"]).is_err());
+        assert!(parse(&["run", "g", "--dt", "-1"]).is_err());
+        assert!(parse(&["run", "g", "--dt", "0"]).is_err());
+        assert_eq!(parse(&["run", "--help"]), Ok(Command::Help));
+        assert_eq!(parse(&["run", "--headless", "-h", "g"]), Ok(Command::Help));
+        assert!(parse(&["run", "g", "--fast"]).is_err());
         assert_eq!(parse(&["check", "g"]), Ok(Command::Check("g".into())));
         assert_eq!(
             parse(&["script", "a.murka"]),
@@ -482,6 +681,7 @@ mod tests {
         assert!(parse(&["fly"]).is_err());
         assert!(parse(&["run"]).is_err());
         assert!(parse(&["run", "a", "b"]).is_err());
+        assert!(parse(&["run", "--headless"]).is_err());
         assert!(parse(&["--version", "x"]).is_err());
     }
 
@@ -490,8 +690,8 @@ mod tests {
     fn keeps_non_utf8_paths() {
         use std::os::unix::ffi::OsStringExt;
         let dir = OsString::from_vec(vec![b'g', 0xff]);
-        let args = vec![OsString::from("run"), dir.clone()];
-        assert_eq!(parse_args(&args), Ok(Command::Run(PathBuf::from(dir))));
+        let args = vec![OsString::from("check"), dir.clone()];
+        assert_eq!(parse_args(&args), Ok(Command::Check(PathBuf::from(dir))));
     }
 
     #[test]

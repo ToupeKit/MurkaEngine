@@ -1,0 +1,337 @@
+//! Compile-time information for the compiler (`docs/engine-api.md` §19 item 8) and project
+//! checks (`murka check`, `docs/ARCHITECTURE.md` §14).
+
+use std::collections::{HashMap, HashSet};
+
+use murka_lang::{
+    Diagnostic, HandlerEvent, MurkaError, NameDefiningCall, NameKind, Severity, SourceId,
+    SourceMap, ValueRange, Vm, render_diagnostics,
+};
+
+use super::loader::list_files;
+use super::{GameConfig, ScriptHooks, modules};
+use crate::classdb::{ClassRegistry, Range};
+use crate::engine::{Engine, EngineError, World};
+use crate::format::{NodeDesc, parse_scene};
+use crate::manifest::MANIFEST_FILE;
+use crate::scene::{InstantiateOptions, SceneError, SceneLibrary, instantiate};
+use crate::tree::SceneTree;
+use crate::vfs::{ResPath, Vfs};
+
+/// Names that `create.X` cannot mean as a class (`create`'s own members).
+const CREATE_MEMBERS: &[&str] = &[
+    "Square",
+    "Circle",
+    "Text",
+    "Animation",
+    "Scene",
+    "class",
+    "shape",
+];
+
+fn range(r: Range) -> ValueRange {
+    ValueRange {
+        min: r.min,
+        max: r.max,
+    }
+}
+
+/// The allowed values of engine properties for the compile-time check of literals (L15).
+fn property_ranges(registry: &ClassRegistry) -> HashMap<String, Vec<ValueRange>> {
+    let mut out: HashMap<String, Vec<ValueRange>> = HashMap::new();
+    for class in [ClassRegistry::GAME_OBJECT, ClassRegistry::TEXT] {
+        for p in registry.properties(class) {
+            if let Some(r) = p.range {
+                out.insert(p.name.to_owned(), vec![range(r)]);
+            }
+        }
+    }
+    if let Some(color) = registry.id("Color") {
+        let mut channels = Vec::new();
+        for p in registry.properties(color) {
+            if let Some(r) = p.range {
+                out.insert(format!("color.{}", p.name), vec![range(r)]);
+                channels.push(range(r));
+            }
+        }
+        out.insert("color".to_owned(), channels);
+    }
+    for p in registry.properties(ClassRegistry::CAMERA) {
+        if let Some(r) = p.range {
+            out.insert(format!("camera.{}", p.name), vec![range(r)]);
+            if p.name == "zoom" {
+                out.insert("zoom".to_owned(), vec![range(r)]);
+            }
+        }
+    }
+    if let Some(game) = registry.id("game") {
+        for p in registry.properties(game) {
+            if let Some(r) = p.range {
+                out.insert(format!("game.{}", p.name), vec![range(r)]);
+            }
+        }
+    }
+    out
+}
+
+/// The allowed arguments of `RGB(r, g, b)` and `RGBA(r, g, b, a)` (`engine-api.md` §4.3).
+fn call_ranges(ranges: &HashMap<String, Vec<ValueRange>>) -> HashMap<String, Vec<ValueRange>> {
+    let mut out = HashMap::new();
+    if let Some(channels) = ranges.get("color").filter(|c| c.len() == 4) {
+        out.insert("RGB".to_owned(), channels[..3].to_vec());
+        out.insert("RGBA".to_owned(), channels.clone());
+    }
+    out
+}
+
+fn collect_names(node: &NodeDesc, out: &mut HashSet<String>) {
+    out.insert(node.name.clone());
+    for child in &node.children {
+        collect_names(child, out);
+    }
+}
+
+/// Object names placed in any scene file of the project: scripts may use them as bare
+/// names (`engine-api.md` §2.1).
+pub(crate) fn scene_object_names(vfs: &dyn Vfs) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for path in list_files(vfs, &["mscn"]) {
+        let Ok(text) = vfs.read_to_string(&path) else {
+            continue;
+        };
+        if let Ok(desc) = parse_scene(SourceId(0), &text) {
+            for child in &desc.root.children {
+                collect_names(child, &mut names);
+            }
+        }
+    }
+    names
+}
+
+/// Gives the compiler what it needs to know about the engine.
+pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
+    let host_names = scene_object_names(world.vfs());
+    let ranges = property_ranges(&world.registry);
+    let info = vm.host_info_mut();
+    info.default_base = Some("GameObject".to_owned());
+    info.sound_module = Some("audio".to_owned());
+    info.module_callbacks = ["ready", "update", "physicsUpdate", "draw", "input"]
+        .map(String::from)
+        .to_vec();
+    info.name_defining_calls = [
+        ("create.Square", NameKind::Object),
+        ("create.Circle", NameKind::Object),
+        ("create.Text", NameKind::Object),
+        ("create.shape.Square", NameKind::Object),
+        ("create.shape.Circle", NameKind::Object),
+        ("create.class.*", NameKind::Object),
+        ("load.audio", NameKind::Sound),
+    ]
+    .into_iter()
+    .map(|(path, kind)| NameDefiningCall::new(path, 0, kind))
+    .collect();
+    info.handler_events = [
+        ("pressed", 1, 1, false),
+        ("hold", 1, 1, false),
+        ("released", 1, 1, false),
+        ("collision", 1, 2, true),
+    ]
+    .into_iter()
+    .map(|(name, min, max, by_class)| HandlerEvent {
+        name: name.to_owned(),
+        min_filters: min,
+        max_filters: max,
+        by_class,
+    })
+    .collect();
+    info.host_names = host_names;
+    info.object_names_complete = true;
+    info.call_ranges = call_ranges(&ranges);
+    info.property_ranges = ranges;
+    // `create.Player("Player", ...)` names an object too, for every class of the project.
+    let classes: Vec<String> = vm
+        .project_index()
+        .classes()
+        .into_iter()
+        .map(|(c, _)| c.to_owned())
+        .collect();
+    let info = vm.host_info_mut();
+    for class in &classes {
+        if modules::CREATE_KINDS.contains(&class.as_str()) {
+            info.call_errors
+                .insert(format!("create.{class}"), modules::shape_clash(class));
+        }
+    }
+    let classes: Vec<String> = classes
+        .into_iter()
+        .filter(|c| !CREATE_MEMBERS.contains(&c.as_str()))
+        .collect();
+    if !classes.is_empty() {
+        let info = vm.host_info_mut();
+        for class in classes {
+            info.name_defining_calls.push(NameDefiningCall::new(
+                &format!("create.{class}"),
+                0,
+                NameKind::Object,
+            ));
+        }
+    }
+}
+
+/// The result of compiling every script of a project.
+pub(crate) struct Compiled {
+    pub errors: Vec<Diagnostic>,
+    /// Problems without a position (unreadable files, duplicate class names).
+    pub problems: Vec<String>,
+    pub scripts: usize,
+}
+
+/// Compiles every `.murka`/`.mpl` file of the project (nothing runs).
+pub(crate) fn compile_scripts(vm: &mut Vm<World>, world: &World) -> Compiled {
+    let paths = list_files(world.vfs(), &["murka", "mpl"]);
+    let mut errors: Vec<Diagnostic> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut problems = Vec::new();
+    for path in &paths {
+        match vm.compile_module(path.as_str()) {
+            Ok(_) => {}
+            Err(MurkaError::Compile(diagnostics)) => {
+                for d in diagnostics {
+                    let key = (d.loc.source, d.loc.line, d.loc.col, d.message.clone());
+                    if seen.insert(key) {
+                        errors.push(d);
+                    }
+                }
+            }
+            Err(MurkaError::Load { path, message }) => problems.push(format!("{path}: {message}")),
+            Err(MurkaError::Runtime(e)) => problems.push(e.message),
+        }
+    }
+    let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
+    for (class, path) in vm.project_index().classes() {
+        by_name
+            .entry(class.to_owned())
+            .or_default()
+            .push(path.to_owned());
+    }
+    let mut duplicates: Vec<_> = by_name.into_iter().filter(|(_, p)| p.len() > 1).collect();
+    duplicates.sort();
+    for (class, files) in duplicates {
+        problems.push(format!(
+            "class '{class}' is declared in several files ({}); class names must be unique in \
+             the project",
+            files.join(", ")
+        ));
+    }
+    Compiled {
+        errors,
+        problems,
+        scripts: paths.len(),
+    }
+}
+
+/// "project.mproj: the script 'main.murka' of scene 'Main' does not exist" (`what` is
+/// `file` or `script`), for `murka check` and for a game entering that scene.
+pub(crate) fn missing_scene_file(what: &str, file: &ResPath, scene: &str) -> String {
+    format!("{MANIFEST_FILE}: the {what} '{file}' of scene '{scene}' does not exist")
+}
+
+/// What `murka check` found.
+#[derive(Clone, Debug, Default)]
+pub struct CheckReport {
+    /// Every diagnostic, rendered with `file:line:col` and the source line.
+    pub text: String,
+    pub errors: usize,
+    pub warnings: usize,
+    pub scripts: usize,
+    pub scenes: usize,
+}
+
+impl CheckReport {
+    fn add(&mut self, diagnostics: &[Diagnostic], sources: &SourceMap) {
+        for d in diagnostics {
+            match d.severity {
+                Severity::Error => self.errors += 1,
+                Severity::Warning => self.warnings += 1,
+            }
+        }
+        self.text
+            .push_str(&render_diagnostics(diagnostics, sources));
+    }
+
+    fn problem(&mut self, message: String) {
+        self.errors += 1;
+        self.text.push_str(&format!("error: {message}\n"));
+    }
+}
+
+/// Checks a project without running it: the manifest, every scene file (parsed and
+/// instantiated) and every script (compiled with the engine's names and ranges).
+pub fn check_project(vfs: Box<dyn Vfs>) -> CheckReport {
+    let mut report = CheckReport::default();
+    let manifest_text = ResPath::new(MANIFEST_FILE)
+        .ok()
+        .and_then(|p| vfs.read_to_string(&p).ok())
+        .unwrap_or_default();
+    let mut manifest_sources = SourceMap::new();
+    manifest_sources.add(MANIFEST_FILE, manifest_text);
+    let (mut engine, warnings) = match Engine::open(vfs) {
+        Ok(opened) => opened,
+        Err(EngineError::Manifest {
+            sources,
+            diagnostics,
+        }) => {
+            report.add(&diagnostics, &sources);
+            return report;
+        }
+        Err(e) => {
+            report.problem(e.to_string());
+            return report;
+        }
+    };
+    report.add(&warnings, &manifest_sources);
+
+    let world = &mut engine.world;
+    for scene in &world.manifest().scenes {
+        for (what, file) in [("file", &scene.file), ("script", &scene.script)] {
+            if let Some(file) = file {
+                if !world.vfs().exists(file) {
+                    report.problem(missing_scene_file(what, file, &scene.name));
+                }
+            }
+        }
+    }
+
+    let mut library = SceneLibrary::new();
+    let mut tree = SceneTree::new();
+    let scenes = list_files(world.vfs(), &["mscn"]);
+    report.scenes = scenes.len();
+    for path in &scenes {
+        match instantiate(
+            &mut tree,
+            &world.registry,
+            &mut library,
+            world.vfs(),
+            path,
+            InstantiateOptions::default(),
+        ) {
+            Ok(made) => {
+                report.add(&made.warnings, library.sources());
+                let _ = tree.discard(made.root);
+            }
+            Err(SceneError::Invalid(diagnostics)) => report.add(&diagnostics, library.sources()),
+            Err(e) => report.problem(e.render(library.sources()).trim_end().to_owned()),
+        }
+    }
+
+    let mut hooks = ScriptHooks::new(world, &GameConfig::default());
+    let compiled = compile_scripts(&mut hooks.vm, world);
+    report.scripts = compiled.scripts;
+    let warnings = hooks.vm.take_warnings();
+    report.add(&warnings, hooks.vm.sources());
+    report.add(&compiled.errors, hooks.vm.sources());
+    for p in compiled.problems {
+        report.problem(p);
+    }
+    report
+}

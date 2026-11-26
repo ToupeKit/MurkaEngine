@@ -24,6 +24,7 @@
 mod events;
 mod fibers;
 mod globals;
+mod host_api;
 mod modules;
 mod native;
 
@@ -246,6 +247,17 @@ enum FrameKind {
     FieldInit,
 }
 
+/// An engine property that just read as `nil` ([`NativeHooks::nil_hint`]), with the frame
+/// position of the `GetField` that read it.
+struct NilMember {
+    class: NativeClassId,
+    handle: crate::heap::NativeHandle,
+    name: String,
+    fiber: u32,
+    depth: usize,
+    ip: usize,
+}
+
 struct CallFrame {
     closure: GcRef,
     // Cached from the closure so the dispatch loop does not look them up per instruction.
@@ -333,9 +345,16 @@ pub struct Vm<H> {
     pub(crate) heap: Heap,
     /// The running fiber (the root fiber when no spawned fiber runs).
     fiber: Fiber,
-    /// Spawned fibers by `FiberId` index; a running fiber's slot holds the parked root
-    /// fiber meanwhile.
+    /// Spawned fibers by `FiberId` index; a running fiber's slot holds an empty fiber
+    /// meanwhile, or the fiber's own code while a native of it runs another fiber
+    /// ([`Vm::resume_nested`]).
     fibers: Vec<FiberSlot>,
+    /// The root fiber while a spawned fiber runs (empty unless a native called by a host
+    /// call resumed a fiber).
+    parked_root: Fiber,
+    /// The engine property that the last `GetField` read as `nil`, for a better error when
+    /// the next instruction uses it.
+    nil_member: Option<NilMember>,
     free_fibers: Vec<u32>,
     /// Slot index of the running fiber ([`ROOT_FIBER`] for the root fiber); open upvalues
     /// record it so a closure called on another fiber finds the variable (§21.2).
@@ -422,6 +441,8 @@ impl<H> Vm<H> {
             heap,
             fiber: Fiber::default(),
             fibers: Vec::new(),
+            parked_root: Fiber::default(),
+            nil_member: None,
             free_fibers: Vec::new(),
             fiber_key: ROOT_FIBER,
             wait_block: None,
@@ -741,6 +762,10 @@ impl<H> Vm<H> {
     /// [`Vm::call`] apply). Instances inside lists and maps are not converted.
     pub fn str_value(&mut self, host: &mut H, v: Value) -> Result<String, RuntimeError> {
         let Some(method) = self.to_string_method(v) else {
+            // An engine object may describe itself (`<GameObject "Player">`).
+            if let Some(text) = self.native_to_string(host, v)? {
+                return Ok(text);
+            }
             return Ok(self.display(v));
         };
         let r = self.reenter(host, Target::Bound(v, method), &[])?;
@@ -898,6 +923,7 @@ impl<H> Vm<H> {
     /// Runs a full collection now. Same rule as [`Vm::collect_garbage_if_needed`].
     pub fn collect_garbage(&mut self) {
         mark_fiber(&mut self.heap, &self.fiber);
+        mark_fiber(&mut self.heap, &self.parked_root);
         // Suspended and not yet started fibers are roots too (§21.4).
         for slot in &self.fibers {
             if let Some(entry) = &slot.entry {
@@ -2684,9 +2710,19 @@ impl<H> Vm<H> {
     /// stack (rooted) while a native getter runs.
     #[inline(never)]
     fn get_field(&mut self, host: &mut H, module: GcRef, k: u32) -> Result<(), Raise> {
+        let noted = self.nil_member.take();
         let name = self.constant(module, k)?;
         let object = self.peek();
-        let v = self.member(host, module, object, name)?;
+        let v = match self.member(host, module, object, name) {
+            Ok(v) => v,
+            Err(e) if object.is_nil() => {
+                return Err(self.nil_hint(host, noted).map_or(e, Raise::from));
+            }
+            Err(e) => return Err(e),
+        };
+        if v.is_nil() && !object.is_nil() {
+            self.note_nil_member(object, name);
+        }
         self.pop();
         self.push(v);
         Ok(())
@@ -2805,10 +2841,17 @@ impl<H> Vm<H> {
     /// both stay on the stack (rooted) while a native setter runs.
     #[inline(never)]
     fn set_field(&mut self, host: &mut H, module: GcRef, k: u32) -> Result<(), Raise> {
+        let noted = self.nil_member.take();
         let name = self.constant(module, k)?;
         let len = self.fiber.stack.len();
         let (value, object) = (self.fiber.stack[len - 2], self.fiber.stack[len - 1]);
-        self.store_member(host, module, object, name, value)?;
+        match self.store_member(host, module, object, name, value) {
+            Ok(()) => {}
+            Err(e) if object.is_nil() => {
+                return Err(self.nil_hint(host, noted).map_or(e, Raise::from));
+            }
+            Err(e) => return Err(e),
+        }
         self.fiber.stack.truncate(len - 2);
         Ok(())
     }
@@ -3181,7 +3224,7 @@ impl<H> Vm<H> {
         for i in start..end {
             // The parts stay on the stack (rooted) while `toString()` runs.
             let v = self.fiber.stack[i];
-            if self.to_string_method(v).is_some() {
+            if self.to_string_method(v).is_some() || self.native_ref(v).is_some() {
                 let s = self.str_value(host, v)?;
                 text.push_str(&s);
             } else {

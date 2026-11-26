@@ -1,0 +1,10 @@
+mscn 1
+
+node Level: Node
+    node Coin: GameObject
+        x = 100.0
+        size = [30.0, 30.0]
+        color = "#ffd700"
+        shape = "Circle"
+    end
+end

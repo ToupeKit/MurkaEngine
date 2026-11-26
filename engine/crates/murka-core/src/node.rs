@@ -1,0 +1,455 @@
+//! Node kinds and their data (`docs/ARCHITECTURE.md` §6.1, `docs/engine-api.md` §1.3).
+//!
+//! The user-facing model is a "fat" [`ObjectData`] (transform, look, physics settings) shared
+//! by `GameObject` and `Text`, plus `Node` (scene roots, no transform, so a 3D family can be
+//! added later) and `Camera`. Properties are stored in typed fields; [`NodeKind::get`] and
+//! [`NodeKind::set`] map the registry's property names onto them, and a test checks that the
+//! two agree for every property.
+
+use crate::classdb::{ClassId, ClassRegistry, PropValue};
+use crate::value::Color;
+use crate::vfs::ResPath;
+
+/// `shape`: the look of an object without a texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Square,
+    Circle,
+}
+
+/// `type`: the physics body type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyType {
+    Dynamic,
+    Static,
+    Kinematic,
+}
+
+/// `body.shape`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyShape {
+    Auto,
+    Box,
+    Circle,
+    Texture,
+}
+
+macro_rules! str_enum {
+    ($ty:ty { $($variant:ident = $text:literal),* $(,)? }) => {
+        impl $ty {
+            pub fn as_str(self) -> &'static str {
+                match self { $(<$ty>::$variant => $text),* }
+            }
+            pub fn parse(text: &str) -> Option<Self> {
+                match text { $($text => Some(<$ty>::$variant),)* _ => None }
+            }
+        }
+    };
+}
+
+str_enum!(Shape { Square = "Square", Circle = "Circle" });
+str_enum!(BodyType { Dynamic = "dynamic", Static = "static", Kinematic = "kinematic" });
+str_enum!(BodyShape { Auto = "auto", Box = "box", Circle = "circle", Texture = "texture" });
+
+/// Data of every `GameObject` (and of `Text`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectData {
+    pub x: f64,
+    pub y: f64,
+    /// Degrees, positive = clockwise.
+    pub rotation: f64,
+    pub scale: f64,
+    /// `None`: the texture's size, or 100×100.
+    pub size: Option<[f64; 2]>,
+    /// 0–100.
+    pub alpha: f64,
+    pub color: Color,
+    pub texture: Option<ResPath>,
+    pub texture_scale: f64,
+    pub texture_rounding: f64,
+    pub rounding: f64,
+    pub shape: Option<Shape>,
+    pub fixed: bool,
+    pub body_type: Option<BodyType>,
+    /// Percent of the world gravity.
+    pub gravity: f64,
+    pub body_rounding: f64,
+    pub body_shape: Option<BodyShape>,
+    pub body_can_rotate: bool,
+    pub ground_check_distance: f64,
+    pub ground_check_angle: f64,
+}
+
+/// The size of an object without an explicit size or texture (`engine-api.md` §5.1).
+pub const DEFAULT_OBJECT_SIZE: [f64; 2] = [100.0, 100.0];
+
+impl Default for ObjectData {
+    fn default() -> Self {
+        ObjectData {
+            x: 0.0,
+            y: 0.0,
+            rotation: 0.0,
+            scale: 1.0,
+            size: None,
+            alpha: 100.0,
+            color: Color::WHITE,
+            texture: None,
+            texture_scale: 1.0,
+            texture_rounding: 0.0,
+            rounding: 0.0,
+            shape: None,
+            fixed: false,
+            body_type: None,
+            gravity: 100.0,
+            body_rounding: 0.0,
+            body_shape: Some(BodyShape::Auto),
+            body_can_rotate: true,
+            ground_check_distance: 2.0,
+            ground_check_angle: 45.0,
+        }
+    }
+}
+
+/// Data of a `Text` object on top of its [`ObjectData`].
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TextData {
+    pub text: String,
+    /// `None`: the default font.
+    pub font: Option<ResPath>,
+}
+
+/// Data of the scene camera.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraData {
+    pub x: f64,
+    pub y: f64,
+    pub zoom: f64,
+    pub offset: [f64; 2],
+    pub smooth: f64,
+    pub limit_left: Option<f64>,
+    pub limit_right: Option<f64>,
+    pub limit_top: Option<f64>,
+    pub limit_bottom: Option<f64>,
+}
+
+impl Default for CameraData {
+    fn default() -> Self {
+        CameraData {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+            offset: [0.0, 0.0],
+            smooth: 0.0,
+            limit_left: None,
+            limit_right: None,
+            limit_top: None,
+            limit_bottom: None,
+        }
+    }
+}
+
+/// The engine type of a node and its type-specific data.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NodeKind {
+    /// A plain node without a transform (scene roots).
+    Node,
+    GameObject(ObjectData),
+    Text(ObjectData, TextData),
+    Camera(CameraData),
+}
+
+/// Why [`NodeKind::set`] refused a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetError {
+    /// The class has no such property (or it is handled by the tree, like `name`).
+    Unknown,
+    ReadOnly,
+    /// The value has the wrong type (values must be converted by the registry first).
+    WrongType,
+}
+
+impl NodeKind {
+    /// A node of a registry node class with every property at its default, or `None` if the
+    /// class is not a node class.
+    pub fn for_class(class: ClassId) -> Option<NodeKind> {
+        Some(match class {
+            ClassRegistry::NODE => NodeKind::Node,
+            ClassRegistry::GAME_OBJECT => NodeKind::GameObject(ObjectData::default()),
+            ClassRegistry::TEXT => NodeKind::Text(ObjectData::default(), TextData::default()),
+            ClassRegistry::CAMERA => NodeKind::Camera(CameraData::default()),
+            _ => return None,
+        })
+    }
+
+    /// The registry class of this kind.
+    pub fn class(&self) -> ClassId {
+        match self {
+            NodeKind::Node => ClassRegistry::NODE,
+            NodeKind::GameObject(_) => ClassRegistry::GAME_OBJECT,
+            NodeKind::Text(..) => ClassRegistry::TEXT,
+            NodeKind::Camera(_) => ClassRegistry::CAMERA,
+        }
+    }
+
+    pub fn object(&self) -> Option<&ObjectData> {
+        match self {
+            NodeKind::GameObject(o) | NodeKind::Text(o, _) => Some(o),
+            _ => None,
+        }
+    }
+
+    pub fn object_mut(&mut self) -> Option<&mut ObjectData> {
+        match self {
+            NodeKind::GameObject(o) | NodeKind::Text(o, _) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// Reads a property by its registry name. `name` is handled by the tree.
+    pub fn get(&self, name: &str) -> Option<PropValue> {
+        use PropValue as V;
+        let opt_f = |v: Option<f64>| v.map_or(V::Nil, V::Float);
+        let opt_res = |v: &Option<ResPath>| v.clone().map_or(V::Nil, V::Res);
+        if let NodeKind::Text(_, t) = self {
+            match name {
+                "text" => return Some(V::Str(t.text.clone())),
+                "font" => return Some(opt_res(&t.font)),
+                _ => {}
+            }
+        }
+        if let NodeKind::Camera(c) = self {
+            return Some(match name {
+                "x" => V::Float(c.x),
+                "y" => V::Float(c.y),
+                "zoom" => V::Float(c.zoom),
+                "offset" => V::Pair(c.offset),
+                "smooth" => V::Float(c.smooth),
+                "limit.left" => opt_f(c.limit_left),
+                "limit.right" => opt_f(c.limit_right),
+                "limit.top" => opt_f(c.limit_top),
+                "limit.bottom" => opt_f(c.limit_bottom),
+                _ => return None,
+            });
+        }
+        let o = self.object()?;
+        Some(match name {
+            "x" => V::Float(o.x),
+            "y" => V::Float(o.y),
+            "xy" => V::Pair([o.x, o.y]),
+            "rotation" => V::Float(o.rotation),
+            "scale" => V::Float(o.scale),
+            "size" => o.size.map_or(V::Nil, V::Pair),
+            "alpha" => V::Float(o.alpha),
+            "color" => V::Color(o.color),
+            "texture" => opt_res(&o.texture),
+            "texture.scale" => V::Float(o.texture_scale),
+            "texture.rounding" => V::Float(o.texture_rounding),
+            "rounding" => V::Float(o.rounding),
+            "shape" => o.shape.map_or(V::Nil, |s| V::Str(s.as_str().to_owned())),
+            "fixed" => V::Bool(o.fixed),
+            "type" => o
+                .body_type
+                .map_or(V::Nil, |t| V::Str(t.as_str().to_owned())),
+            "gravity" => V::Float(o.gravity),
+            "body.rounding" => V::Float(o.body_rounding),
+            "body.shape" => o
+                .body_shape
+                .map_or(V::Nil, |s| V::Str(s.as_str().to_owned())),
+            "body.canRotate" => V::Bool(o.body_can_rotate),
+            "groundCheck.distance" => V::Float(o.ground_check_distance),
+            "groundCheck.angle" => V::Float(o.ground_check_angle),
+            _ => return None,
+        })
+    }
+
+    /// Writes a property. The value must already have the property's type and be clamped
+    /// ([`crate::classdb::PropertyInfo::convert`]); `name` is handled by the tree.
+    pub fn set(&mut self, name: &str, value: PropValue) -> Result<(), SetError> {
+        use PropValue as V;
+        fn float(v: &PropValue) -> Result<f64, SetError> {
+            v.as_f64().ok_or(SetError::WrongType)
+        }
+        fn opt_float(v: &PropValue) -> Result<Option<f64>, SetError> {
+            match v {
+                V::Nil => Ok(None),
+                other => float(other).map(Some),
+            }
+        }
+        fn opt_res(v: PropValue) -> Result<Option<ResPath>, SetError> {
+            match v {
+                V::Nil => Ok(None),
+                V::Res(p) => Ok(Some(p)),
+                _ => Err(SetError::WrongType),
+            }
+        }
+        fn pair(v: &PropValue) -> Result<[f64; 2], SetError> {
+            match v {
+                V::Pair(p) => Ok(*p),
+                _ => Err(SetError::WrongType),
+            }
+        }
+        fn opt_choice<T>(
+            v: &PropValue,
+            parse: fn(&str) -> Option<T>,
+        ) -> Result<Option<T>, SetError> {
+            match v {
+                V::Nil => Ok(None),
+                V::Str(s) => parse(s).map(Some).ok_or(SetError::WrongType),
+                _ => Err(SetError::WrongType),
+            }
+        }
+        fn boolean(v: &PropValue) -> Result<bool, SetError> {
+            match v {
+                V::Bool(b) => Ok(*b),
+                _ => Err(SetError::WrongType),
+            }
+        }
+
+        if let NodeKind::Text(_, t) = self {
+            match name {
+                "text" => {
+                    let V::Str(s) = value else {
+                        return Err(SetError::WrongType);
+                    };
+                    t.text = s;
+                    return Ok(());
+                }
+                "font" => {
+                    t.font = opt_res(value)?;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        if let NodeKind::Camera(c) = self {
+            match name {
+                "x" => c.x = float(&value)?,
+                "y" => c.y = float(&value)?,
+                "zoom" => c.zoom = float(&value)?,
+                "offset" => c.offset = pair(&value)?,
+                "smooth" => c.smooth = float(&value)?,
+                "limit.left" => c.limit_left = opt_float(&value)?,
+                "limit.right" => c.limit_right = opt_float(&value)?,
+                "limit.top" => c.limit_top = opt_float(&value)?,
+                "limit.bottom" => c.limit_bottom = opt_float(&value)?,
+                _ => return Err(SetError::Unknown),
+            }
+            return Ok(());
+        }
+        let o = self.object_mut().ok_or(SetError::Unknown)?;
+        match name {
+            "x" => o.x = float(&value)?,
+            "y" => o.y = float(&value)?,
+            "xy" => [o.x, o.y] = pair(&value)?,
+            "rotation" => o.rotation = float(&value)?,
+            "scale" => o.scale = float(&value)?,
+            "size" => {
+                o.size = match value {
+                    V::Nil => None,
+                    other => Some(pair(&other)?),
+                }
+            }
+            "alpha" => o.alpha = float(&value)?,
+            "color" => {
+                let V::Color(c) = value else {
+                    return Err(SetError::WrongType);
+                };
+                o.color = c;
+            }
+            "texture" => o.texture = opt_res(value)?,
+            "texture.scale" => o.texture_scale = float(&value)?,
+            "texture.rounding" => o.texture_rounding = float(&value)?,
+            "rounding" => o.rounding = float(&value)?,
+            "shape" => o.shape = opt_choice(&value, Shape::parse)?,
+            "fixed" => o.fixed = boolean(&value)?,
+            "type" => o.body_type = opt_choice(&value, BodyType::parse)?,
+            "gravity" => o.gravity = float(&value)?,
+            "body.rounding" => o.body_rounding = float(&value)?,
+            "body.shape" => o.body_shape = opt_choice(&value, BodyShape::parse)?,
+            "body.canRotate" => o.body_can_rotate = boolean(&value)?,
+            "groundCheck.distance" => o.ground_check_distance = float(&value)?,
+            "groundCheck.angle" => o.ground_check_angle = float(&value)?,
+            _ => return Err(SetError::Unknown),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::classdb::{PropType, ResKind};
+
+    /// A non-default value of the property's type, to check that `set` reaches `get`.
+    fn sample(ty: PropType) -> PropValue {
+        match ty {
+            PropType::Bool => PropValue::Bool(false),
+            PropType::Int => PropValue::Int(7),
+            PropType::Float => PropValue::Float(42.5),
+            PropType::String => PropValue::Str("hi".into()),
+            PropType::Pair => PropValue::Pair([3.0, 4.0]),
+            PropType::Color => PropValue::Color(Color::rgb(1.0, 2.0, 3.0)),
+            PropType::Resource(ResKind::Font) => PropValue::Res(ResPath::new("f.ttf").unwrap()),
+            PropType::Resource(_) => PropValue::Res(ResPath::new("a.png").unwrap()),
+            PropType::Choice(options) => PropValue::Str(options[options.len() - 1].to_owned()),
+        }
+    }
+
+    // The registry and the typed node fields must describe the same properties.
+    #[test]
+    fn registry_and_node_fields_agree() {
+        let r = ClassRegistry::builtin();
+        for class in [
+            ClassRegistry::GAME_OBJECT,
+            ClassRegistry::TEXT,
+            ClassRegistry::CAMERA,
+        ] {
+            for prop in r.properties(class) {
+                if prop.name == "name" {
+                    continue;
+                }
+                let mut kind = NodeKind::for_class(class).unwrap();
+                let got = kind.get(prop.name);
+                if prop.name == "xy" {
+                    assert_eq!(got, Some(PropValue::Pair([0.0, 0.0])));
+                } else {
+                    assert_eq!(
+                        got.as_ref(),
+                        Some(&prop.default),
+                        "default of {}",
+                        prop.name
+                    );
+                }
+                let value = sample(prop.ty);
+                kind.set(prop.name, value.clone()).unwrap();
+                assert_eq!(kind.get(prop.name), Some(value), "set/get of {}", prop.name);
+                if prop.nullable {
+                    kind.set(prop.name, PropValue::Nil).unwrap();
+                    assert_eq!(kind.get(prop.name), Some(PropValue::Nil));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn set_errors() {
+        let mut kind = NodeKind::GameObject(ObjectData::default());
+        assert_eq!(kind.set("nope", PropValue::Nil), Err(SetError::Unknown));
+        assert_eq!(
+            kind.set("x", PropValue::Str("a".into())),
+            Err(SetError::WrongType)
+        );
+        assert_eq!(
+            kind.set("type", PropValue::Str("flying".into())),
+            Err(SetError::WrongType)
+        );
+        assert_eq!(
+            NodeKind::Node.set("x", PropValue::Float(1.0)),
+            Err(SetError::Unknown)
+        );
+        kind.set("xy", PropValue::Pair([5.0, 6.0])).unwrap();
+        assert_eq!(kind.get("x"), Some(PropValue::Float(5.0)));
+        assert_eq!(kind.class(), ClassRegistry::GAME_OBJECT);
+        assert!(NodeKind::for_class(ClassId(999)).is_none());
+    }
+}

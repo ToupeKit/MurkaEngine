@@ -1,0 +1,567 @@
+//! `DrawList`: what one frame shows, as plain data (`docs/ARCHITECTURE.md` §1 principle 3,
+//! §7.3). The renderer consumes it; headless tests compare its text snapshot.
+//!
+//! Coordinates are world coordinates of the engine API (game pixels, origin at the screen
+//! center when the camera is at rest, y up, rotation in degrees clockwise). Items in
+//! [`Space::Screen`] ignore the camera (`fixed` objects and drawings). The renderer applies
+//! the camera, the stretch mode and the flip to screen pixels.
+//!
+//! Order (`engine-api.md` §5.1, §6.6): world objects in tree order, each followed by its own
+//! `draw()` output; then the scene's drawings; then `fixed` objects; then `fixed` drawings.
+
+use std::fmt::Write as _;
+
+use crate::node::{DEFAULT_OBJECT_SIZE, NodeKind, ObjectData, Shape};
+use crate::tree::{NodeId, SceneTree};
+use crate::value::Color;
+use crate::vfs::ResPath;
+
+/// A color with 0–1 channels, straight (not premultiplied) alpha.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawColor {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl DrawColor {
+    /// From engine-API units, with an extra alpha factor (the object's `alpha`, 0–1).
+    pub fn from_color(c: Color, alpha: f64) -> DrawColor {
+        let c = c.clamped();
+        DrawColor {
+            r: (c.r / 255.0) as f32,
+            g: (c.g / 255.0) as f32,
+            b: (c.b / 255.0) as f32,
+            a: ((c.a / 100.0) * alpha.clamp(0.0, 1.0)) as f32,
+        }
+    }
+
+    /// `#rrggbbaa`, for snapshots.
+    pub fn hex(self) -> String {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!(
+            "#{:02x}{:02x}{:02x}{:02x}",
+            byte(self.r),
+            byte(self.g),
+            byte(self.b),
+            byte(self.a)
+        )
+    }
+}
+
+/// Where an item is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Space {
+    /// Moves with the camera.
+    World,
+    /// Stays on the screen (`fixed`); same coordinates as an unmoved camera.
+    Screen,
+}
+
+/// One drawing command.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DrawCmd {
+    /// A filled rectangle around `center` (`create.Square`, `draw.rect` after conversion).
+    Rect {
+        center: [f32; 2],
+        size: [f32; 2],
+        rotation: f32,
+        rounding: f32,
+        color: DrawColor,
+    },
+    /// A filled circle.
+    Circle {
+        center: [f32; 2],
+        radius: f32,
+        color: DrawColor,
+    },
+    /// A texture stretched over `size` around `center`, then scaled by `texture_scale`.
+    Sprite {
+        texture: ResPath,
+        center: [f32; 2],
+        size: [f32; 2],
+        rotation: f32,
+        rounding: f32,
+        texture_scale: f32,
+        tint: DrawColor,
+    },
+    /// A text centered on `center`; `scale` 1 = 32 game pixels high.
+    Text {
+        text: String,
+        font: Option<ResPath>,
+        center: [f32; 2],
+        rotation: f32,
+        scale: f32,
+        color: DrawColor,
+    },
+    /// A line (`draw.line`).
+    Line {
+        from: [f32; 2],
+        to: [f32; 2],
+        width: f32,
+        color: DrawColor,
+    },
+}
+
+/// A command plus where it is drawn and which object made it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawItem {
+    pub space: Space,
+    /// The object that drew it (its look, or its `draw()`), `None` for scene drawings.
+    pub node: Option<NodeId>,
+    pub cmd: DrawCmd,
+}
+
+/// What the camera shows (world coordinates).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraView {
+    pub x: f32,
+    pub y: f32,
+    pub zoom: f32,
+}
+
+impl Default for CameraView {
+    fn default() -> Self {
+        CameraView {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+        }
+    }
+}
+
+/// Everything one frame shows, in drawing order (later items on top).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawList {
+    pub clear_color: DrawColor,
+    /// Design size in game pixels.
+    pub design_size: [u32; 2],
+    pub camera: CameraView,
+    pub items: Vec<DrawItem>,
+}
+
+impl Default for DrawList {
+    fn default() -> Self {
+        DrawList {
+            clear_color: DrawColor::from_color(Color::BLACK, 1.0),
+            design_size: [720, 1280],
+            camera: CameraView::default(),
+            items: Vec::new(),
+        }
+    }
+}
+
+/// Where `draw()` code (and the engine) adds drawings. Drawings go to the world part, or to
+/// the `fixed` drawings at the end when [`DrawSink::fixed`] is set (`draw.fixed = true`).
+pub struct DrawSink<'a> {
+    normal: &'a mut Vec<DrawItem>,
+    fixed_items: &'a mut Vec<DrawItem>,
+    node: Option<NodeId>,
+    /// `draw.fixed`: every `draw()` call starts with `false`.
+    pub fixed: bool,
+}
+
+impl DrawSink<'_> {
+    pub fn push(&mut self, cmd: DrawCmd) {
+        let item = DrawItem {
+            space: if self.fixed {
+                Space::Screen
+            } else {
+                Space::World
+            },
+            node: self.node,
+            cmd,
+        };
+        if self.fixed {
+            self.fixed_items.push(item);
+        } else {
+            self.normal.push(item);
+        }
+    }
+}
+
+/// Lets the script layer add `draw()` output while the list is built (step 7).
+pub trait DrawHooks {
+    /// The `draw()` of one object, called right after the object's own look.
+    fn draw_object(&mut self, _tree: &SceneTree, _node: NodeId, _sink: &mut DrawSink<'_>) {}
+    /// The scene script's `draw()`, after all world objects.
+    fn draw_scene(&mut self, _tree: &SceneTree, _sink: &mut DrawSink<'_>) {}
+}
+
+/// No `draw()` callbacks.
+pub struct NoDrawHooks;
+
+impl DrawHooks for NoDrawHooks {}
+
+/// A 2D transform: translate, then rotate clockwise, then scale (y up).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Xform {
+    x: f64,
+    y: f64,
+    rotation: f64,
+    scale: f64,
+}
+
+impl Xform {
+    const IDENTITY: Xform = Xform {
+        x: 0.0,
+        y: 0.0,
+        rotation: 0.0,
+        scale: 1.0,
+    };
+
+    /// `child` (in this transform's space) in the outer space.
+    fn then(self, child: Xform) -> Xform {
+        let (sin, cos) = sin_cos_degrees(self.rotation);
+        // Clockwise rotation with y up: (1, 0) turned by 90° becomes (0, -1).
+        let lx = child.x * self.scale;
+        let ly = child.y * self.scale;
+        Xform {
+            x: self.x + lx * cos + ly * sin,
+            y: self.y - lx * sin + ly * cos,
+            rotation: self.rotation + child.rotation,
+            scale: self.scale * child.scale,
+        }
+    }
+
+    fn of(o: &ObjectData) -> Xform {
+        Xform {
+            x: o.x,
+            y: o.y,
+            rotation: o.rotation,
+            scale: o.scale,
+        }
+    }
+}
+
+/// `sin` and `cos` of an angle in degrees, exact for multiples of 90° so that snapshots
+/// and pixel positions do not pick up float noise from the common right angles.
+fn sin_cos_degrees(degrees: f64) -> (f64, f64) {
+    let turned = degrees.rem_euclid(360.0);
+    if turned.fract() == 0.0 && turned % 90.0 == 0.0 {
+        // A whole quarter turn: 0, 90, 180 or 270.
+        return match turned as u32 {
+            0 => (0.0, 1.0),
+            90 => (1.0, 0.0),
+            180 => (0.0, -1.0),
+            _ => (-1.0, 0.0),
+        };
+    }
+    degrees.to_radians().sin_cos()
+}
+
+/// The look of one object (its shape, texture or text), or `None` if it shows nothing.
+fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
+    let o = kind.object()?;
+    if o.alpha <= 0.0 {
+        return None;
+    }
+    let alpha = o.alpha / 100.0;
+    let center = [xf.x as f32, xf.y as f32];
+    let [w, h] = o.size.unwrap_or(DEFAULT_OBJECT_SIZE);
+    let size = [(w * xf.scale) as f32, (h * xf.scale) as f32];
+    let rotation = xf.rotation as f32;
+    if let NodeKind::Text(_, t) = kind {
+        return Some(DrawCmd::Text {
+            text: t.text.clone(),
+            font: t.font.clone(),
+            center,
+            rotation,
+            scale: xf.scale as f32,
+            color: DrawColor::from_color(o.color, alpha),
+        });
+    }
+    if let Some(texture) = &o.texture {
+        // The size of a textured object without `size` is the texture's size; textures are
+        // decoded in M6, until then the default size stands in.
+        return Some(DrawCmd::Sprite {
+            texture: texture.clone(),
+            center,
+            size,
+            rotation,
+            rounding: o.texture_rounding.max(o.rounding) as f32,
+            texture_scale: o.texture_scale as f32,
+            tint: DrawColor::from_color(o.color, alpha),
+        });
+    }
+    let color = DrawColor::from_color(o.color, alpha);
+    match o.shape? {
+        Shape::Square => Some(DrawCmd::Rect {
+            center,
+            size,
+            rotation,
+            rounding: o.rounding as f32,
+            color,
+        }),
+        Shape::Circle => Some(DrawCmd::Circle {
+            center,
+            radius: size[0].min(size[1]) / 2.0,
+            color,
+        }),
+    }
+}
+
+/// Builds the frame's items from the tree (`list`'s header fields are left as they are).
+pub fn build_draw_list(tree: &SceneTree, hooks: &mut dyn DrawHooks, list: &mut DrawList) {
+    let mut world = Vec::new();
+    let mut fixed_objects = Vec::new();
+    let mut fixed_drawings = Vec::new();
+    list.camera = CameraView::default();
+    let mut camera_found = false;
+
+    // Depth-first with the accumulated transform of `GameObject` ancestors.
+    let Some(root) = tree.root() else {
+        list.items.clear();
+        return;
+    };
+    let mut stack: Vec<(NodeId, Xform)> = vec![(root, Xform::IDENTITY)];
+    while let Some((id, parent_xf)) = stack.pop() {
+        let Some(node) = tree.get(id) else { continue };
+        let mut xf = parent_xf;
+        match &node.kind {
+            NodeKind::GameObject(o) | NodeKind::Text(o, _) => {
+                xf = parent_xf.then(Xform::of(o));
+                let target = if o.fixed {
+                    &mut fixed_objects
+                } else {
+                    &mut world
+                };
+                let space = if o.fixed { Space::Screen } else { Space::World };
+                if let Some(cmd) = object_command(&node.kind, xf) {
+                    target.push(DrawItem {
+                        space,
+                        node: Some(id),
+                        cmd,
+                    });
+                }
+                let mut sink = DrawSink {
+                    normal: target,
+                    fixed_items: &mut fixed_drawings,
+                    node: Some(id),
+                    fixed: false,
+                };
+                hooks.draw_object(tree, id, &mut sink);
+            }
+            NodeKind::Camera(c) if !camera_found => {
+                camera_found = true;
+                list.camera = CameraView {
+                    x: c.x as f32,
+                    y: c.y as f32,
+                    zoom: c.zoom as f32,
+                };
+            }
+            NodeKind::Camera(_) | NodeKind::Node => {}
+        }
+        let children: Vec<NodeId> = tree.children(id).collect();
+        stack.extend(children.into_iter().rev().map(|c| (c, xf)));
+    }
+    let mut sink = DrawSink {
+        normal: &mut world,
+        fixed_items: &mut fixed_drawings,
+        node: None,
+        fixed: false,
+    };
+    hooks.draw_scene(tree, &mut sink);
+
+    list.items.clear();
+    list.items.extend(world);
+    list.items.extend(fixed_objects);
+    list.items.extend(fixed_drawings);
+}
+
+/// A number for snapshots: at most 3 decimals, no trailing zeros, no `-0`, so tiny float
+/// differences between platforms do not change the text.
+fn num(v: f32) -> String {
+    let text = format!("{v:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        "0".to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+fn pair(p: [f32; 2]) -> String {
+    format!("({}, {})", num(p[0]), num(p[1]))
+}
+
+impl DrawList {
+    /// A deterministic text form, one line per item, for snapshot tests. Object names come
+    /// from `tree`.
+    pub fn snapshot(&self, tree: &SceneTree) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "clear {} design {}x{} camera {} zoom {}",
+            self.clear_color.hex(),
+            self.design_size[0],
+            self.design_size[1],
+            pair([self.camera.x, self.camera.y]),
+            num(self.camera.zoom)
+        );
+        for item in &self.items {
+            let space = match item.space {
+                Space::World => "world",
+                Space::Screen => "fixed",
+            };
+            let who = match item.node {
+                Some(id) => tree
+                    .get(id)
+                    .map_or("?".to_owned(), |n| format!("{:?}", n.name())),
+                None => "scene".to_owned(),
+            };
+            let cmd = match &item.cmd {
+                DrawCmd::Rect {
+                    center,
+                    size,
+                    rotation,
+                    rounding,
+                    color,
+                } => format!(
+                    "rect at {} size {} rot {} round {} {}",
+                    pair(*center),
+                    pair(*size),
+                    num(*rotation),
+                    num(*rounding),
+                    color.hex()
+                ),
+                DrawCmd::Circle {
+                    center,
+                    radius,
+                    color,
+                } => {
+                    format!(
+                        "circle at {} r {} {}",
+                        pair(*center),
+                        num(*radius),
+                        color.hex()
+                    )
+                }
+                DrawCmd::Sprite {
+                    texture,
+                    center,
+                    size,
+                    rotation,
+                    rounding,
+                    texture_scale,
+                    tint,
+                } => format!(
+                    "sprite {:?} at {} size {} rot {} round {} tscale {} {}",
+                    texture.as_str(),
+                    pair(*center),
+                    pair(*size),
+                    num(*rotation),
+                    num(*rounding),
+                    num(*texture_scale),
+                    tint.hex()
+                ),
+                DrawCmd::Text {
+                    text,
+                    font,
+                    center,
+                    rotation,
+                    scale,
+                    color,
+                } => format!(
+                    "text {text:?} font {} at {} rot {} scale {} {}",
+                    font.as_ref()
+                        .map_or("default".to_owned(), |f| format!("{:?}", f.as_str())),
+                    pair(*center),
+                    num(*rotation),
+                    num(*scale),
+                    color.hex()
+                ),
+                DrawCmd::Line {
+                    from,
+                    to,
+                    width,
+                    color,
+                } => format!(
+                    "line {} -> {} width {} {}",
+                    pair(*from),
+                    pair(*to),
+                    num(*width),
+                    color.hex()
+                ),
+            };
+            let _ = writeln!(out, "{space} {who} {cmd}");
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transform_composition() {
+        let parent = Xform {
+            x: 100.0,
+            y: 0.0,
+            rotation: 90.0,
+            scale: 2.0,
+        };
+        let child = Xform {
+            x: 10.0,
+            y: 0.0,
+            rotation: 0.0,
+            scale: 1.0,
+        };
+        let w = parent.then(child);
+        // 90° clockwise turns +x into -y; the parent's scale doubles the offset.
+        assert!((w.x - 100.0).abs() < 1e-9);
+        assert!((w.y + 20.0).abs() < 1e-9);
+        assert_eq!(w.rotation, 90.0);
+        assert_eq!(w.scale, 2.0);
+    }
+
+    #[test]
+    fn quarter_turns_are_exact() {
+        assert_eq!(sin_cos_degrees(90.0), (1.0, 0.0));
+        assert_eq!(sin_cos_degrees(-90.0), (-1.0, 0.0));
+        assert_eq!(sin_cos_degrees(540.0), (0.0, -1.0));
+        let (s, c) = sin_cos_degrees(45.0);
+        assert!((s - c).abs() < 1e-12);
+        assert_eq!(num(-0.0001), "0");
+        assert_eq!(num(1.23456), "1.235");
+        assert_eq!(num(100.0), "100");
+    }
+
+    #[test]
+    fn colors() {
+        let c = DrawColor::from_color(
+            Color {
+                a: 50.0,
+                ..Color::rgb(255.0, 0.0, 0.0)
+            },
+            0.5,
+        );
+        assert_eq!(c.hex(), "#ff000040");
+    }
+
+    #[test]
+    fn sink_routes_fixed_drawings() {
+        let mut normal = Vec::new();
+        let mut fixed = Vec::new();
+        let mut sink = DrawSink {
+            normal: &mut normal,
+            fixed_items: &mut fixed,
+            node: None,
+            fixed: false,
+        };
+        let line = DrawCmd::Line {
+            from: [0.0, 0.0],
+            to: [1.0, 1.0],
+            width: 2.0,
+            color: DrawColor::from_color(Color::WHITE, 1.0),
+        };
+        sink.push(line.clone());
+        sink.fixed = true;
+        sink.push(line);
+        assert_eq!(normal.len(), 1);
+        assert_eq!(normal[0].space, Space::World);
+        assert_eq!(fixed[0].space, Space::Screen);
+    }
+}

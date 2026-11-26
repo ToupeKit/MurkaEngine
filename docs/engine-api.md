@@ -159,7 +159,10 @@ A bare name `n` is resolved in this order (the first match wins):
 class (step 3) and a known object name (step 6), the bare name means **the object**, except in the
 places where only a class makes sense: after `create.class.`, after `extends`, after `is`, after `:`
 in a typed declaration, and when called directly (`Player(...)`). Class constants still work through
-the object (`Player.MAX_HP`). So your code works as written.
+the object (`Player.MAX_HP`). So your code works as written. The same holds for the engine classes
+`GameObject`, `Text` and `Camera`: after `create.Text("Text", ...)` (or a `.mscn` node named
+`Camera`), the bare name `Text` means that object; engine modules (`camera`, `game`, ...) and the
+other built-ins of step 5 still win over object names.
 
 ### 2.4 Sound names (decided, E2)
 
@@ -533,7 +536,7 @@ is normal for games (crash reports, quality settings); they never contain person
 |--------------|----------|---------|
 | `Game.gravity = 100` | `game.gravity = 100` | world gravity in percent: 100 = normal, 0 = none |
 | `Game.paused = true` | `game.paused = true` | pause: physics, `update`, animations, smooth changes and `wait` stop; touch events still work, so a "resume" button can set `game.paused = false` |
-| `Game.timeScale = 0.5` | `game.timeScale = 0.5` | slow motion (2 = fast) |
+| `Game.timeScale = 0.5` | `game.timeScale = 0.5` | slow motion (2 = fast); effective range 0..100, NaN counts as 0 |
 | `Game.fpsLimit = 60` | `game.fpsLimit = 60` | maximum frames per second (30, 60, 90, 120; 0 = no limit) |
 | `Game.multitouch = true` | `game.multitouch = true` | §6.8 |
 | `Game.restart()` | `game.restart` (or `game.restart()`) | start the game again from the main scene; globals are reset |
@@ -1156,6 +1159,66 @@ follow them.
 
 ---
 
+## 22.1 Implementation notes (M5 part B)
+
+Choices made while connecting MurkaPL to the headless engine, where this document left a gap
+(the simplest option consistent with the sections above):
+
+- **Objects placed in the editor and class bodies.** A `.mscn` node with a script gets the
+  class body lines and `init()` first, then the values placed in the scene win again: every
+  property the scene sets to something other than the registry default is restored (a value
+  equal to the default counts as not set), then the `fields` block is applied, then `ready()`.
+- **`ready()` of objects made by `create.class.X`** (decided by the user) runs on its own fiber,
+  owned by the object, **inside the `create` call** until it ends or first waits: the line after
+  `create` sees everything `ready()` did before its first `wait`, and the rest continues later on
+  the game clock. Destroying the object stops it. An error before the first `wait` is an error
+  of the `create` call. Objects placed in a scene run `ready()` on their own fibers the same way.
+- **Scene script `ready()`** runs once: right after the top-level code finishes, or at its first
+  `wait` when `func ready()` is defined by then; if the top-level code waits before the `func
+  ready()` line has run, `ready()` runs when the top-level code finishes.
+- **`create.Square` with a project class `Square`** (also `Circle`, `Text`) is a compile error:
+  `'Square' is both a shape and your class: write create.shape.Square(...) or
+  create.class.Square(...)`. The same check runs at run time for cases the compiler cannot see.
+  `create.Player(...)` (a project class name after `create.`) works like
+  `create.class.Player(...)`.
+- **Range checks (L15)** also cover number literals in `RGB(...)`/`RGBA(...)` (channels 0–255,
+  the 4th value of `RGBA` 0–100, also inside other calls: `draw.rect(..., RGB(300, 0, 0))` is an
+  error) and the targets of a smooth change (`A.alpha.smooth = 200, 1`; not the seconds).
+- **Beginner hints.** `round(x)` without `math.` (any member of `math`) is "undefined name
+  'round' (did you mean math.round?)". A handler for an object name nothing in the project
+  defines (no `.mscn` node, no creating call with that name in quotes) is a compile **warning**
+  "no object named 'PlayButon' is known; check the name (names are case-sensitive)", with the
+  closest known name (at most 2 edits) as "did you mean"; names made at run time
+  (`f"Enemy{i}"`) are not known, so their handlers get the warning too. `A.texture.scale = 2`
+  on an object without a texture says "object 'A' has no texture: set A.texture =
+  load.texture(...) first".
+- **`print(obj)`** shows `<GameObject "A">`, `<Text "Score">` or `<Player "Hero">` (the class and
+  the name; `(destroyed)` after destroy); `print(color)` shows `RGB(255, 0, 0)`, or
+  `RGBA(255, 0, 0, 50)` when the alpha is not 100. f-strings and `str()` use the same text;
+  inside lists and maps objects keep the short form (`[<GameObject>]`).
+- **A missing scene script** stops the game when the scene starts with the message of
+  `murka check`: `project.mproj: the script 'main.murka' of scene 'Main' does not exist`.
+- **`destroy.object("Name")`** with no such object is the same error as a bare unknown name;
+  destroying an already destroyed object (by value) does nothing.
+- **`obj.texture`** is `nil` when the object has no texture, otherwise a part with `scale` and
+  `rounding`. Colors read as parts (`obj.color.r`); `RGB()`/`RGBA()` make color values whose
+  channels can be read and set.
+- **`draw()` must not change the game**: engine setters, `create`, `destroy`, `scene.switch`,
+  `save.*` and smooth changes raise an error inside `draw()`; script fields are not checked.
+- **Smooth changes** use smoothstep easing; a field holding a whole number changes in whole
+  steps; `color.smooth = r, g, b, seconds` keeps the alpha; a time of 0 sets the value at once.
+- **Saves** are kept in `<save_dir>/save.msav`; `murka run --headless` keeps them in memory
+  unless `--save-dir` is given.
+- **Until touch input (M8)** tests inject presses by object name (`Game::press`, `release`,
+  `tap`): `pressed`/`released` run in the input phase, `hold` once per physics step while
+  pressed; `event.touch` is `nil`. Handlers run for the oldest object of the name.
+- **Stubs**: `jump`, `isTouching`, `isGrounded` (M10), `load.audio`/`audio` (M11), `touch`
+  (M8), `device`/`hardware` (M7), `create.Animation`/`obj.animation` (M12) and
+  `camera.follow` (M6) raise "... not available yet (Mx)"; `move(dx, dy)` moves without
+  collisions until M10; `camera.x/y/zoom/offset/smooth/limit`, `camera.reset` and
+  `camera.stop` work on the scene's first `Camera` node (one is added when a script sets
+  them).
+
 ## 23. Rejected alternatives
 
 - **Pure dynamic lookup of every unknown name** (no compile-time check): any typo becomes a run-time
@@ -1182,3 +1245,7 @@ follow them.
   (`size = 100, 500`, `Player.xy`); fewer concepts.
 - **Tweens as a function only** (`tween(obj, "x", 300, 1)`): kept as the internal form, but
   `.smooth` is your syntax and reads better.
+
+**Numbers (non-finite).** The engine never stores NaN or infinity in an unranged number property
+(`x`, `y`, `rotation`, `scale`, ...) or in the arguments of `create.*`: they become 0. Ranged
+properties clamp as usual (NaN becomes the minimum).

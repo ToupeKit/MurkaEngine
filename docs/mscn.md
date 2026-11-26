@@ -127,6 +127,15 @@ properties). Values are written in the value syntax (section 4) and converted to
 on load (for example int to float). A property set to its default value is not written by the
 editor.
 
+**Implemented (M5):** properties of *parts* (`docs/engine-api.md` §4.2) use the dotted name of the
+scripting API: `texture.scale = 2.0`, `body.canRotate = false`, `groundCheck.angle = 30.0`,
+`limit.left = 0.0`. Registry properties that are not stored in scenes (`name`, which is the block
+name, and `xy`) are reported as unknown-property warnings. The names, types, defaults and ranges are
+the class registry's (`murka-core::classdb`); out-of-range values are clamped on load, like in a
+running game. Colors are written as `"#rrggbb"` when opaque with whole channels, otherwise as
+`RGBA(r, g, b, a)` (alpha 0–100); `"#rgb"`, `"#rrggbbaa"`, `[r, g, b(, a)]` and `RGB(...)` are
+also read. Pairs (`size`, `offset`) are lists `[x, y]`.
+
 ### 3.3 Script and script fields
 
 - `script = res("scripts/player.murka")` attaches a MurkaPL script (either extension).
@@ -202,7 +211,10 @@ comments belong in scripts).
   are errors. The set of constructors is part of the engine API (pending).
 - Newlines inside `( )`, `[ ]` and `{ }` are ignored, as in MurkaPL.
 - The lexer is the MurkaPL lexer (shared code), so strings and numbers behave identically in scripts
-  and data files.
+  and data files. Its data mode (`murka_lang::lexer::tokenize_data`) additionally makes `$` a token.
+- **Implemented (M5):** the registered value constructors are `RGB(r, g, b)` and `RGBA(r, g, b, a)`
+  (`Vec2`, `CapsuleShape`, `SpriteFrames` in the examples above are illustrative only). Map keys and
+  node names that are not plain identifiers (or are keywords such as `end`) are written in quotes.
 
 ## 5. Canonical form (what the writer produces)
 
@@ -220,8 +232,14 @@ canonical text are tested properties.
 6. Floats use the shortest round-trip representation with a `.0` if needed. Strings use double
    quotes. Maps and lists that fit within 100 columns go on one line; otherwise one element per line
    with a trailing comma.
-7. One blank line between sibling node blocks that have children; no blank line between simple
-   leaf nodes. (Exact blank-line rules are fixed by the writer's golden tests.)
+7. Blank lines inside a block (fixed by the writer's golden tests in `murka-core/tests`):
+   a blank line before the first child block if the block has own lines (properties, `script`,
+   `class`, `fields`, `override`); a blank line between two sibling blocks if either of them has
+   nested blocks (children or `override` blocks); no blank line between other siblings.
+   The canonical form converts known properties of `node` blocks to their type (`x = 3` becomes
+   `x = 3.0`) and drops defaults. Properties of `instance` blocks and `override` blocks are
+   written as they are (their node type is only known after loading the sub-scene, and an
+   override back to the default value is meaningful).
 8. Unknown properties and unresolved overrides read from the file are written back unchanged, so
    that opening and saving a scene never loses data (for example when an engine update removed a
    property, or a script is broken).
@@ -248,6 +266,12 @@ Errors: syntax errors, unknown node type, wrong value type for a property, dupli
 instance cycles, missing resource files (error in an exported game; warning plus placeholder in the
 editor). Warnings: unknown properties, unresolved overrides.
 
+**Implemented (M5):** also errors: `fields` on a node without a script (including instance/override
+`fields` whose target has no script), `class` without `script`, `script`/`class` in an `instance`
+block, `override` in a `node` block. A `.mscn` file started as a **scene** (manifest `scenes`) must
+have a `Node` root; files used only as instances may have any node root. The parser reports the
+first syntax error and all structural errors (duplicates, bad names) it finds before it.
+
 ## 7. Grammar (EBNF sketch)
 
 ```
@@ -261,7 +285,7 @@ node_item    = property | script_line | class_line | fields_block | node_block |
 instance_item= property | fields_block | override_block | node_block | instance_block ;
 override_block = "override" STRING NEWLINE { property | fields_block } "end" NEWLINE ;
 fields_block = "fields" NEWLINE { property } "end" NEWLINE ;
-property     = NAME "=" value NEWLINE ;
+property     = ( NAME { "." NAME } | STRING ) "=" value NEWLINE ;   (* fields: a single NAME or STRING; the writer quotes names that are keywords or not plain ASCII identifiers *)
 script_line  = "script" "=" res_ref NEWLINE ;
 class_line   = "class" "=" STRING NEWLINE ;
 node_name    = NAME | STRING ;
@@ -281,7 +305,9 @@ named        = NAME "=" value ;
 
 ### 8.1 Project manifest `project.mproj`
 
-Same value syntax, flat `key = value` lines after the header `mproj 1`. Sketch (keys provisional):
+Same value syntax, flat `key = value` lines after the header `mproj 1`. **Implemented (M5)**; keys
+are camelCase like the rest of the API (decision E5), and scenes follow `docs/engine-api.md` §15.1
+(a scene = a name + an optional `.mscn` file + an optional scene script):
 
 ```
 mproj 1
@@ -289,18 +315,26 @@ mproj 1
 name = "Cat Runner"
 package = "com.example.catrunner"
 version = "1.0.0"
-version_code = 1
-engine_version = "0.1"
-main_scene = res("main.mscn")
-script_extension = ".murka"
+versionCode = 1
+engineVersion = "0.1.0"
+mainScene = "Main"
+scenes = {Main: {script: res("main.murka")}, Level1: {file: res("level1.mscn"), script: res("level1.murka")}}
+scriptExtension = ".murka"
 icon = res("icon.png")
 display = {width: 720, height: 1280, stretch: "expand", orientation: "portrait"}
-physics = {tick_rate: 60, pixels_per_meter: 100.0, gravity: 980.0}
-rendering = {default_filter: "linear", clear_color: "#1d1d26"}
+physics = {tickRate: 60, pixelsPerMeter: 100.0}
+game = {gravity: 100.0, timeScale: 1.0, fpsLimit: 60, multitouch: true}
+rendering = {defaultFilter: "linear", clearColor: "#1d1d26"}
+exportExclude = ["notes/*"]
 ```
 
+Required: `name`, `mainScene` (a key of `scenes`) and at least one scene. Everything else has the
+defaults shown (`display` defaults from `orientation`, portrait if missing). `game` holds the start
+values of the `game` module (gravity in percent; the world gravity itself is 980 px/s² at 100).
+`stretch` is `"keep"`, `"expand"` or `"stretch"`. Unknown keys are warnings and are written back.
+
 The editor's **new-project dialog** writes this file. It asks for the name, the script extension
-(`script_extension`), and the **orientation** (decided by the user, `docs/ARCHITECTURE.md` §20.2
+(`scriptExtension`), and the **orientation** (decided by the user, `docs/ARCHITECTURE.md` §20.2
 D16), which sets the `display` defaults:
 
 | Orientation chosen | `display` written |

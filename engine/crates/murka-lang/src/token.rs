@@ -90,6 +90,9 @@ pub enum TokenKind {
     Colon,
     Arrow,
     Semicolon,
+    /// `$`, only produced by [`crate::lexer::tokenize_data`] (local resource references in
+    /// `.mscn` files, `docs/mscn.md` §3.5). Script code never sees it.
+    Dollar,
 
     /// End of a statement (§2.6). Never emitted twice in a row.
     Newline,
@@ -326,6 +329,7 @@ impl fmt::Display for TokenKind {
             Colon => "':'",
             Arrow => "'->'",
             Semicolon => "';'",
+            Dollar => "'$'",
             Newline => "end of line",
             Eof => "end of file",
         };

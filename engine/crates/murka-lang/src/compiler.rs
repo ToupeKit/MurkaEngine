@@ -25,7 +25,7 @@ use crate::diagnostic::{Diagnostic, MAX_ERRORS, limit_errors};
 use crate::project::{ClassEntry, ClassResolver, FileIndex, MemberKind, own_members};
 use crate::resolver::{
     Binding, CompileEnv, DeclKind, GlobalInfo, LocalVar, LockInfo, ModuleScope, Resolver,
-    check_path_syntax, import_binding_name, is_identifier, type_text,
+    ValueRange, check_path_syntax, import_binding_name, is_identifier, type_text,
 };
 use crate::source::{SourceId, Span};
 
@@ -1641,6 +1641,8 @@ impl Compiler<'_> {
                 if matches!(object.kind, ExprKind::SelfRef) {
                     self.check_self_field(name, value);
                 }
+                let key = self.range_key(object, &name.name);
+                self.check_range(&key, value);
                 self.compile_expr(object);
                 let k = self.string_constant(&name.name);
                 self.emit(Instr::SetField(k), target.span);
@@ -1648,6 +1650,123 @@ impl Compiler<'_> {
             // The parser only accepts the forms above.
             _ => self.error(target.span, "internal error: invalid assignment target"),
         }
+    }
+
+    /// The key of `object.name` in [`HostInfo::property_ranges`]: `module.name` for an
+    /// engine module (`game.timeScale`), `part.name` after a part (`obj.color.r`), else the
+    /// property name.
+    fn range_key(&self, object: &Expr, name: &str) -> String {
+        match &object.kind {
+            ExprKind::Name(module)
+                if self
+                    .resolver
+                    .env()
+                    .host()
+                    .native_classes
+                    .get(module)
+                    .is_some_and(|i| i.module) =>
+            {
+                format!("{module}.{name}")
+            }
+            ExprKind::Field { name: part, .. } => format!("{}.{name}", part.name),
+            _ => name.to_owned(),
+        }
+    }
+
+    /// L15 (engine-api.md §4.3): a number literal out of an engine property's range is an
+    /// error (`alpha = 150`). Values computed at run time are clamped instead.
+    fn check_range(&mut self, key: &str, value: Option<&Expr>) {
+        let Some(value) = value else { return };
+        let items: Vec<&Expr> = match &value.kind {
+            ExprKind::List(items) => items.iter().collect(),
+            _ => vec![value],
+        };
+        self.check_range_items(key, &items);
+    }
+
+    /// [`Compiler::check_range`] for the values of a list (`color = 300, 0, 0`, the targets
+    /// of a smooth change).
+    fn check_range_items(&mut self, key: &str, items: &[&Expr]) {
+        let Some(ranges) = self.resolver.env().host().property_ranges.get(key).cloned() else {
+            return;
+        };
+        self.check_literals(&format!("'{key}'"), &ranges, items);
+    }
+
+    /// Reports the number literals among `items` that are out of `ranges` (one range for
+    /// every item, or one per position). `what` names the target in the message.
+    fn check_literals(&mut self, what: &str, ranges: &[ValueRange], items: &[&Expr]) {
+        fn literal(e: &Expr) -> Option<f64> {
+            match &e.kind {
+                ExprKind::Int(i) => Some(*i as f64),
+                ExprKind::Float(f) => Some(*f),
+                ExprKind::Unary {
+                    op: UnaryOp::Neg,
+                    operand,
+                } => literal(operand).map(|v| -v),
+                _ => None,
+            }
+        }
+        let mut problems = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let range = if ranges.len() == 1 {
+                ranges.first()
+            } else {
+                ranges.get(i)
+            };
+            if let (Some(range), Some(v)) = (range, literal(item)) {
+                if !range.contains(v) {
+                    problems.push((
+                        item.span,
+                        format!(
+                            "{} is out of range for {what} ({})",
+                            crate::value::format_float(v).trim_end_matches(".0"),
+                            range.describe()
+                        ),
+                    ));
+                }
+            }
+        }
+        for (span, message) in problems {
+            self.error(span, message);
+        }
+    }
+
+    /// A call the host declares an error ([`HostInfo::call_errors`]), when the path starts
+    /// at a built-in (an engine module not hidden by a variable).
+    fn check_call_error(&mut self, callee: &Expr) {
+        let errors = &self.resolver.env().host().call_errors;
+        if errors.is_empty() {
+            return;
+        }
+        let Some(path) = crate::project::callee_path(callee) else {
+            return;
+        };
+        let Some(message) = errors.get(&path.join(".")).cloned() else {
+            return;
+        };
+        if matches!(
+            self.resolver.resolve_read(path[0]),
+            Ok(Some(Binding::Prelude(_)))
+        ) {
+            self.error(callee.span, message);
+        }
+    }
+
+    /// L15 for the arguments of a built-in function with ranges (`RGB(300, 0, 0)`), when the
+    /// bare name `name` means the built-in here.
+    fn check_call_ranges(&mut self, name: &str, args: &[Expr]) {
+        let Some(ranges) = self.resolver.env().host().call_ranges.get(name).cloned() else {
+            return;
+        };
+        if !matches!(
+            self.resolver.resolve_read(name),
+            Ok(Some(Binding::Prelude(_)))
+        ) {
+            return;
+        }
+        let items: Vec<&Expr> = args.iter().collect();
+        self.check_literals(&format!("{name}()"), &ranges, &items);
     }
 
     /// Compile-time checks of `self.name = value` in a method: a warning for a field the
@@ -1776,6 +1895,8 @@ impl Compiler<'_> {
                 span,
             };
             self.check_self_field(&ident, value);
+        } else {
+            self.check_range(name, value);
         }
         if self.compile_self(span) {
             let k = self.string_constant(name);
@@ -2078,6 +2199,7 @@ impl Compiler<'_> {
             {
                 if is_line(i) {
                     if let Some(value) = value {
+                        self.check_range(&field.name, Some(value));
                         defaults.push((field, None, value));
                     }
                     continue;
@@ -2460,6 +2582,9 @@ impl Compiler<'_> {
             Some(Binding::Module(i)) if !class_only && self.is_class_and_object(name, i) => {
                 self.emit_object_name(name, span)
             }
+            Some(Binding::Prelude(_)) if !class_only && self.is_engine_class_and_object(name) => {
+                self.emit_object_name(name, span)
+            }
             Some(binding) => self.emit_binding(name, binding, span),
             // A name the host knows (an object or a sound, engine-api.md §2): looked up at
             // run time.
@@ -2473,9 +2598,15 @@ impl Compiler<'_> {
                     .chain(&self.project.objects)
                     .chain(&self.project.sounds)
                     .map(String::as_str);
-                let message = match self.resolver.suggest(name, extra) {
-                    Some(s) => format!("undefined name '{name}' (did you mean '{s}'?)"),
-                    None => format!("undefined name '{name}'"),
+                let in_math = crate::corelib::MATH_NAMES.contains(&name)
+                    && self.resolver.env().prelude_index("math").is_some();
+                let message = if in_math {
+                    format!("undefined name '{name}' (did you mean math.{name}?)")
+                } else {
+                    match self.resolver.suggest(name, extra) {
+                        Some(s) => format!("undefined name '{name}' (did you mean '{s}'?)"),
+                        None => format!("undefined name '{name}'"),
+                    }
                 };
                 self.error(span, message);
                 false
@@ -2575,6 +2706,13 @@ impl Compiler<'_> {
             _ => false,
         };
         is_class && self.is_object(name)
+    }
+
+    /// True if `name` is an engine class (`Text`, `GameObject`, `Camera`) and also a known
+    /// object name: like a project class, the bare name means the object (§2.3). Engine
+    /// modules and other built-ins keep winning.
+    fn is_engine_class_and_object(&self, name: &str) -> bool {
+        self.resolver.env().host().engine_class(name).is_some() && self.is_object(name)
     }
 
     fn is_object(&self, name: &str) -> bool {
@@ -2718,6 +2856,7 @@ impl Compiler<'_> {
                 }
                 // `obj.name(args)` calls the method directly, without a bound method value.
                 if let ExprKind::Field { object, name } = &callee.kind {
+                    self.check_call_error(callee);
                     self.compile_expr(object);
                     for arg in args {
                         self.compile_expr(arg);
@@ -2751,6 +2890,7 @@ impl Compiler<'_> {
                         self.emit(Instr::Invoke(k, args.len() as u8), span);
                         return;
                     }
+                    self.check_call_ranges(name, args);
                     // `Player(...)` calls the class even when an object has its name.
                     if !self.compile_name_as(name, callee.span, true) {
                         return;
@@ -3016,6 +3156,9 @@ impl Compiler<'_> {
                  object.property.smooth = value, seconds",
             );
         };
+        let key = self.range_key(object, &property.name);
+        let items: Vec<&Expr> = targets.iter().collect();
+        self.check_range_items(&key, &items);
         self.compile_expr(object);
         for target in targets {
             self.compile_expr(target);
@@ -3080,6 +3223,11 @@ impl Compiler<'_> {
             self.error(handler.event.span, message);
             return None;
         }
+        if !handler.by_class && self.resolver.env().host().object_names_complete {
+            for (name, span) in &handler.filters {
+                self.check_handler_name(name, *span);
+            }
+        }
         let filters: Vec<String> = handler.filters.iter().map(|(f, _)| f.clone()).collect();
         let quoted: Vec<String> = filters.iter().map(|f| format!("{f:?}")).collect();
         let label = format!(
@@ -3100,6 +3248,36 @@ impl Compiler<'_> {
             function,
             line: handler.event.span.line,
         })
+    }
+
+    /// A warning for a handler of an object name that no scene and no creating call of the
+    /// project defines (a typo such as `func pressed("PlayButon")` would never run).
+    fn check_handler_name(&mut self, name: &str, span: Span) {
+        if self.is_object(name) {
+            return;
+        }
+        let env = self.resolver.env();
+        let known = env
+            .host()
+            .host_names
+            .iter()
+            .chain(env.project().object_names())
+            .chain(&self.project.objects);
+        let mut best: Option<(usize, &str)> = None;
+        for candidate in known {
+            let d = crate::resolver::edit_distance(name, candidate);
+            if d <= 2 && best.is_none_or(|(bd, bc)| d < bd || (d == bd && candidate.as_str() < bc))
+            {
+                best = Some((d, candidate));
+            }
+        }
+        let hint = best
+            .map(|(_, s)| format!("; did you mean '{s}'?"))
+            .unwrap_or_default();
+        let message = format!(
+            "no object named '{name}' is known; check the name (names are case-sensitive){hint}"
+        );
+        self.warn(span, message);
     }
 
     /// A warning for a method that still uses a name from before the camelCase renames
@@ -3154,6 +3332,7 @@ impl Compiler<'_> {
             ExprKind::Name(name) => match self.resolver.resolve_read(name).ok().flatten()? {
                 // A class that is also an object name means the object (checked at run time).
                 Binding::Module(i) if self.is_class_and_object(name, i) => None,
+                Binding::Prelude(_) if self.is_engine_class_and_object(name) => None,
                 Binding::Module(i) => match self.resolver.module.vars.get(i as usize)?.kind {
                     DeclKind::Class => Some(class(name)),
                     DeclKind::FromImport if self.project.imported_classes.contains(name) => {

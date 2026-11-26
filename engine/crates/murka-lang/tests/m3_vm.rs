@@ -249,3 +249,35 @@ fn builtin_hiding_a_script_member_warns_at_the_use_site() {
         "'wait' here is the built-in wait, not the method R.wait: write self.wait to use the method"
     );
 }
+
+#[test]
+fn math_function_without_math_prefix_hints_at_math() {
+    // A beginner writes `round(x)`: the hint names the module (M5 part B, item 7).
+    let mut vm: Vm<()> = Vm::new(VmConfig::default());
+    for (src, hint) in [
+        (
+            "print(round(2.5))",
+            "undefined name 'round' (did you mean math.round?)",
+        ),
+        (
+            "var r = sqrt(4)",
+            "undefined name 'sqrt' (did you mean math.sqrt?)",
+        ),
+        ("var p = pi", "undefined name 'pi' (did you mean math.pi?)"),
+    ] {
+        match vm.run_source(&mut (), "t", src) {
+            Err(murka_lang::MurkaError::Compile(d)) => assert_eq!(d[0].message, hint, "{src}"),
+            other => panic!("{src}: expected a compile error, got {other:?}"),
+        }
+    }
+    // A name of the program wins, and `math.round` itself works.
+    let out = murka_lang::BufferSink::new();
+    vm.set_output(Box::new(out.clone()));
+    vm.run_source(
+        &mut (),
+        "u",
+        "func round(x)\n    return 7\nend\nprint(round(1), math.round(2.6))",
+    )
+    .unwrap();
+    assert_eq!(out.contents(), "7 3\n");
+}

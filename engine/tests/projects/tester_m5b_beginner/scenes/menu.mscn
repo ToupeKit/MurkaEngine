@@ -1,0 +1,20 @@
+mscn 1
+
+node Menu: Node
+    node PlayButton: GameObject
+        x = 0.0
+        y = -100.0
+        size = [200.0, 80.0]
+        shape = "Square"
+        color = "#32a836"
+    end
+    node Title: Text
+        y = 300.0
+        text = "Cat Runner"
+    end
+    node Coin: GameObject
+        x = 50.0
+        shape = "Circle"
+        size = [30.0, 30.0]
+    end
+end

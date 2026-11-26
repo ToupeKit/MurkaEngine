@@ -91,6 +91,40 @@ fn native_resume_target(
     Ok(Value::Nil)
 }
 
+/// `startNested(f, arg)`: spawns `f(arg)` and runs it at once with `Vm::resume_nested` (as
+/// the engine runs `ready()` inside `create.class`); a fiber that waits is scheduled.
+fn native_start_nested(
+    vm: &mut Vm<Host>,
+    host: &mut Host,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let id = vm.spawn_call(args[0], &args[1..], FiberOwner(7));
+    match vm.resume_nested(host, id) {
+        FiberResult::Suspended(WaitRequest { seconds }) => {
+            host.seen.push("suspended".to_owned());
+            let at = host.now + seconds.max(1.0 / 60.0);
+            host.schedule(id, at);
+        }
+        FiberResult::Failed(e) => return Err(RuntimeError::new(e.message)),
+        other => host.seen.push(format!("{other:?}")),
+    }
+    Ok(Value::Nil)
+}
+
+/// `resumeNestedTarget()`: `Vm::resume_nested` of `host.target` (the caller itself).
+fn native_resume_nested_target(
+    vm: &mut Vm<Host>,
+    host: &mut Host,
+    _: &[Value],
+) -> Result<Value, RuntimeError> {
+    let target = host.target.ok_or_else(|| RuntimeError::new("no target"))?;
+    match vm.resume_nested(host, target) {
+        FiberResult::Failed(e) => host.seen.push(e.message),
+        other => host.seen.push(format!("{other:?}")),
+    }
+    Ok(Value::Nil)
+}
+
 /// `sleepMs(n)`: really sleeps, for the timeout tests.
 fn native_sleep_ms(_: &mut Vm<Host>, _: &mut Host, args: &[Value]) -> Result<Value, RuntimeError> {
     if let Value::Int(ms) = args[0] {
@@ -122,6 +156,13 @@ fn vm_with(config: VmConfig) -> (Vm<Host>, Host, BufferSink) {
     vm.register_native("cancelTarget", 0, Some(0), native_cancel_target);
     vm.register_native("resumeTarget", 0, Some(0), native_resume_target);
     vm.register_native("sleepMs", 1, Some(1), native_sleep_ms);
+    vm.register_native("startNested", 2, Some(2), native_start_nested);
+    vm.register_native(
+        "resumeNestedTarget",
+        0,
+        Some(0),
+        native_resume_nested_target,
+    );
     (vm, Host::default(), out)
 }
 
@@ -381,6 +422,64 @@ fn resume_from_a_native_is_refused() {
     );
     // The target was not touched.
     assert_eq!(suspended(vm.resume(&mut host, target)), 1.0);
+}
+
+#[test]
+fn resume_nested_runs_a_fiber_inside_a_native_until_it_waits() {
+    // The calling code (the root fiber for a host call, or a fiber) is parked while the
+    // nested fiber runs: its open upvalues stay reachable from closures.
+    const SRC: &str = "func child(bump)\n    bump()\n    wait(1)\n    bump()\nend\n\
+        func parent()\n    var n = 0\n    startNested(child, func()\n        n += 1\n        \
+        print(\"n\", n)\n    end)\n    print(\"after\", n)\n    wait(0)\n    print(\"parent\", n)\n    \
+        return func()\n        return n\n    end\nend\n";
+    both(|stress| {
+        // From a plain host call (root fiber); `wait` in the parent itself is an error there.
+        let (mut vm, mut host, out) = vm_with(config(stress));
+        let m = load(&mut vm, &mut host, SRC);
+        let parent = var(&vm, m, "parent");
+        let e = vm.call(&mut host, parent, &[]).unwrap_err();
+        assert!(
+            e.message.contains("not started as a fiber"),
+            "{}",
+            e.message
+        );
+        assert_eq!(out.take(), "n 1\nafter 1\n");
+        assert_eq!(host.seen, vec!["suspended"]);
+        assert!(drive(&mut vm, &mut host).is_empty());
+        assert_eq!(out.take(), "n 2\n");
+
+        // From a fiber: the parent waits too; both go on independently.
+        let (mut vm, mut host, out) = vm_with(config(stress));
+        let m = load(&mut vm, &mut host, SRC);
+        let parent = var(&vm, m, "parent");
+        let id = vm.spawn_call(parent, &[], FiberOwner(1));
+        assert_eq!(suspended(vm.resume(&mut host, id)), 0.0);
+        assert_eq!(out.take(), "n 1\nafter 1\n");
+        vm.collect_garbage();
+        let getter = finished(vm.resume(&mut host, id));
+        let keep = vm.root(getter);
+        assert_eq!(out.take(), "parent 1\n");
+        assert!(drive(&mut vm, &mut host).is_empty());
+        assert_eq!(out.take(), "n 2\n");
+        let n = vm.call(&mut host, vm.rooted(&keep), &[]).unwrap();
+        assert!(vm.values_equal(n, Value::Int(2)));
+    });
+}
+
+#[test]
+fn resume_nested_of_the_running_fiber_fails() {
+    let (mut vm, mut host, _) = vm_with(config(false));
+    let m = load(
+        &mut vm,
+        &mut host,
+        "func f()\n    resumeNestedTarget()\n    return 5\nend\n",
+    );
+    let f = var(&vm, m, "f");
+    let id = vm.spawn_call(f, &[], FiberOwner(0));
+    host.target = Some(id);
+    let v = finished(vm.resume(&mut host, id));
+    assert!(vm.values_equal(v, Value::Int(5)));
+    assert_eq!(host.seen, vec!["this fiber is running already"]);
 }
 
 #[test]

@@ -3,12 +3,39 @@
 //! `DrawList` production.
 //!
 //! Contains no GL calls, windowing, JNI or device audio, so it runs headless in tests.
-//! Empty skeleton (milestone M0).
+//!
+//! Milestone M5 part A (this code): [`vfs`] (project files), [`format`] (value syntax,
+//! `.mscn`, flat documents), [`manifest`] (`project.mproj`), [`classdb`] (class registry),
+//! [`node`] and [`tree`] (scene tree), [`scene`] (loading and instantiating scenes),
+//! [`draw`] (`DrawList`) and [`engine`] (frame loop and scene switching, with
+//! [`engine::FrameHooks`] where the MurkaPL bindings plug in). Part B: [`script`], the
+//! MurkaPL engine bindings ([`Game`], [`ScriptHooks`], [`check_project`]).
 
-// Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
+pub mod classdb;
+pub mod draw;
+pub mod engine;
+pub mod format;
+pub mod manifest;
+pub mod node;
+pub mod scene;
+pub mod script;
+pub mod tree;
+pub mod value;
+pub mod vfs;
+
+// Keep the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
 use murka_audio as _;
-use murka_lang as _;
 use murka_physics as _;
+
+pub use classdb::{ClassId, ClassRegistry, PropValue};
+pub use draw::{DrawCmd, DrawList};
+pub use engine::{Engine, EngineError, FrameHooks, NoHooks, World};
+pub use manifest::Manifest;
+pub use node::NodeKind;
+pub use script::{CheckReport, Game, GameConfig, GameError, ScriptHooks, check_project};
+pub use tree::{NodeId, SceneTree};
+pub use value::{Color, DataValue};
+pub use vfs::{DirVfs, MemoryVfs, ResPath, Vfs};
 
 /// Version of this crate (shared by the whole workspace).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

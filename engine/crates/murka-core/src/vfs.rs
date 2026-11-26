@@ -1,0 +1,386 @@
+//! Read-only virtual file system over a project folder (`docs/ARCHITECTURE.md` §11.1).
+//!
+//! Everything the engine reads from a project goes through [`Vfs`] with a [`ResPath`], so the
+//! same code works on a plain directory ([`DirVfs`]: desktop and editor runs) and inside an
+//! APK (`ApkAssetVfs` in `murka-android`, exported games). Writing (saves) does not go
+//! through the VFS.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// A normalized project-relative path: `/` separators, no leading `/`, no `.` or `..`
+/// components, never outside the project root. Case-sensitive on every platform. The empty
+/// path is the project root.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ResPath(String);
+
+/// Why a text is not a valid [`ResPath`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResPathError {
+    /// Starts with `/`: project paths are always relative to the project root.
+    Absolute,
+    /// Contains `\`: project paths use `/` on every platform.
+    Backslash,
+    /// `..` would leave the project folder.
+    EscapesRoot,
+    /// Contains a NUL or another control character.
+    ControlChar,
+}
+
+impl fmt::Display for ResPathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ResPathError::Absolute => {
+                "a project path must not start with '/' (paths are relative to the project folder)"
+            }
+            ResPathError::Backslash => "a project path uses '/' as the separator, not '\\'",
+            ResPathError::EscapesRoot => "the path leaves the project folder",
+            ResPathError::ControlChar => "the path contains a control character",
+        })
+    }
+}
+
+impl std::error::Error for ResPathError {}
+
+impl ResPath {
+    /// The project root (the empty path).
+    pub fn root() -> Self {
+        ResPath(String::new())
+    }
+
+    /// Normalizes `path`: empty and `.` components are dropped and `..` removes the previous
+    /// component. `a/./b//c/../d` becomes `a/b/d`.
+    pub fn new(path: &str) -> Result<Self, ResPathError> {
+        if path.starts_with('/') {
+            return Err(ResPathError::Absolute);
+        }
+        if path.contains('\\') {
+            return Err(ResPathError::Backslash);
+        }
+        if path.chars().any(char::is_control) {
+            return Err(ResPathError::ControlChar);
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    if parts.pop().is_none() {
+                        return Err(ResPathError::EscapesRoot);
+                    }
+                }
+                other => parts.push(other),
+            }
+        }
+        Ok(ResPath(parts.join("/")))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `self` + `/` + `relative`, normalized (`..` may go up from `self`, not above the root).
+    pub fn join(&self, relative: &str) -> Result<Self, ResPathError> {
+        if relative.starts_with(['/', '\\']) {
+            return Err(ResPathError::Absolute);
+        }
+        if self.is_root() {
+            ResPath::new(relative)
+        } else {
+            ResPath::new(&format!("{}/{relative}", self.0))
+        }
+    }
+
+    /// The containing directory (`None` for the root).
+    pub fn parent(&self) -> Option<ResPath> {
+        if self.is_root() {
+            return None;
+        }
+        Some(match self.0.rfind('/') {
+            Some(i) => ResPath(self.0[..i].to_owned()),
+            None => ResPath::root(),
+        })
+    }
+
+    /// The last component (empty for the root).
+    pub fn file_name(&self) -> &str {
+        self.0.rsplit('/').next().unwrap_or("")
+    }
+
+    /// The extension of the last component without the dot (`png` for `a/b.png`).
+    pub fn extension(&self) -> Option<&str> {
+        let name = self.file_name();
+        let dot = name.rfind('.')?;
+        (dot > 0).then(|| &name[dot + 1..])
+    }
+}
+
+impl fmt::Display for ResPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// One entry of a directory listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntry {
+    pub path: ResPath,
+    pub is_dir: bool,
+}
+
+/// Read access to the files of one project. Implementations must never return data from
+/// outside the project root.
+pub trait Vfs {
+    fn read(&self, path: &ResPath) -> io::Result<Vec<u8>>;
+    fn exists(&self, path: &ResPath) -> bool;
+    /// The entries of a directory, sorted by path.
+    fn list(&self, dir: &ResPath) -> io::Result<Vec<DirEntry>>;
+
+    /// Reads a UTF-8 text file. A leading BOM is kept (the lexer drops it).
+    fn read_to_string(&self, path: &ResPath) -> io::Result<String> {
+        String::from_utf8(self.read(path)?).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("'{path}' is not valid UTF-8 text"),
+            )
+        })
+    }
+}
+
+/// A project folder on disk.
+///
+/// Every access resolves symlinks and checks that the real path is still inside the
+/// (canonical) root, so a symlink in the project cannot expose files outside it.
+#[derive(Debug, Clone)]
+pub struct DirVfs {
+    root: PathBuf,
+}
+
+impl DirVfs {
+    /// Opens the project folder `root` (it must exist and be a directory).
+    pub fn new(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = fs::canonicalize(root.as_ref())?;
+        if !root.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                format!("'{}' is not a directory", root.display()),
+            ));
+        }
+        Ok(DirVfs { root })
+    }
+
+    /// The canonical root directory.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The real path of `path`, or an error if it does not exist or leaves the root.
+    fn resolve(&self, path: &ResPath) -> io::Result<PathBuf> {
+        let joined = if path.is_root() {
+            self.root.clone()
+        } else {
+            self.root.join(path.as_str())
+        };
+        let real = fs::canonicalize(&joined)?;
+        if !real.starts_with(&self.root) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("'{path}' points outside the project folder"),
+            ));
+        }
+        Ok(real)
+    }
+}
+
+impl Vfs for DirVfs {
+    fn read(&self, path: &ResPath) -> io::Result<Vec<u8>> {
+        fs::read(self.resolve(path)?)
+    }
+
+    fn exists(&self, path: &ResPath) -> bool {
+        self.resolve(path).is_ok()
+    }
+
+    fn list(&self, dir: &ResPath) -> io::Result<Vec<DirEntry>> {
+        let real = self.resolve(dir)?;
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(real)? {
+            let entry = entry?;
+            // Names that cannot be a project path (non-UTF-8, backslashes) are not visible.
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Ok(path) = dir.join(&name) else {
+                continue;
+            };
+            if path.file_name() != name {
+                continue;
+            }
+            // Symlinks that leave the project are hidden, like they are for `read`.
+            let Ok(target) = self.resolve(&path) else {
+                continue;
+            };
+            entries.push(DirEntry {
+                path,
+                is_dir: target.is_dir(),
+            });
+        }
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(entries)
+    }
+}
+
+/// An in-memory project, for tests and for the editor (files not saved yet).
+#[derive(Debug, Clone, Default)]
+pub struct MemoryVfs {
+    files: BTreeMap<ResPath, Vec<u8>>,
+}
+
+impl MemoryVfs {
+    pub fn new() -> Self {
+        MemoryVfs::default()
+    }
+
+    /// Adds or replaces a file.
+    pub fn insert(&mut self, path: ResPath, data: impl Into<Vec<u8>>) {
+        self.files.insert(path, data.into());
+    }
+
+    /// Adds a file from a path text, for tests and fixtures.
+    pub fn with_file(mut self, path: &str, data: impl Into<Vec<u8>>) -> Result<Self, ResPathError> {
+        self.insert(ResPath::new(path)?, data);
+        Ok(self)
+    }
+
+    fn is_dir(&self, dir: &ResPath) -> bool {
+        dir.is_root()
+            || self
+                .files
+                .keys()
+                .any(|p| p.as_str().starts_with(&format!("{dir}/")))
+    }
+}
+
+impl Vfs for MemoryVfs {
+    fn read(&self, path: &ResPath) -> io::Result<Vec<u8>> {
+        self.files.get(path).cloned().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("'{path}' does not exist"))
+        })
+    }
+
+    fn exists(&self, path: &ResPath) -> bool {
+        self.files.contains_key(path) || self.is_dir(path)
+    }
+
+    fn list(&self, dir: &ResPath) -> io::Result<Vec<DirEntry>> {
+        if !self.is_dir(dir) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("'{dir}' is not a directory"),
+            ));
+        }
+        let prefix = if dir.is_root() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        let mut entries: BTreeMap<ResPath, bool> = BTreeMap::new();
+        for path in self.files.keys() {
+            let Some(rest) = path.as_str().strip_prefix(&prefix) else {
+                continue;
+            };
+            let (name, is_dir) = match rest.split_once('/') {
+                Some((name, _)) => (name, true),
+                None => (rest, false),
+            };
+            if let Ok(child) = dir.join(name) {
+                *entries.entry(child).or_insert(false) |= is_dir;
+            }
+        }
+        Ok(entries
+            .into_iter()
+            .map(|(path, is_dir)| DirEntry { path, is_dir })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> ResPath {
+        ResPath::new(s).unwrap()
+    }
+
+    #[test]
+    fn normalization() {
+        assert_eq!(p("a/./b//c/../d").as_str(), "a/b/d");
+        assert_eq!(p("sprites/cat.png").as_str(), "sprites/cat.png");
+        assert_eq!(p("a/..").as_str(), "");
+        assert!(p("").is_root());
+        assert_eq!(p("a/b/").as_str(), "a/b");
+    }
+
+    #[test]
+    fn rejected_paths() {
+        assert_eq!(ResPath::new("/etc/passwd"), Err(ResPathError::Absolute));
+        assert_eq!(ResPath::new(".."), Err(ResPathError::EscapesRoot));
+        assert_eq!(ResPath::new("a/../../b"), Err(ResPathError::EscapesRoot));
+        assert_eq!(ResPath::new("a\\b"), Err(ResPathError::Backslash));
+        assert_eq!(ResPath::new("a\0b"), Err(ResPathError::ControlChar));
+    }
+
+    #[test]
+    fn parts() {
+        let path = p("scenes/level1.mscn");
+        assert_eq!(path.file_name(), "level1.mscn");
+        assert_eq!(path.extension(), Some("mscn"));
+        assert_eq!(path.parent(), Some(p("scenes")));
+        assert_eq!(p("a").parent(), Some(ResPath::root()));
+        assert_eq!(ResPath::root().parent(), None);
+        assert_eq!(p(".hidden").extension(), None);
+        assert_eq!(p("scenes").join("../main.mscn"), Ok(p("main.mscn")));
+        assert_eq!(p("scenes").join("../../x"), Err(ResPathError::EscapesRoot));
+    }
+
+    #[test]
+    fn memory_vfs() {
+        let vfs = MemoryVfs::new()
+            .with_file("main.mscn", "mscn 1")
+            .unwrap()
+            .with_file("sprites/a.png", [1u8, 2])
+            .unwrap()
+            .with_file("sprites/ui/b.png", [3u8])
+            .unwrap();
+        assert_eq!(vfs.read(&p("sprites/a.png")).unwrap(), vec![1, 2]);
+        assert_eq!(vfs.read_to_string(&p("main.mscn")).unwrap(), "mscn 1");
+        assert!(vfs.exists(&p("sprites")));
+        assert!(!vfs.exists(&p("nope")));
+        assert!(vfs.read(&p("nope")).is_err());
+        let root = vfs.list(&ResPath::root()).unwrap();
+        assert_eq!(
+            root,
+            vec![
+                DirEntry {
+                    path: p("main.mscn"),
+                    is_dir: false
+                },
+                DirEntry {
+                    path: p("sprites"),
+                    is_dir: true
+                },
+            ]
+        );
+        let sprites = vfs.list(&p("sprites")).unwrap();
+        assert_eq!(sprites.len(), 2);
+        assert!(sprites[1].is_dir);
+        assert!(vfs.list(&p("main.mscn")).is_err());
+    }
+}

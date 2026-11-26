@@ -1,0 +1,11 @@
+mproj 1
+
+name = "Two Buttons"
+package = "com.example.twobuttons"
+version = "1.0.0"
+versionCode = 1
+engineVersion = "0.1.0"
+mainScene = "Main"
+scenes = {Main: {script: res("main.murka")}}
+scriptExtension = ".murka"
+display = {width: 720, height: 1280, stretch: "expand", orientation: "portrait"}

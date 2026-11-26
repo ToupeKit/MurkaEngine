@@ -1,0 +1,18 @@
+# A class and a placed object may share a name: the bare name means the object.
+class Coin
+    var value = 5
+    shape = "Circle"
+    func pressed()
+        print(f"coin {name} tapped, worth {value}")
+    end
+end
+
+global lives = 3
+print("menu:", Title.text, Coin.x, lives)
+
+func pressed("PlayButton")
+    print("play pressed")
+    PlayButton.alpha.smooth = 0, 0.2
+    wait(0.25)
+    scene.switch("Level")
+end
