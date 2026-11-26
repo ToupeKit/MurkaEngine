@@ -2,8 +2,8 @@ class Entity
     hp = 1
 end
 class Boss extends Entity
-    hp = 2                     # expect-error: field 'hp' is already declared in class Entity
-    hp = 3                     # expect-error: 'hp' is already declared in class Boss
+    var hp = 2                 # expect-error: field 'hp' is already declared in class Entity
+    var hp = 3                 # expect-error: 'hp' is already declared in class Boss
 end
 class Late extends Later       # expect-error: class Later must be declared before class Late, which extends it
 end

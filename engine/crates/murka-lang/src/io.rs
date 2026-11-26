@@ -28,6 +28,14 @@ pub trait SourceLoader {
     fn display_name(&self, path: &str) -> String {
         path.to_owned()
     }
+
+    /// Every source file of the project (project-relative paths, `.murka` and `.mpl`), for
+    /// the project index (`docs/engine-api.md` §20 L1): classes, globals and known names of
+    /// files that are not imported. The default lists nothing; then only the modules that
+    /// are compiled together are known to each other.
+    fn list(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Sources kept in memory, keyed by path.
@@ -56,6 +64,12 @@ impl SourceLoader for MemoryLoader {
 
     fn exists(&mut self, path: &str) -> bool {
         self.files.contains_key(path)
+    }
+
+    fn list(&mut self) -> Vec<String> {
+        let mut paths: Vec<String> = self.files.keys().cloned().collect();
+        paths.sort_unstable();
+        paths
     }
 }
 

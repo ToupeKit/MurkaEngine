@@ -1,0 +1,51 @@
+# M4.5 L10: global variables.
+global score = 0
+global const MAX_LEVEL = 10
+global lives: int = 3
+global speed: float = 2          # converted like a locked variable
+global names: list
+
+print(score, MAX_LEVEL, lives, speed, names)   # expect: 0 10 3 2.0 nil
+
+func addPoints(n)
+    score += n                   # a bare name in a function: the global
+    global.lives -= 1
+end
+addPoints(5)
+addPoints(2)
+print(score, global.score, lives)    # expect: 7 7 1
+
+# A plain top-level assignment assigns the global too (no module variable is made).
+score = 100
+print(global.score)              # expect: 100
+
+# A local hides the global; global.x always reaches it.
+func shadow()
+    var score = -1
+    global.score += 1
+    return score
+end
+print(shadow(), score)           # expect: -1 101
+
+# Closures see globals.
+func makeCounter()
+    return func()
+        lives += 1
+        return lives
+    end
+end
+c = makeCounter()
+c()
+print(c(), lives)                # expect: 3 3
+
+# Locks are checked at run time too.
+func setLives(v)
+    lives = v
+end
+try
+    setLives("many")
+catch e
+    print(e.message)             # expect: cannot assign string to 'lives' (locked to int)
+end
+setLives(9)
+print(lives)                     # expect: 9

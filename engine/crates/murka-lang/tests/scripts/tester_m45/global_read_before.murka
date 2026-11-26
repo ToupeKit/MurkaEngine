@@ -1,0 +1,3 @@
+print(g)
+global g = 1
+# expect-runtime-error: 1: global 'g' has no value yet (its 'global' declaration has not run)

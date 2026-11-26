@@ -1,0 +1,1 @@
+[].removeAt(0)                 # expect-runtime-error: list index 0 is out of range (length 0)

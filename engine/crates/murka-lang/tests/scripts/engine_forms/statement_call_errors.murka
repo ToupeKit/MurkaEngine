@@ -1,0 +1,20 @@
+# Statements the compiler knows do nothing.
+class Player
+    var hp: int = 3
+    var name = "x"
+    func hit()
+        self.hp                  # expect-error: this line does nothing: 'self.hp' is a value, not an action
+        self.name
+    end
+end
+Player                           # expect-error: this line does nothing: 'Player' is a class, not an action (write create.class.Player(...) to make an object)
+Error                            # expect-error: this line does nothing: 'Error' is a class, not an action (write create.class.Error(...) to make an object)
+func f(n: int, g: func)
+    n                            # expect-error: this line does nothing: 'n' is a value, not an action
+    g
+    var s = "text"
+    s
+    var k: string = "k"
+    k                            # expect-error: this line does nothing: 'k' is a value, not an action
+end
+undefinedThing                   # expect-error: undefined name 'undefinedThing'

@@ -450,7 +450,7 @@ t = Thing()
 #[test]
 fn fields_and_constants_still_cannot_reuse_engine_method_names() {
     assert_eq!(
-        rt_error("class A extends Thing end\nclass B extends A\n  bump = 1\nend"),
+        rt_error("class A extends Thing end\nclass B extends A\n  var bump = 1\nend"),
         "field 'bump' in class B clashes with method 'bump' of engine class Thing"
     );
     assert_eq!(

@@ -506,7 +506,7 @@ m[u] = \"you\"
 t.free()
 print(type(t), t == t, t == u, t != u, t is Thing, m[t], m[u], len(m))
 l = [t, u]
-print(l.contains(t), l.index_of(u), t in m)
+print(l.contains(t), l.indexOf(u), t in m)
 print(t)
 ",
     );
@@ -613,9 +613,10 @@ fn script_subclass_errors() {
         rt_error("class P extends Thing\n  func init() super.nope() end\nend\nP()"),
         "Thing has no method 'nope'"
     );
-    // Properties cannot be redeclared as script fields, directly or through a parent.
+    // Properties cannot be redeclared as script fields, directly or through a parent
+    // (`hp = 1` without `var` sets the inherited property instead, engine-api.md §3.2).
     scenario(
-        "class P extends Thing\n  hp = 1\nend",
+        "class P extends Thing\n  var hp = 1\nend",
         |_, _, r, _| match r {
             Err(MurkaError::Compile(d)) => assert_eq!(
                 d[0].message,
@@ -625,11 +626,11 @@ fn script_subclass_errors() {
         },
     );
     assert_eq!(
-        rt_error("class A extends Thing end\nclass B extends A\n  hp = 1\nend"),
+        rt_error("class A extends Thing end\nclass B extends A\n  var hp = 1\nend"),
         "field 'hp' in class B clashes with property 'hp' of engine class Thing"
     );
     assert_eq!(
-        rt_error("class A extends Thing2 end\nclass B extends A\n  extra = 1\nend"),
+        rt_error("class A extends Thing2 end\nclass B extends A\n  var extra = 1\nend"),
         "field 'extra' in class B clashes with property 'extra' of engine class Thing2"
     );
 }
@@ -935,7 +936,7 @@ world.set_callback(func(t) return t.fire() end)
 try
     Thing().fire()
 catch e
-    print(e.message.ends_with(\"stack overflow (more than 200 nested calls through native functions)\"))
+    print(e.message.endsWith(\"stack overflow (more than 200 nested calls through native functions)\"))
 end
 world.set_callback(func(t) return 7 end)
 print(Thing().fire())
@@ -1226,7 +1227,7 @@ fn script_classes_extending_engine_classes_work_across_modules() {
         ),
         (
             "fail.murka",
-            "import \"actors/hero\"\nclass Bad extends hero.Hero\n    hp = 3\nend\n",
+            "import \"actors/hero\"\nclass Bad extends hero.Hero\n    var hp = 3\nend\n",
         ),
     ];
     for stress in [false, true] {

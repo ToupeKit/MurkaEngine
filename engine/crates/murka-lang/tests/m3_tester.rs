@@ -86,10 +86,10 @@ fn timeout_in_field_initializer_and_init() {
 
 #[test]
 fn timeout_in_to_string_called_from_native() {
-    let src = "class S\n    func to_string()\n        while true do end\n    end\nend\n\
+    let src = "class S\n    func toString()\n        while true do end\n    end\nend\n\
                try\n    print(S())\ncatch e\n    print(\"c\")\nfinally\n    print(\"f\")\nend\n";
     run_timeout(src);
-    let src = "class S\n    func to_string()\n        while true do end\n    end\nend\n\
+    let src = "class S\n    func toString()\n        while true do end\n    end\nend\n\
                try\n    x = f\"{S()}\"\ncatch e\n    print(\"c\")\nfinally\n    print(\"f\")\nend\n";
     run_timeout(src);
 }

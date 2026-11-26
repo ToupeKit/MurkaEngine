@@ -1,4 +1,4 @@
 await = 1  # expect-error: 1: 'await' is reserved for future use and cannot be used as a name
 enum = 2  # expect-error: 2: 'enum' is reserved for future use and cannot be used as a name
-func static() end  # expect-error: 3: 'static' is reserved for future use and cannot be used as a name
-print(global)  # expect-error: 4: 'global' is reserved for future use and cannot be used as a name
+yield = 3  # expect-error: 3: 'yield' is reserved for future use and cannot be used as a name
+print(global)  # expect-error: 4: expected '.' after 'global' (write global.name), found ')'

@@ -1,0 +1,7 @@
+# Two files declare one global differently: both declarations are errors.
+import "other"
+global lives: int = 3            # expect-error: 'global lives: int' does not match the declaration of the same global in another file ('global lives: float'): declarations of one global must agree
+global const NAME = "a"          # expect-error: 'global const NAME' does not match the declaration of the same global in another file ('global NAME'): declarations of one global must agree
+global plain = 1
+# expect-error: other.murka:1: 'global lives: float' does not match the declaration of the same global in another file ('global lives: int'): declarations of one global must agree
+# expect-error: other.murka:2: 'global NAME' does not match the declaration of the same global in another file ('global const NAME'): declarations of one global must agree

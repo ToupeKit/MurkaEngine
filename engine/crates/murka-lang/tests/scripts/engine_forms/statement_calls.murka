@@ -1,0 +1,89 @@
+# M4.5 L12: a statement that is only a member access or a name is a call without ().
+class Counter
+    var n = 0
+    hook = nil
+    func bump()
+        self.n += 1
+    end
+    func twice()
+        self.bump
+        self.bump()
+    end
+end
+
+class Loud extends Counter
+    func bump()
+        print("bump")
+        super.bump
+    end
+end
+
+c = Counter()
+c.bump
+c.twice
+print(c.n)                       # expect: 3
+
+l = Loud()
+l.bump                           # expect: bump
+print(l.n)                       # expect: 1
+
+total = 0
+func restart()
+    total += 10
+end
+restart
+restart()
+print(total)                     # expect: 20
+
+# A field that holds a function is called without self.
+c.hook = func() print("hook") end
+c.hook                           # expect: hook
+
+# A local function and a closure.
+func outer()
+    func inner()
+        print("inner")
+    end
+    inner
+    f = func() print("closure") end
+    f
+end
+outer
+# expect: inner
+# expect: closure
+
+# Built-in functions and methods.
+xs = [3, 1, 2]
+xs.sort
+xs.reverse
+print(xs)                        # expect: [3, 2, 1]
+xs.clear
+print(len(xs))                   # expect: 0
+
+# Elsewhere the method is a value, not a call.
+m = c.bump
+print(type(m), c.n)              # expect: func 3
+m
+print(c.n)                       # expect: 4
+
+# A value as a statement is an error at run time.
+values = [1, "text", [1], {}, nil, Counter, c]
+for v in values do
+    try
+        v
+    catch e
+        print(e.message)
+    end
+end
+# expect: this line does nothing: 'v' is a value, not an action
+# expect: this line does nothing: 'v' is a value, not an action
+# expect: this line does nothing: 'v' is a value, not an action
+# expect: this line does nothing: 'v' is a value, not an action
+# expect: this line does nothing: 'v' is a value, not an action
+# expect: this line does nothing: 'v' is a class, not an action
+# expect: this line does nothing: 'v' is a value, not an action
+try
+    c.n
+catch e
+    print(e.message)             # expect: this line does nothing: 'c.n' is a value, not an action
+end

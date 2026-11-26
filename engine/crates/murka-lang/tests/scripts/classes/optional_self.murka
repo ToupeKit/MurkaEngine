@@ -1,0 +1,44 @@
+# Inside a method a bare member name means self.<name> (engine-api.md §3.3).
+total = 100                     # a module variable with a member's name
+class Counter
+    var total = 0
+    var log = []
+    const STEP = 2
+
+    func add(n)
+        total += n * STEP       # the field, not the module variable
+        var doubled = total * 2 # var: a new local
+        note(f"added {n}")      # self.note(...)
+        return doubled
+    end
+
+    func note(text)
+        log.push(text)
+    end
+
+    func reset()
+        total = 0
+    end
+
+    func shadow(total)          # a parameter hides the field
+        return [total, self.total]
+    end
+
+    func counter()
+        return func()
+            total += 1          # also in functions inside methods
+            return total
+        end
+    end
+
+    func run()
+        reset                   # a bare method name as a statement: self.reset()
+        return len(log)         # built-in names are never hidden
+    end
+end
+c = Counter()
+print(c.add(3), c.total, total, c.log)  # expect: 12 6 100 ["added 3"]
+print(c.shadow(9))                      # expect: [9, 6]
+f = c.counter()
+print(f(), f())                         # expect: 7 8
+print(c.run(), c.total)                 # expect: 1 0

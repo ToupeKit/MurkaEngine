@@ -1,0 +1,2 @@
+global print = 3
+# expect-error: 1: 'print' is a built-in name and cannot be a global

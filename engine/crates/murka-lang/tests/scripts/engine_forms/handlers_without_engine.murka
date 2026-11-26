@@ -1,0 +1,10 @@
+# M4.5 L8: event handlers need the host's events; `murka script` has none.
+func pressed("PlayButton")       # expect-error: unknown event 'pressed' (event handlers need the game engine)
+    print("go")
+end
+class Button
+    func released("A") end       # expect-error: unknown event 'released' (event handlers need the game engine)
+    func pressed()               # a normal method without a host
+        print("pressed")
+    end
+end

@@ -13,4 +13,4 @@ for i in range(200) do
     cur = nxt
 end
 s = str(deep)
-print(len(s) < 200, s.starts_with("[[[["))  # expect: true true
+print(len(s) < 200, s.startsWith("[[[["))  # expect: true true

@@ -155,6 +155,25 @@ pub enum Instr {
     // Host (engine-api.md §19).
     /// Pushes the value the host gives for the known host name in string constant `.0`.
     GetHostName(u32),
+
+    // Globals (engine-api.md §15.4). `.0` indexes `ModuleProto::globals`.
+    GetGlobal(u32),
+    SetGlobal(u32),
+    /// `global x = value`: if the global already has a value, skip the `.1` instructions of
+    /// the initializer (it runs only the first time).
+    GlobalInit(u16, i32),
+    /// Pops the value of a `global` declaration into the global (constants too).
+    DefineGlobal(u32),
+
+    // Statement-level calls and smooth changes (engine-api.md §20 L12, §8).
+    /// A statement that is only a member access or a name: calls the value on top with no
+    /// arguments, or raises "this line does nothing" (string constant `.0` is the
+    /// statement's text).
+    CallAction(u32),
+    /// `object.property.smooth = targets..., seconds`: pops the seconds, the list of targets
+    /// and the object, and calls the host's tween hook with (object, property name from
+    /// string constant `.0`, targets, seconds).
+    Tween(u32),
 }
 
 /// The built-in type names that `is` understands (§6.1).
@@ -292,6 +311,48 @@ pub struct ClassProto {
     pub methods: Vec<(String, u32)>,
     /// Constant names; their values are on the stack, in this order.
     pub constants: Vec<String>,
+    /// Event handlers declared in the class body.
+    pub handlers: Vec<Rc<HandlerProto>>,
+}
+
+/// The declaration of a global variable in a module: `global [const] name[: T]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlobalDecl {
+    pub is_const: bool,
+    /// The lock; class names in it are looked up in the declaring module.
+    pub lock: Option<LockType>,
+}
+
+/// A global variable that a module uses (`GetGlobal`/`SetGlobal` index this table).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlobalProto {
+    pub name: String,
+    /// Set when this module declares the global.
+    pub decl: Option<GlobalDecl>,
+}
+
+/// What an event handler's filter texts name (engine-api.md §7.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandlerFilter {
+    /// `func pressed("PlayButton")`: object names.
+    Name,
+    /// `func collision.class("Player", "Enemy")`: class names.
+    Class,
+}
+
+/// One entry of a module's or class's handler table: `func event("A", ...) ... end`.
+/// The VM only stores the table; the host dispatches the events (engine-api.md §7.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandlerProto {
+    /// The event name (`pressed`, `collision`, ...).
+    pub event: String,
+    pub filter: HandlerFilter,
+    /// The texts in quotes, in order.
+    pub filters: Vec<String>,
+    /// The handler's function: `func(event)` (a method with `self` in a class).
+    pub function: u32,
+    /// Where the handler is declared (`file:line` for tools).
+    pub line: u32,
 }
 
 /// One `import`/`from` statement of a module (§13).
@@ -416,6 +477,10 @@ pub struct ModuleProto {
     pub classes: Vec<ClassProto>,
     /// Type lock checks, referenced by `Instr::CheckType`.
     pub type_checks: Vec<TypeCheck>,
+    /// Global variables the module declares or uses, referenced by the global instructions.
+    pub globals: Vec<GlobalProto>,
+    /// Event handlers declared at the top level of the module.
+    pub handlers: Vec<Rc<HandlerProto>>,
     /// Compile warnings of a module that compiled successfully.
     pub warnings: Vec<crate::diagnostic::Diagnostic>,
 }
@@ -433,6 +498,8 @@ impl ModuleProto {
             imports: Vec::new(),
             classes: Vec::new(),
             type_checks: Vec::new(),
+            globals: Vec::new(),
+            handlers: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -469,10 +536,25 @@ fn disassemble_function(out: &mut String, f: &FunctionProto, module: &ModuleProt
             | Instr::GetSuper(c)
             | Instr::SuperInvoke(c, _)
             | Instr::ImportName(c)
-            | Instr::GetHostName(c) => {
+            | Instr::GetHostName(c)
+            | Instr::CallAction(c)
+            | Instr::Tween(c) => {
                 if let Some(k) = module.constants.get(c as usize) {
                     let _ = write!(out, "  ; {k:?}");
                 }
+            }
+            Instr::GetGlobal(g) | Instr::SetGlobal(g) | Instr::DefineGlobal(g) => {
+                if let Some(global) = module.globals.get(g as usize) {
+                    let _ = write!(out, "  ; {}", global.name);
+                }
+            }
+            Instr::GlobalInit(g, o) => {
+                let name = module.globals.get(usize::from(g)).map_or("?", |g| &g.name);
+                let _ = write!(
+                    out,
+                    "  ; {name}, defined -> {}",
+                    i as i64 + 1 + i64::from(o)
+                );
             }
             Instr::GetModule(m) | Instr::SetModule(m) => {
                 if let Some(name) = module.module_vars.get(m as usize) {

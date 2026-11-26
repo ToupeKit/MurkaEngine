@@ -1,0 +1,11 @@
+class A
+    var hp = 1
+    func f()
+        hp = 5
+        var hp = 7
+        hp = 8
+        return [hp, self.hp]
+    end
+end
+print(A().f())
+# expect: [8, 5]

@@ -460,6 +460,7 @@ impl<H> Vm<H> {
             constants: HashMap::new(),
             field_init: None,
             callback_mask: 0,
+            handlers: Vec::new(),
         }));
         self.permanent.push(Value::Obj(class_obj));
 
@@ -651,7 +652,10 @@ impl<H> Vm<H> {
         &self.host_info
     }
 
+    /// Changes the host information. The project index (which collects names from the
+    /// host's name-defining calls) is rebuilt when the next module is compiled.
     pub fn host_info_mut(&mut self) -> &mut HostInfo {
+        self.project = None;
         Rc::make_mut(&mut self.host_info)
     }
 
@@ -875,6 +879,13 @@ impl<H> Vm<H> {
         self.fiber.stack.truncate(base);
         self.fiber.stack.push(result);
         Ok(CallOutcome::Done)
+    }
+
+    /// True if objects of the engine class can be called (it has a call hook).
+    pub(super) fn has_call_hook(&self, class: NativeClassId) -> bool {
+        self.native_classes
+            .get(class.0 as usize)
+            .is_some_and(|e| e.hooks.call.is_some())
     }
 
     /// `object[index]` on a host object (the index hook).

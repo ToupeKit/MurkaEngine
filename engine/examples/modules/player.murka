@@ -23,7 +23,7 @@ class Player
         return names.join(", ")
     end
 
-    func to_string()
+    func toString()
         return f"Player {self.name} (power {self.power})"
     end
 end

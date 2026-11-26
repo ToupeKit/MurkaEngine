@@ -37,7 +37,7 @@ end
 
 # A user class that does not extend Error is wrapped when thrown.
 class Thing
-    func to_string() return "thing" end
+    func toString() return "thing" end
 end
 try
     throw Thing()

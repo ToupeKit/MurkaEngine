@@ -85,7 +85,7 @@ fn print<H>(vm: &mut Vm<H>, host: &mut H, args: &[Value]) -> Result<Value, Runti
     Ok(Value::Nil)
 }
 
-/// `str(x)`: instances whose class defines `to_string()` are converted by calling it (§9.3).
+/// `str(x)`: instances whose class defines `toString()` are converted by calling it (§9.3).
 fn str_<H>(vm: &mut Vm<H>, host: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
     if vm.as_str(args[0]).is_some() {
         return Ok(args[0]);

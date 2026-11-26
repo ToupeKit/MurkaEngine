@@ -33,6 +33,7 @@ pub enum TokenKind {
     For,
     From,
     Func,
+    Global,
     If,
     Import,
     In,
@@ -111,9 +112,7 @@ pub struct Token {
 }
 
 /// Words reserved for future use (§2.3): errors when used as names.
-pub const RESERVED_WORDS: &[&str] = &[
-    "await", "enum", "export", "global", "match", "signal", "static", "yield",
-];
+pub const RESERVED_WORDS: &[&str] = &["await", "enum", "export", "match", "signal", "yield"];
 
 /// Looks up a keyword.
 pub fn keyword(word: &str) -> Option<TokenKind> {
@@ -136,6 +135,7 @@ pub fn keyword(word: &str) -> Option<TokenKind> {
         "for" => For,
         "from" => From,
         "func" => Func,
+        "global" => Global,
         "if" => If,
         "import" => Import,
         "in" => In,
@@ -152,6 +152,49 @@ pub fn keyword(word: &str) -> Option<TokenKind> {
         "try" => Try,
         "var" => Var,
         "while" => While,
+        _ => return None,
+    })
+}
+
+/// The word of a keyword token (`class` for [`TokenKind::Class`]); `None` for other tokens.
+/// Keywords may be member names after `.` (`create.class`, engine-api.md §20 L9).
+pub fn keyword_text(kind: &TokenKind) -> Option<&'static str> {
+    use TokenKind::*;
+    Some(match kind {
+        And => "and",
+        As => "as",
+        Break => "break",
+        Catch => "catch",
+        Class => "class",
+        Const => "const",
+        Continue => "continue",
+        Do => "do",
+        Elif => "elif",
+        Else => "else",
+        End => "end",
+        Extends => "extends",
+        False => "false",
+        Finally => "finally",
+        For => "for",
+        From => "from",
+        Func => "func",
+        Global => "global",
+        If => "if",
+        Import => "import",
+        In => "in",
+        Is => "is",
+        Nil => "nil",
+        Not => "not",
+        Or => "or",
+        Return => "return",
+        SelfKw => "self",
+        Super => "super",
+        Then => "then",
+        Throw => "throw",
+        True => "true",
+        Try => "try",
+        Var => "var",
+        While => "while",
         _ => return None,
     })
 }
@@ -228,6 +271,7 @@ impl fmt::Display for TokenKind {
             For => "'for'",
             From => "'from'",
             Func => "'func'",
+            Global => "'global'",
             If => "'if'",
             Import => "'import'",
             In => "'in'",

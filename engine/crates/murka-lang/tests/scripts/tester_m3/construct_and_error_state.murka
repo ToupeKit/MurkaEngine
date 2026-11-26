@@ -44,7 +44,7 @@ catch e
     print(e.message, e.value, type(e))
 end
 class ES extends Error
-    func to_string() return "ES!" end
+    func toString() return "ES!" end
 end
 print(ES("m"), str(ES("m")))
 try

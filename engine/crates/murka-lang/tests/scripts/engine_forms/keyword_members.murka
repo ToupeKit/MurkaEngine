@@ -1,0 +1,20 @@
+# M4.5 L9: any keyword may be a member name after `.` (engine modules use create.class,
+# find.class); without such a member it is a normal "no member" error at run time.
+for i in range(3) do
+    try
+        if i == 0 then
+            math.class
+        elif i == 1 then
+            x = math.end
+        else
+            math.class.Player(1)
+        end
+    catch e
+        print(e.message)
+    end
+end
+# expect: module 'math' has no member 'class' (did you mean 'clamp'?)
+# expect: module 'math' has no member 'end' (did you mean 'inf'?)
+# expect: module 'math' has no member 'class' (did you mean 'clamp'?)
+static = "static is a name now"
+print(static)                    # expect: static is a name now

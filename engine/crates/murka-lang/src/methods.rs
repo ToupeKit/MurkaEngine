@@ -16,11 +16,11 @@ pub(crate) fn register<H>(vm: &mut Vm<H>) {
     vm.register_method(List, "push", 1, Some(1), list_push);
     vm.register_method(List, "pop", 0, Some(0), list_pop);
     vm.register_method(List, "insert", 2, Some(2), list_insert);
-    vm.register_method(List, "remove_at", 1, Some(1), list_remove_at);
+    vm.register_method(List, "removeAt", 1, Some(1), list_remove_at);
     vm.register_method(List, "remove", 1, Some(1), list_remove);
     vm.register_method(List, "clear", 0, Some(0), list_clear);
     vm.register_method(List, "contains", 1, Some(1), list_contains);
-    vm.register_method(List, "index_of", 1, Some(1), list_index_of);
+    vm.register_method(List, "indexOf", 1, Some(1), list_index_of);
     vm.register_method(List, "slice", 1, Some(2), list_slice);
     vm.register_method(List, "sort", 0, Some(1), list_sort);
     vm.register_method(List, "reverse", 0, Some(0), list_reverse);
@@ -43,8 +43,8 @@ pub(crate) fn register<H>(vm: &mut Vm<H>) {
     vm.register_method(Str, "trim", 0, Some(0), str_trim);
     vm.register_method(Str, "upper", 0, Some(0), str_upper);
     vm.register_method(Str, "lower", 0, Some(0), str_lower);
-    vm.register_method(Str, "starts_with", 1, Some(1), str_starts_with);
-    vm.register_method(Str, "ends_with", 1, Some(1), str_ends_with);
+    vm.register_method(Str, "startsWith", 1, Some(1), str_starts_with);
+    vm.register_method(Str, "endsWith", 1, Some(1), str_ends_with);
 }
 
 fn err(message: impl Into<String>) -> RuntimeError {
@@ -166,8 +166,8 @@ fn list_contains<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, 
     Ok(Value::Bool(position(vm, items, args[1]).is_some()))
 }
 
-/// `index_of(v)`: the index of the first item equal to `v`, or `nil` (not -1: with Lua-style
-/// truthiness `if xs.index_of(v) then` must work, and 0 is a valid index).
+/// `indexOf(v)`: the index of the first item equal to `v`, or `nil` (not -1: with Lua-style
+/// truthiness `if xs.indexOf(v) then` must work, and 0 is a valid index).
 fn list_index_of<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
     let (_, items) = list(vm, args)?;
     Ok(match position(vm, items, args[1]) {
@@ -447,7 +447,7 @@ fn str_sub<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Runtim
 }
 
 /// `find(needle, start = 0)`: the character index of the first occurrence at or after
-/// `start`, or `nil` (see `list.index_of`).
+/// `start`, or `nil` (see `list.indexOf`).
 fn str_find<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
     let needle = expect_str(vm, "string.find", args[1])?;
     let s = vm
@@ -535,13 +535,13 @@ fn str_lower<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Runt
 }
 
 fn str_starts_with<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
-    let prefix = expect_str(vm, "string.starts_with", args[1])?;
+    let prefix = expect_str(vm, "string.startsWith", args[1])?;
     let s = vm.as_str(args[0]).unwrap_or("");
     Ok(Value::Bool(s.starts_with(prefix)))
 }
 
 fn str_ends_with<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
-    let suffix = expect_str(vm, "string.ends_with", args[1])?;
+    let suffix = expect_str(vm, "string.endsWith", args[1])?;
     let s = vm.as_str(args[0]).unwrap_or("");
     Ok(Value::Bool(s.ends_with(suffix)))
 }

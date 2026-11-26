@@ -17,10 +17,15 @@
 //! A script timeout (§21.6) skips every handler.
 //!
 //! Modules and imports live in [`modules`], the native interface (engine classes, engine
-//! modules, host objects and hooks) in [`native`].
+//! modules, host objects and hooks) in [`native`], global variables in [`globals`], and
+//! event handler tables, smooth changes and statement-level calls in [`events`].
 
+mod events;
+mod globals;
 mod modules;
 mod native;
+
+pub use events::EventHandler;
 
 pub use native::{
     HostNameHook, NativeCall, NativeClassDesc, NativeConstructFailed, NativeConstructor,
@@ -47,6 +52,7 @@ use crate::io::{InputSource, OutputSink, SourceLoader, StdoutSink};
 use crate::map::MapObj;
 use crate::ops::{self, ArithOp, CompareOp, MAX_STRING_BYTES};
 use crate::parser::parse;
+use crate::project::{FileIndex, ProjectIndex};
 use crate::resolver::{CompileEnv, HostInfo};
 use crate::source::SourceMap;
 use crate::value::{GcRef, Value, format_float};
@@ -159,7 +165,19 @@ impl MethodOwner {
 }
 
 /// The engine callbacks a class may define (§24.3), in `callback_mask` bit order.
-pub const CALLBACK_NAMES: [&str; 5] = ["ready", "update", "physics_update", "draw", "input"];
+/// `pressed`, `hold`, `released` and `collision` are the object events of engine-api.md §7.1
+/// written as methods (`func pressed()` inside a class).
+pub const CALLBACK_NAMES: [&str; 9] = [
+    "ready",
+    "update",
+    "physicsUpdate",
+    "draw",
+    "input",
+    "pressed",
+    "hold",
+    "released",
+    "collision",
+];
 
 /// VM settings.
 #[derive(Clone, Copy, Debug)]
@@ -284,7 +302,7 @@ class Error
         self.value = value
     end
 
-    func to_string()
+    func toString()
         return self.message
     end
 end
@@ -329,7 +347,15 @@ pub struct Vm<H> {
     native_classes: Vec<native::NativeClassEntry<H>>,
     /// What the compiler knows about the host.
     host_info: Rc<HostInfo>,
+    /// The project index (engine-api.md §20 L1), built when the first module is compiled.
+    project: Option<Rc<ProjectIndex>>,
+    /// The index summary of the core library.
+    core_file: Option<FileIndex>,
     host_name_hook: Option<HostNameHook<H>>,
+    /// Starts smooth changes (engine-api.md §8); set by the host.
+    tween_hook: Option<NativeFn<H>>,
+    /// Global variables (engine-api.md §15.4).
+    globals: globals::Globals,
     /// Collected engine objects whose class has a finalizer, until the host runs them.
     finalize_queue: Vec<NativeLink>,
     roots: Vec<Option<Value>>,
@@ -356,7 +382,7 @@ impl<H> Vm<H> {
         let mut heap = Heap::new(config.gc);
         let empty_string = heap.intern("");
         let sym_init = heap.intern("init");
-        let sym_to_string = heap.intern("to_string");
+        let sym_to_string = heap.intern("toString");
         let callback_syms: Vec<GcRef> = CALLBACK_NAMES.iter().map(|n| heap.intern(n)).collect();
         let mut permanent: Vec<Value> = vec![
             Value::Obj(empty_string),
@@ -388,7 +414,11 @@ impl<H> Vm<H> {
             core_module: None,
             native_classes: Vec::new(),
             host_info: Rc::new(HostInfo::default()),
+            project: None,
+            core_file: None,
             host_name_hook: None,
+            tween_hook: None,
+            globals: globals::Globals::default(),
             finalize_queue: Vec::new(),
             roots: Vec::new(),
             free_roots: Vec::new(),
@@ -417,8 +447,11 @@ impl<H> Vm<H> {
         let source = self.sources.add("<core>", CORE_SOURCE);
         let env = self.compile_env();
         // The core source is a constant of this crate; a failure is a bug caught by tests.
-        let proto = parse(source, CORE_SOURCE)
-            .ok()
+        let ast = parse(source, CORE_SOURCE).ok();
+        self.core_file = ast
+            .as_ref()
+            .map(|ast| FileIndex::build(ast, &HostInfo::default(), &mut |_| None));
+        let proto = ast
             .and_then(|ast| compile(&ast, &env).ok())
             .expect("the core library compiles");
         let proto = Rc::new(proto);
@@ -440,8 +473,11 @@ impl<H> Vm<H> {
         self.set_prelude("Error", Value::Obj(class));
     }
 
+    /// Sets where module sources come from. The project index is rebuilt from the new
+    /// loader's files when the next module is compiled.
     pub fn set_loader(&mut self, loader: Box<dyn SourceLoader>) {
         self.loader = Some(loader);
+        self.project = None;
     }
 
     pub fn set_output(&mut self, output: Box<dyn OutputSink>) {
@@ -661,7 +697,7 @@ impl<H> Vm<H> {
     }
 
     /// `str(v)` without running script code: instances show as `<Player>` even if their
-    /// class defines `to_string()` (see [`Vm::str_value`]). Strings inside lists and maps
+    /// class defines `toString()` (see [`Vm::str_value`]). Strings inside lists and maps
     /// are quoted.
     pub fn display(&self, v: Value) -> String {
         let mut out = String::new();
@@ -670,7 +706,7 @@ impl<H> Vm<H> {
     }
 
     /// `str(v)` (§9.3): like [`Vm::display`], but an instance whose class defines
-    /// `to_string()` is converted by calling it, which runs script code (the rules of
+    /// `toString()` is converted by calling it, which runs script code (the rules of
     /// [`Vm::call`] apply). Instances inside lists and maps are not converted.
     pub fn str_value(&mut self, host: &mut H, v: Value) -> Result<String, RuntimeError> {
         let Some(method) = self.to_string_method(v) else {
@@ -680,7 +716,7 @@ impl<H> Vm<H> {
         match self.as_str(r) {
             Some(s) => Ok(s.to_owned()),
             None => Err(RuntimeError::new(format!(
-                "to_string() must return a string, got {}",
+                "toString() must return a string, got {}",
                 self.type_name(r)
             ))),
         }
@@ -854,6 +890,7 @@ impl<H> Vm<H> {
         for v in self.roots.iter().flatten() {
             self.heap.mark_value(*v);
         }
+        self.mark_globals();
         self.heap.trace();
         self.heap.sweep();
         self.queue_finalizers();
@@ -1871,6 +1908,18 @@ impl<H> Vm<H> {
             Instr::Import(i) => self.import(host, module, i)?,
             Instr::ImportName(k) => self.import_name(module, k)?,
             Instr::GetHostName(k) => self.get_host_name(host, module, k)?,
+            Instr::GetGlobal(i) => self.get_global_instr(module, i)?,
+            Instr::SetGlobal(i) => self.set_global_instr(module, i)?,
+            Instr::GlobalInit(i, offset) => {
+                if self.global_defined(module, i)? {
+                    self.jump(offset)?;
+                }
+            }
+            Instr::DefineGlobal(i) => self.define_global(module, i)?,
+            Instr::CallAction(k) => {
+                self.call_action(host, module, k)?;
+            }
+            Instr::Tween(k) => self.tween_instr(host, module, k)?,
         }
         Ok(None)
     }
@@ -2110,6 +2159,7 @@ impl<H> Vm<H> {
             constants: HashMap::new(),
             field_init: None,
             callback_mask: 0,
+            handlers: Vec::new(),
         }));
         // "class Player", or "engine class Sprite" for members of an engine class.
         let owner = |vm: &Self, owner: GcRef| -> String {
@@ -2212,6 +2262,7 @@ impl<H> Vm<H> {
             Some(function) => Some(self.method_closure(module, &proto, function)?),
             None => None,
         };
+        let handlers = self.class_handler_table(parent, module, &proto, &cp.handlers)?;
         let callback_mask = self
             .callback_syms
             .iter()
@@ -2225,6 +2276,7 @@ impl<H> Vm<H> {
             c.constants = consts;
             c.field_init = field_init;
             c.callback_mask = callback_mask;
+            c.handlers = handlers;
         }
         Ok(class)
     }
@@ -2495,6 +2547,19 @@ impl<H> Vm<H> {
 
     /// "... (did you mean 'x'?)" for a misspelled method name.
     fn method_suggestion(&self, owner: MethodOwner, name: &str) -> String {
+        // The names before the camelCase renames (engine-api.md §20 L13) always get a hint.
+        let renamed = match name {
+            "remove_at" => Some("removeAt"),
+            "index_of" => Some("indexOf"),
+            "starts_with" => Some("startsWith"),
+            "ends_with" => Some("endsWith"),
+            _ => None,
+        };
+        if let Some(new) =
+            renamed.filter(|n| self.method_names.iter().any(|(o, m)| *o == owner && m == n))
+        {
+            return format!(" (did you mean '{new}'?)");
+        }
         let candidates = self
             .method_names
             .iter()
@@ -3027,14 +3092,14 @@ impl<H> Vm<H> {
         Ok(())
     }
 
-    /// f-strings: `str()` of every part (calling `to_string()` where defined).
+    /// f-strings: `str()` of every part (calling `toString()` where defined).
     #[inline(never)]
     fn build_string(&mut self, host: &mut H, n: u32) -> Result<(), Raise> {
         let start = self.items_start(n)?;
         let end = self.fiber.stack.len();
         let mut text = String::new();
         for i in start..end {
-            // The parts stay on the stack (rooted) while `to_string()` runs.
+            // The parts stay on the stack (rooted) while `toString()` runs.
             let v = self.fiber.stack[i];
             if self.to_string_method(v).is_some() {
                 let s = self.str_value(host, v)?;

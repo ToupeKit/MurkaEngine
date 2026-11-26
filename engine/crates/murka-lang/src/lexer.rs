@@ -694,14 +694,21 @@ mod tests {
     #[test]
     fn all_keywords() {
         let text = "and as break catch class const continue do elif else end extends false \
-                    finally for from func if import in is nil not or return self super then \
-                    throw true try var while";
+                    finally for from func global if import in is nil not or return self super \
+                    then throw true try var while";
         let expected = vec![
             And, As, Break, Catch, Class, Const, Continue, Do, Elif, Else, End, Extends, False,
-            Finally, For, From, Func, If, Import, In, Is, Nil, Not, Or, Return, SelfKw, Super,
-            Then, Throw, True, Try, Var, While, Eof,
+            Finally, For, From, Func, Global, If, Import, In, Is, Nil, Not, Or, Return, SelfKw,
+            Super, Then, Throw, True, Try, Var, While, Eof,
         ];
         assert_eq!(kinds(text), expected);
+        // Every keyword token knows its word (keywords may be member names after `.`).
+        for kind in &expected[..expected.len() - 1] {
+            let word = crate::token::keyword_text(kind).unwrap();
+            assert_eq!(crate::token::keyword(word).as_ref(), Some(kind));
+        }
+        // `static` is an ordinary name now (a physics body type).
+        assert_eq!(kinds("static"), vec![ident("static"), Eof]);
     }
 
     #[test]

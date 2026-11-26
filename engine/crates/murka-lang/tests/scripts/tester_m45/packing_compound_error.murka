@@ -1,0 +1,3 @@
+x = 1
+x += 1, 2
+# expect-error: 2: '+=' takes exactly one value (to add a list, write [a, b])

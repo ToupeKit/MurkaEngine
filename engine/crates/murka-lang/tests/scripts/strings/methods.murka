@@ -7,7 +7,7 @@ print("".split(","), "".split())    # expect: [""] []
 print("a-b-c".replace("-", "+"), "aaa".replace("a", "bb"))  # expect: a+b+c bbbbbb
 print("[" + "  \t padded \n ".trim() + "]")     # expect: [padded]
 print("MiXeD Кот".upper(), "MiXeD Кот".lower())  # expect: MIXED КОТ mixed кот
-print(s.starts_with("Hell"), s.starts_with("hell"), s.ends_with("World"), s.ends_with(""))
+print(s.startsWith("Hell"), s.startsWith("hell"), s.endsWith("World"), s.endsWith(""))
 # expect: true false true true
 print("cat" in "concatenate", "dog" in "cat", "" in "x", "кот" in "мой кот")   # expect: true false true true
 up = "abc".upper

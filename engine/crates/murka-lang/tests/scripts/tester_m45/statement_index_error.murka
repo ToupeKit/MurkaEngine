@@ -1,0 +1,3 @@
+a = [func() print("x") end]
+a[0]
+# expect-error: 2: this expression does nothing: only a call can be used as a statement

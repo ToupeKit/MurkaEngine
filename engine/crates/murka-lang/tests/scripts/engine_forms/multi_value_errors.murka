@@ -1,0 +1,7 @@
+var n: int = 0
+n = 1, 2                     # expect-error: cannot assign list to 'n' (locked to int)
+var f: float = 1.5, 2        # expect-error: cannot assign list to 'f' (locked to float)
+func g()
+    var s: string = ""
+    s = "a", "b"             # expect-error: cannot assign list to 's' (locked to string)
+end

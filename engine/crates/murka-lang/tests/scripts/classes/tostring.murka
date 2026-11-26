@@ -5,7 +5,7 @@ class Vec
         self.x = x
         self.y = y
     end
-    func to_string()
+    func toString()
         return f"({self.x}, {self.y})"
     end
 end
@@ -16,13 +16,13 @@ print(f"at {v}")           # expect: at (1, 2)
 print([v])                 # expect: [<Vec>]
 
 class Bad
-    func to_string()
+    func toString()
         return 5
     end
 end
 try
     print(Bad())
 catch e
-    print(e.message)       # expect: to_string() must return a string, got int
+    print(e.message)       # expect: toString() must return a string, got int
 end
-print(str(Bad()))          # expect-runtime-error: to_string() must return a string, got int
+print(str(Bad()))          # expect-runtime-error: toString() must return a string, got int

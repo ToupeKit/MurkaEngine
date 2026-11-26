@@ -12,9 +12,9 @@ use std::collections::HashMap;
 use murka_lang::ops::ArithOp;
 use murka_lang::vm::{NativeGetter, NativeHooks};
 use murka_lang::{
-    BufferSink, GcConfig, HandlerEvent, LockType, MurkaError, NameDefiningCall, NativeClassDesc,
-    NativeClassId, NativeHandle, NativeOp, NativeRef, RootHandle, RuntimeError, Value, Vm,
-    VmConfig,
+    BufferSink, GcConfig, HandlerEvent, LockType, MurkaError, NameDefiningCall, NameKind,
+    NativeClassDesc, NativeClassId, NativeHandle, NativeOp, NativeRef, RootHandle, RuntimeError,
+    Value, Vm, VmConfig,
 };
 
 #[derive(Debug, Clone)]
@@ -946,10 +946,10 @@ class Player extends Sprite
 
     func update(dt)
         self.x += self.speed * dt
-        move(0, 1)
+        move(0, 1)              # self.move: optional self (engine-api.md §3.3)
     end
 
-    func to_string()
+    func toString()
         return f\"<Player {self.name} at {self.x}>\"
     end
 end
@@ -971,7 +971,7 @@ print(b.x, b is Player)
         let module = r.unwrap();
         assert_eq!(
             out,
-            "<Player hero at 6.0> 3 0.0 true true Player huge\n20.0 true\n"
+            "<Player hero at 6.0> 3 1.0 true true Player huge\n20.0 true\n"
         );
         // Two engine objects were created (one per instance), each reported to the host.
         assert_eq!(host.created, 2);
@@ -1006,9 +1006,10 @@ print(b.x, b is Player)
 #[test]
 fn member_clashes_with_engine_classes_are_errors() {
     // Methods may override engine methods (`func move()`, tests/m4_override.rs); fields,
-    // constants and methods may not reuse property names.
+    // constants and methods may not reuse property names. (`x = 1` without `var` would set
+    // the inherited property, engine-api.md §3.2.)
     scenario(
-        "class Bad extends Sprite\n    x = 1\n    func move() end\n    const name = 2\n    const MAX_SIZE = 3\nend",
+        "class Bad extends Sprite\n    var x = 1\n    func move() end\n    const name = 2\n    const MAX_SIZE = 3\nend",
         |_, _, r, _| {
             assert_eq!(
                 compile_messages(r),
@@ -1026,11 +1027,11 @@ fn member_clashes_with_engine_classes_are_errors() {
             "method 'x' in class B clashes with property 'x' of engine class Sprite",
         ),
         (
-            "class A extends Sprite end\nclass B extends A\n    destroy = 1\nend",
+            "class A extends Sprite end\nclass B extends A\n    var destroy = 1\nend",
             "field 'destroy' in class B clashes with method 'destroy' of engine class Sprite",
         ),
         (
-            "class A extends Text end\nclass B extends A\n    text = 1\nend",
+            "class A extends Text end\nclass B extends A\n    var text = 1\nend",
             "field 'text' in class B clashes with property 'text' of engine class Text",
         ),
     ];
@@ -1278,11 +1279,10 @@ fn compile_env_carries_host_information() {
             name: "pressed".to_owned(),
             min_filters: 0,
             max_filters: 1,
+            by_class: false,
         });
-        info.name_defining_calls.push(NameDefiningCall {
-            path: vec!["scene".to_owned(), "spawn".to_owned()],
-            arg: 0,
-        });
+        info.name_defining_calls
+            .push(NameDefiningCall::new("scene.spawn", 0, NameKind::Object));
     }
     let env = vm.compile_env();
     let host = env.host();

@@ -14,7 +14,7 @@ class Boss extends enemy.Enemy
         super.hit(amount // 2)
     end
 
-    func to_string()
+    func toString()
         return f"Boss {self.name} (hp {self.hp}, rage {self.rage})"
     end
 end

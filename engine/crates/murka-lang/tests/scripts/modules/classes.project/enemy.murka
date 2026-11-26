@@ -12,7 +12,7 @@ class Enemy
         self.hp -= amount
     end
 
-    func to_string()
+    func toString()
         return f"<{self.name} hp={self.hp}>"
     end
 end

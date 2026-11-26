@@ -1,0 +1,36 @@
+# M4.5 L13: the core names are camelCase; the old names give a hint.
+xs = [10, 20, 30]
+print(xs.indexOf(20), xs.removeAt(0), xs)       # expect: 1 10 [20, 30]
+print("murka".startsWith("mu"), "murka".endsWith("ka"))   # expect: true true
+
+class Cat
+    func toString()
+        return "Murka"
+    end
+end
+print(Cat(), str(Cat()), f"<{Cat()}>")           # expect: Murka Murka <Murka>
+
+for old in ["index_of", "remove_at"] do
+    try
+        if old == "index_of" then xs.index_of(1) else xs.remove_at(0) end
+    catch e
+        print(e.message)
+    end
+end
+# expect: list has no method 'index_of' (did you mean 'indexOf'?)
+# expect: list has no method 'remove_at' (did you mean 'removeAt'?)
+try
+    "a".starts_with("a")
+catch e
+    print(e.message)        # expect: string has no method 'starts_with' (did you mean 'startsWith'?)
+end
+try
+    "a".ends_with("a")
+catch e
+    print(e.message)        # expect: string has no method 'ends_with' (did you mean 'endsWith'?)
+end
+try
+    Error("x").to_string()
+catch e
+    print(e.message)        # expect: Error has no method 'to_string' (did you mean 'toString'?)
+end

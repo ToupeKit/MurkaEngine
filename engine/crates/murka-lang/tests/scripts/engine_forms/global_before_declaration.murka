@@ -1,0 +1,5 @@
+func early()
+    return score
+end
+print(early())                   # expect-runtime-error: 2: global 'score' has no value yet (its 'global' declaration has not run)
+global score = 1

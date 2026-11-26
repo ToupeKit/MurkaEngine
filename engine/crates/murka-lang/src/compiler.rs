@@ -17,13 +17,15 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::bytecode::{
-    ClassBinding, ClassLock, ClassProto, Constant, FieldProto, FunctionProto, ImportProto, Instr,
-    LineTable, LockType, ModuleProto, TypeCheck, TypeTag,
+    ClassBinding, ClassLock, ClassProto, Constant, FieldProto, FunctionProto, GlobalDecl,
+    GlobalProto, HandlerFilter, HandlerProto, ImportProto, Instr, LineTable, LockType, ModuleProto,
+    TypeCheck, TypeTag,
 };
 use crate::diagnostic::{Diagnostic, MAX_ERRORS, limit_errors};
+use crate::project::{ClassEntry, ClassResolver, FileIndex, MemberKind, own_members};
 use crate::resolver::{
-    Binding, CompileEnv, DeclKind, LocalVar, LockInfo, ModuleScope, Resolver, check_path_syntax,
-    import_binding_name, is_identifier,
+    Binding, CompileEnv, DeclKind, GlobalInfo, LocalVar, LockInfo, ModuleScope, Resolver,
+    check_path_syntax, import_binding_name, is_identifier, type_text,
 };
 use crate::source::{SourceId, Span};
 
@@ -38,10 +40,31 @@ const MAX_CODE: usize = 1 << 22;
 /// successful compile are in [`ModuleProto::warnings`].
 pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
-    let scope = ModuleScope::collect(module, &mut diagnostics);
+    let own_globals = collect_own_globals(module, env, &mut diagnostics);
+    let mut visible: HashSet<String> = env.globals().keys().cloned().collect();
+    visible.extend(own_globals.keys().cloned());
+    let mut scope = ModuleScope::collect(module, &visible, &mut diagnostics);
+    // A top-level callback named like a built-in does not hide it (engine-api.md §20 L16).
+    let host = env.host();
+    scope.hide_functions(|name| {
+        host.module_callbacks.iter().any(|c| c == name) && env.prelude_index(name).is_some()
+    });
+    let project = ProjectView::new(module, env);
+    for (name, global) in &own_globals {
+        if let Some((_, var)) = scope.lookup(name) {
+            diagnostics.push(
+                Diagnostic::error(
+                    module.source,
+                    global.span,
+                    format!("'{name}' is already declared in this module"),
+                )
+                .with_note(var.span.loc(module.source), "first declared here"),
+            );
+        }
+    }
     let mut compiler = Compiler {
         source: module.source,
-        resolver: Resolver::new(scope, env),
+        resolver: Resolver::new(scope, env, visible),
         diagnostics,
         warnings: Vec::new(),
         constants: Vec::new(),
@@ -51,11 +74,16 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
         type_checks: Vec::new(),
         imports: Vec::new(),
         module_locks: HashMap::new(),
-        class_infos: collect_class_infos(module),
+        class_infos: collect_class_infos(module, &project),
+        project,
         class_ctx: None,
         states: vec![FnState::new("<module>".to_owned())],
         depth: 0,
         too_deep: false,
+        own_globals,
+        globals: Vec::new(),
+        global_index: HashMap::new(),
+        handlers: Vec::new(),
     };
     compiler.compile_block(&module.body);
     let end = module.body.last().map_or(Span::new(1, 1, 1, 1), |s| s.span);
@@ -107,8 +135,84 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
         imports: compiler.imports,
         classes: compiler.classes,
         type_checks: compiler.type_checks,
+        globals: compiler.globals,
+        handlers: compiler.handlers,
         warnings,
     })
+}
+
+/// A `global` declaration of the module being compiled.
+struct OwnGlobal {
+    is_const: bool,
+    ty: Option<TypeRef>,
+    span: Span,
+}
+
+/// The module's own `global` declarations (top level only, engine-api.md §15.4). Reports a
+/// global declared twice in the file, a global named like a built-in, and a declaration
+/// that disagrees with another file's.
+fn collect_own_globals(
+    module: &Module,
+    env: &CompileEnv,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> HashMap<String, OwnGlobal> {
+    let mut own: HashMap<String, OwnGlobal> = HashMap::new();
+    for (name, info) in GlobalInfo::collect(module) {
+        if let Some(first) = own.get(&name) {
+            diagnostics.push(
+                Diagnostic::error(
+                    module.source,
+                    info.span,
+                    format!("global '{name}' is already declared in this file"),
+                )
+                .with_note(first.span.loc(module.source), "first declared here"),
+            );
+            continue;
+        }
+        if env.prelude_index(&name).is_some() {
+            diagnostics.push(Diagnostic::error(
+                module.source,
+                info.span,
+                format!("'{name}' is a built-in name and cannot be a global"),
+            ));
+        }
+        let other = env.globals().get(&name).and_then(|decls| {
+            decls
+                .iter()
+                .find(|d| d.source != module.source && !d.agrees_with(&info))
+        });
+        if let Some(other) = other {
+            diagnostics.push(
+                Diagnostic::error(
+                    module.source,
+                    info.span,
+                    format!(
+                        "'{}' does not match the declaration of the same global in another \
+                         file ('{}'): declarations of one global must agree",
+                        info.describe(&name),
+                        other.describe(&name)
+                    ),
+                )
+                .with_note(
+                    other.span.loc(other.source),
+                    "the other declaration is here",
+                ),
+            );
+        }
+        let ty = module.body.iter().find_map(|stmt| match &stmt.kind {
+            StmtKind::Global { name: n, ty, .. } if n.span == info.span => ty.clone(),
+            _ => None,
+        });
+        own.insert(
+            name,
+            OwnGlobal {
+                is_const: info.is_const,
+                ty,
+                span: info.span,
+            },
+        );
+    }
+    own
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -180,19 +284,28 @@ impl FnState {
 struct ClassInfo {
     /// The `extends` path, if any.
     extends: Option<Vec<String>>,
-    /// Declared fields with their lock annotations.
+    /// The parent is the host's default base class (an engine class).
+    default_parent: bool,
+    /// Declared fields with their lock annotations (not the class-body lines that set
+    /// inherited properties).
     fields: Vec<(String, Option<TypeRef>)>,
 }
 
-fn collect_class_infos(module: &Module) -> HashMap<String, ClassInfo> {
+fn collect_class_infos(module: &Module, project: &ProjectView) -> HashMap<String, ClassInfo> {
     let mut infos = HashMap::new();
     for stmt in &module.body {
         if let StmtKind::Class(class) = &stmt.kind {
+            let lines = project.property_lines(&class.name.name);
             let fields = class
                 .members
                 .iter()
-                .filter_map(|m| match m {
-                    ClassMember::Field { name, ty, .. } => Some((name.name.clone(), ty.clone())),
+                .enumerate()
+                .filter_map(|(i, m)| match m {
+                    ClassMember::Field { name, ty, .. }
+                        if !lines.get(i).copied().unwrap_or(false) =>
+                    {
+                        Some((name.name.clone(), ty.clone()))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -203,11 +316,107 @@ fn collect_class_infos(module: &Module) -> HashMap<String, ClassInfo> {
                         .extends
                         .as_ref()
                         .map(|t| t.path.iter().map(|i| i.name.clone()).collect()),
+                    default_parent: class.extends.is_none() && project.default_base.is_some(),
                     fields,
                 });
         }
     }
     infos
+}
+
+/// What the project index says about the module being compiled (engine-api.md §20 L1–L4):
+/// the members of its classes, its known object and sound names, and the default base.
+struct ProjectView {
+    /// Every member of each class of this module (inherited and own), for optional `self`.
+    members: HashMap<String, HashMap<String, MemberKind>>,
+    /// Per class: the class that declares each method it has (own or inherited).
+    method_owners: HashMap<String, HashMap<String, String>>,
+    /// Per class, per class-body member: true for a line that sets an inherited property
+    /// instead of declaring a field (engine-api.md §3.2).
+    property_lines: HashMap<String, Vec<bool>>,
+    /// Names bound by `from "m" import X` that are classes.
+    imported_classes: HashSet<String>,
+    /// Object and sound names of this file's name-defining calls (the project index has
+    /// those of the other files).
+    objects: HashSet<String>,
+    sounds: HashSet<String>,
+    /// The host's default base class and its prelude index, when it is an engine class.
+    default_base: Option<(String, u32)>,
+}
+
+impl ProjectView {
+    fn new(module: &Module, env: &CompileEnv) -> Self {
+        let host = env.host();
+        let index = env.project();
+        let local;
+        let (current_path, current) = match index.file_for_source(module.source) {
+            Some((path, file)) => (Some(path), file),
+            None => {
+                local = FileIndex::build(module, host, &mut |_| None);
+                (None, &local)
+            }
+        };
+        let resolver = ClassResolver {
+            index: Some(index),
+            current,
+            current_path,
+            host,
+        };
+        let mut members = HashMap::new();
+        let mut method_owners = HashMap::new();
+        let mut property_lines = HashMap::new();
+        for stmt in &module.body {
+            let StmtKind::Class(class) = &stmt.kind else {
+                continue;
+            };
+            let entry = ClassEntry::from_decl(class);
+            let mut all = resolver.inherited(&entry);
+            let own = own_members(&entry, &all);
+            let mut own_iter = own.iter();
+            let lines: Vec<bool> = class
+                .members
+                .iter()
+                .map(|m| match m {
+                    ClassMember::Handler(_) => false,
+                    _ => own_iter.next().is_some_and(|o| o.2),
+                })
+                .collect();
+            for (name, kind, _) in own {
+                all.insert(name, kind);
+            }
+            members.entry(class.name.name.clone()).or_insert(all);
+            method_owners
+                .entry(class.name.name.clone())
+                .or_insert_with(|| resolver.method_owners(&entry));
+            property_lines
+                .entry(class.name.name.clone())
+                .or_insert(lines);
+        }
+        let imported_classes = current
+            .from_imports
+            .keys()
+            .filter(|bound| resolver.imported_class(bound))
+            .cloned()
+            .collect();
+        let default_base = host.default_base.as_ref().and_then(|base| {
+            let i = env.prelude_index(base)?;
+            (env.is_prelude_class(base) && host.engine_class(base).is_some())
+                .then(|| (base.clone(), i))
+        });
+        ProjectView {
+            members,
+            method_owners,
+            property_lines,
+            imported_classes,
+            objects: current.objects.iter().cloned().collect(),
+            sounds: current.sounds.iter().cloned().collect(),
+            default_base,
+        }
+    }
+
+    fn property_lines(&self, class: &str) -> &[bool] {
+        self.property_lines.get(class).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// The class whose methods (or field initializer) are being compiled.
@@ -216,9 +425,14 @@ struct ClassCtx {
     /// The module variable that holds the class (for `super`).
     var: u32,
     has_parent: bool,
-    /// Fields of the class and all its parents, when every parent is a class of this module
-    /// (otherwise the full set is only known at run time and nothing is checked).
-    fields: Option<HashMap<String, Option<TypeRef>>>,
+    /// The fields of the class and of its parents declared in this module.
+    fields: HashMap<String, Option<TypeRef>>,
+    /// True when `fields` is every field there is (every parent is a class of this module);
+    /// otherwise the full set is only known at run time and absent names are not checked.
+    fields_complete: bool,
+    /// Every member known at compile time (also from other files and the engine base):
+    /// inside a method a bare member name means `self.<name>` (engine-api.md §3.3).
+    members: HashMap<String, MemberKind>,
 }
 
 /// The type of an expression where the compiler can see it (§5.2).
@@ -330,6 +544,7 @@ struct Compiler<'e> {
     /// Lock of each module variable, resolved on first use (`None` inside: not locked).
     module_locks: HashMap<u32, Option<LockInfo>>,
     class_infos: HashMap<String, ClassInfo>,
+    project: ProjectView,
     class_ctx: Option<ClassCtx>,
     /// Functions being compiled, innermost last; `states[0]` is the module's top-level code.
     states: Vec<FnState>,
@@ -340,6 +555,13 @@ struct Compiler<'e> {
     /// never nests too deeply, but other front-ends could build any tree, and the compiler
     /// must not overflow the stack on one.
     too_deep: bool,
+    /// The module's own `global` declarations.
+    own_globals: HashMap<String, OwnGlobal>,
+    /// The globals the module uses, for [`ModuleProto::globals`].
+    globals: Vec<GlobalProto>,
+    global_index: HashMap<String, u32>,
+    /// Top-level event handlers.
+    handlers: Vec<Rc<HandlerProto>>,
 }
 
 impl Compiler<'_> {
@@ -404,6 +626,7 @@ impl Compiler<'_> {
             Instr::DefaultArg(param, _) => Instr::DefaultArg(param, offset),
             Instr::IterNext(slot, _) => Instr::IterNext(slot, offset),
             Instr::TryBegin(_) => Instr::TryBegin(offset),
+            Instr::GlobalInit(global, _) => Instr::GlobalInit(global, offset),
             other => other,
         };
     }
@@ -674,7 +897,11 @@ impl Compiler<'_> {
 
     /// Pushes the default value of a declaration without an initializer (§5.1).
     fn emit_default(&mut self, lock: Option<&LockInfo>, span: Span) {
-        let instr = match lock.map(|l| &l.lock) {
+        self.emit_lock_default(lock.map(|l| &l.lock), span);
+    }
+
+    fn emit_lock_default(&mut self, lock: Option<&LockType>, span: Span) {
+        let instr = match lock {
             Some(LockType::Int) => Instr::SmallInt(0),
             Some(LockType::Float) => Instr::Const(
                 self.constant(ConstantKey::Float(0f64.to_bits()), Constant::Float(0.0)),
@@ -784,6 +1011,27 @@ impl Compiler<'_> {
                 }
             }
             StmtKind::Class(class) => self.compile_class(class, span),
+            StmtKind::Global {
+                name,
+                is_const,
+                ty,
+                value,
+            } => self.compile_global_decl(name, *is_const, ty.as_ref(), value.as_ref(), span),
+            StmtKind::Tween {
+                object,
+                property,
+                values,
+            } => self.compile_tween(object, property, values, span),
+            StmtKind::Handler(handler) => {
+                if self.resolver.in_function() {
+                    self.error(
+                        span,
+                        "event handlers are only allowed at the top level of a file or in a class",
+                    );
+                } else if let Some(proto) = self.compile_handler(handler, None) {
+                    self.handlers.push(Rc::new(proto));
+                }
+            }
             StmtKind::Import {
                 path,
                 path_span,
@@ -935,7 +1183,7 @@ impl Compiler<'_> {
 
     /// Stores the top of the stack into a module variable collected by the resolver.
     fn store_module(&mut self, name: &str, name_span: Span, span: Span) {
-        match self.resolver.module.lookup(name) {
+        match self.resolver.module.lookup_declared(name) {
             Some((index, _)) => {
                 self.emit(Instr::SetModule(index), span);
             }
@@ -1265,6 +1513,48 @@ impl Compiler<'_> {
     // ---- assignment ---------------------------------------------------------------------------
 
     fn compile_assign(&mut self, targets: &[Expr], values: &[Expr]) {
+        if let [target] = targets {
+            if let Some(property) = self.implicit_self_smooth(target) {
+                let span = target.span.to(values[values.len() - 1].span);
+                if values.len() < 2 {
+                    return self.error(
+                        span,
+                        "a smooth change needs the new value and the time in seconds: \
+                         object.property.smooth = value, seconds",
+                    );
+                }
+                let object = Expr {
+                    kind: ExprKind::SelfRef,
+                    span: property.span,
+                };
+                return self.compile_tween(&object, &property, values, span);
+            }
+        }
+        if let ([target], [_, _, ..]) = (targets, values) {
+            // One target and several values: the values are stored as one list
+            // (engine-api.md §4.1), so `size = 100, 500` is `size = [100, 500]`.
+            let span = values[0].span.to(values[values.len() - 1].span);
+            // A newline after `,` is ignored (§2.6), so a trailing `,` swallows the next
+            // line; warn when that line is not indented deeper than this statement.
+            for pair in values.windows(2) {
+                if pair[1].span.line > pair[0].span.end_line && pair[1].span.col <= target.span.col
+                {
+                    self.warn(
+                        pair[1].span,
+                        "the value list continues on the next line because this line ends \
+                         with ','; remove the trailing ',' if this is a new statement",
+                    );
+                    break;
+                }
+            }
+            let list = Expr {
+                kind: ExprKind::List(values.to_vec()),
+                span,
+            };
+            self.compile_expr(&list);
+            self.store_target(target, Some(&list));
+            return;
+        }
         if targets.len() == 1 && values.len() == 1 {
             // The right-hand side is evaluated first, then the target's object and index.
             self.compile_expr(&values[0]);
@@ -1337,6 +1627,11 @@ impl Compiler<'_> {
     fn store_target(&mut self, target: &Expr, value: Option<&Expr>) {
         match &target.kind {
             ExprKind::Name(name) => self.store_name(name, target.span, value),
+            ExprKind::Global(name) => {
+                if self.check_global_exists(name) {
+                    self.store_global(&name.name, target.span, value);
+                }
+            }
             ExprKind::Index { object, index } => {
                 self.compile_expr(object);
                 self.compile_expr(index);
@@ -1362,9 +1657,10 @@ impl Compiler<'_> {
         let Some(ctx) = &self.class_ctx else {
             return;
         };
-        let Some(fields) = &ctx.fields else {
+        if !ctx.fields_complete {
             return;
-        };
+        }
+        let fields = &ctx.fields;
         match fields.get(&name.name) {
             None => {
                 let hint = crate::resolver::suggest(&name.name, fields.keys().map(String::as_str))
@@ -1384,12 +1680,16 @@ impl Compiler<'_> {
     }
 
     fn store_name(&mut self, name: &str, span: Span, value: Option<&Expr>) {
+        if self.class_ctx.is_some() && self.store_self_member(name, span, value) {
+            return;
+        }
         let binding = match self.resolver.resolve_assign(name) {
             Ok(binding) => binding,
             Err(message) => return self.error(span, message),
         };
         let lock = match binding {
             Binding::Module(i) => self.module_lock(i),
+            Binding::Global => None,
             other => self.resolver.binding_lock(name, other),
         };
         if let Some(lock) = lock {
@@ -1405,6 +1705,7 @@ impl Compiler<'_> {
             Binding::Module(index) => {
                 self.emit(Instr::SetModule(index), span);
             }
+            Binding::Global => self.store_global(name, span, value),
             Binding::Prelude(_) => self.error(
                 span,
                 format!("internal error: cannot store to prelude '{name}'"),
@@ -1412,8 +1713,108 @@ impl Compiler<'_> {
         }
     }
 
+    /// Inside a method, a store into a bare name that is no local: a member is set on
+    /// `self` (engine-api.md §3.3), and a built-in name is an error. Returns true if it
+    /// handled the store (or reported an error).
+    fn store_self_member(&mut self, name: &str, span: Span, value: Option<&Expr>) -> bool {
+        match self.resolver.resolve_local(name) {
+            Ok(None) => {}
+            // A local, or an error that the normal path reports.
+            _ => return false,
+        }
+        let member = self
+            .class_ctx
+            .as_ref()
+            .and_then(|c| c.members.get(name))
+            .copied();
+        if self.resolver.env().prelude_index(name).is_some() {
+            // A module variable or a global of that name hides the built-in: store there.
+            if self.resolver.module.lookup(name).is_some() || self.resolver.is_global(name) {
+                return false;
+            }
+            let message = match member {
+                Some(_) => format!(
+                    "'{name}' is a built-in name, so it does not mean self.{name} here: write \
+                     self.{name} = ... to set the property, or var {name} = ... for a new \
+                     variable"
+                ),
+                None => format!(
+                    "cannot assign to the built-in name '{name}' inside a method: write \
+                     var {name} = ... for a new variable"
+                ),
+            };
+            self.error(span, message);
+            return true;
+        }
+        let Some(kind) = member else {
+            return false;
+        };
+        let class = self.class_ctx.as_ref().map_or("", |c| c.name.as_str());
+        let owner = self
+            .project
+            .method_owners
+            .get(class)
+            .and_then(|m| m.get(name))
+            .map_or(class, String::as_str);
+        let problem = match kind {
+            k if k.is_method() => Some(format!(
+                "cannot assign to '{name}': it is a method of {owner}"
+            )),
+            k if k.is_constant() => Some(format!("cannot assign to constant '{name}'")),
+            MemberKind::Property { settable: false } => Some(format!(
+                "cannot assign to '{name}': it is a read-only property of {class}"
+            )),
+            _ => None,
+        };
+        if let Some(message) = problem {
+            self.error(span, message);
+            return true;
+        }
+        if kind == MemberKind::Field {
+            let ident = Ident {
+                name: name.to_owned(),
+                span,
+            };
+            self.check_self_field(&ident, value);
+        }
+        if self.compile_self(span) {
+            let k = self.string_constant(name);
+            self.emit(Instr::SetField(k), span);
+        }
+        true
+    }
+
+    /// `alpha.smooth` in a method, where `alpha` is a member: a smooth change of
+    /// `self.alpha` (engine-api.md §8). Returns the property.
+    fn implicit_self_smooth(&mut self, target: &Expr) -> Option<Ident> {
+        let ExprKind::Field { object, name } = &target.kind else {
+            return None;
+        };
+        let ExprKind::Name(property) = &object.kind else {
+            return None;
+        };
+        (name.name == "smooth" && self.is_self_member_name(property)).then(|| Ident {
+            name: property.clone(),
+            span: object.span,
+        })
+    }
+
     fn compile_compound_assign(&mut self, target: &Expr, op: BinaryOp, value: &Expr, span: Span) {
+        if self.implicit_self_smooth(target).is_some() {
+            return self.error(
+                target.span,
+                "a smooth change is written with '=': object.property.smooth = value, seconds",
+            );
+        }
         match &target.kind {
+            ExprKind::Global(name) => {
+                if !self.compile_global_ref(name) {
+                    return;
+                }
+                self.compile_expr(value);
+                self.emit(binary_instr(op), span);
+                self.store_global(&name.name, target.span, None);
+            }
             ExprKind::Name(name) => {
                 if !self.compile_name(name, target.span) {
                     return;
@@ -1506,7 +1907,24 @@ impl Compiler<'_> {
 
     /// Compiles a function body into a new prototype and returns its index.
     fn compile_function(&mut self, name: String, func: &Function, is_method: bool) -> u32 {
+        self.compile_function_with(name, func, is_method, false)
+    }
+
+    /// Compiles a function; with `hidden_event`, the first parameter is the hidden `event`
+    /// of event handlers (engine-api.md §7.1), optional so scripts may call such a method
+    /// without it.
+    fn compile_function_with(
+        &mut self,
+        name: String,
+        func: &Function,
+        is_method: bool,
+        hidden_event: bool,
+    ) -> u32 {
         self.begin_function(name, is_method);
+        if hidden_event {
+            let result = self.resolver.declare_local("event", false, None);
+            self.check(result, func.span);
+        }
         if func.params.len() > MAX_ARGS {
             self.error(
                 func.span,
@@ -1576,7 +1994,8 @@ impl Compiler<'_> {
             func.span.end_line,
             func.span.end_col,
         );
-        let arity = u16::try_from(func.params.len()).unwrap_or(u16::MAX);
+        let arity =
+            u16::try_from(func.params.len() + usize::from(hidden_event)).unwrap_or(u16::MAX);
         self.finish_function(arity, required, end, is_method)
     }
 
@@ -1584,7 +2003,8 @@ impl Compiler<'_> {
 
     /// `class Name [extends Parent] ... end` (§9): pushes the parent and the constants, then
     /// `MakeClass` builds the class from its prototype; methods and the field initializer
-    /// are separate functions.
+    /// are separate functions. A class without `extends` gets the host's default base
+    /// (engine-api.md §3.1).
     fn compile_class(&mut self, class: &ClassDecl, span: Span) {
         let name = class.name.name.clone();
         let Some((class_var, _)) = self.resolver.module.lookup(&name) else {
@@ -1594,15 +2014,28 @@ impl Compiler<'_> {
             );
             return;
         };
-        self.check_class_members(class);
-        self.check_native_clashes(class);
+        let lines = self.project.property_lines(&name).to_vec();
+        let is_line = |i: usize| lines.get(i).copied().unwrap_or(false);
+        let default_base = match &class.extends {
+            Some(_) => None,
+            None => self.project.default_base.clone(),
+        };
+        self.check_class_members(class, &lines);
+        self.check_native_clashes(class, &lines, default_base.as_ref().map(|b| b.0.as_str()));
+        self.check_property_lines(class, &lines);
         if let Some(parent) = &class.extends {
             self.compile_parent(class, parent);
+        } else if let Some((_, i)) = &default_base {
+            self.emit(Instr::GetPrelude(*i), class.name.span);
         }
+        let has_parent = class.extends.is_some() || default_base.is_some();
         let (inherited, complete) = self.ancestor_fields(&name);
         let mut reported = HashSet::new();
-        for member in &class.members {
+        for (i, member) in class.members.iter().enumerate() {
             if let ClassMember::Field { name: field, .. } = member {
+                if is_line(i) {
+                    continue;
+                }
                 let clash = inherited.iter().find(|(f, _, _)| *f == field.name);
                 // A duplicate in this class body was reported already.
                 if let Some((_, owner, _)) = clash.filter(|_| reported.insert(&field.name)) {
@@ -1632,9 +2065,10 @@ impl Compiler<'_> {
             }
         }
 
+        // Field defaults and class-body property lines run in body order (§3.2).
         let mut fields = Vec::new();
         let mut defaults = Vec::new();
-        for member in &class.members {
+        for (i, member) in class.members.iter().enumerate() {
             if let ClassMember::Field {
                 name: field,
                 ty,
@@ -1642,6 +2076,12 @@ impl Compiler<'_> {
                 ..
             } = member
             {
+                if is_line(i) {
+                    if let Some(value) = value {
+                        defaults.push((field, None, value));
+                    }
+                    continue;
+                }
                 let lock = ty.as_ref().and_then(|t| self.resolve_lock(t, true));
                 fields.push(FieldProto {
                     name: field.name.clone(),
@@ -1653,29 +2093,53 @@ impl Compiler<'_> {
             }
         }
 
-        let all_fields = complete.then(|| {
+        let all_fields = {
             let mut all: HashMap<String, Option<TypeRef>> = inherited
                 .into_iter()
                 .map(|(field, _, ty)| (field, ty))
                 .collect();
-            for member in &class.members {
+            for (i, member) in class.members.iter().enumerate() {
                 if let ClassMember::Field { name, ty, .. } = member {
-                    all.insert(name.name.clone(), ty.clone());
+                    if !is_line(i) {
+                        all.insert(name.name.clone(), ty.clone());
+                    }
                 }
             }
             all
-        });
+        };
+        let members = self.project.members.get(&name).cloned().unwrap_or_default();
         let saved = self.class_ctx.replace(ClassCtx {
             name: name.clone(),
             var: class_var,
-            has_parent: class.extends.is_some(),
+            has_parent,
             fields: all_fields,
+            fields_complete: complete,
+            members,
         });
         let mut methods = Vec::new();
+        let mut handlers = Vec::new();
         for member in &class.members {
-            if let ClassMember::Method { name: method, func } = member {
-                let index = self.compile_function(format!("{name}.{}", method.name), func, true);
-                methods.push((method.name.clone(), index));
+            match member {
+                ClassMember::Method { name: method, func } => {
+                    self.check_renamed_method(&method.name, method.span);
+                    // `func pressed()` in a class: an engine callback with the hidden
+                    // `event` parameter (engine-api.md §7.1).
+                    let hidden_event =
+                        func.params.is_empty() && self.is_handler_event(&method.name);
+                    let index = self.compile_function_with(
+                        format!("{name}.{}", method.name),
+                        func,
+                        true,
+                        hidden_event,
+                    );
+                    methods.push((method.name.clone(), index));
+                }
+                ClassMember::Handler(handler) => {
+                    if let Some(proto) = self.compile_handler(handler, Some(&name)) {
+                        handlers.push(Rc::new(proto));
+                    }
+                }
+                ClassMember::Field { .. } | ClassMember::Const { .. } => {}
             }
         }
         let field_init = if defaults.is_empty() {
@@ -1688,24 +2152,63 @@ impl Compiler<'_> {
         let index = u32::try_from(self.classes.len()).unwrap_or(u32::MAX);
         self.classes.push(ClassProto {
             name: name.clone(),
-            has_super: class.extends.is_some(),
+            has_super: has_parent,
             fields,
             field_init,
             methods,
             constants,
+            handlers,
         });
         self.emit(Instr::MakeClass(index), span);
         self.store_module(&name, class.name.span, span);
     }
 
-    /// Two members of one class body with the same name.
-    fn check_class_members(&mut self, class: &ClassDecl) {
+    /// Class-body lines that set a member which is not a property (engine-api.md §3.2).
+    fn check_property_lines(&mut self, class: &ClassDecl, lines: &[bool]) {
+        let Some(members) = self.project.members.get(&class.name.name) else {
+            return;
+        };
+        let mut errors = Vec::new();
+        for (i, member) in class.members.iter().enumerate() {
+            let ClassMember::Field { name, .. } = member else {
+                continue;
+            };
+            if !lines.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let what = match members.get(&name.name) {
+                Some(k) if k.is_method() => "a method",
+                Some(k) if k.is_constant() => "a constant",
+                Some(MemberKind::Property { settable: false }) => "a read-only property",
+                _ => continue,
+            };
+            errors.push((
+                name.span,
+                format!(
+                    "cannot set '{}' in the class body: it is {what} of the class",
+                    name.name
+                ),
+            ));
+        }
+        for (span, message) in errors {
+            self.error(span, message);
+        }
+    }
+
+    /// Two members of one class body with the same name (lines that set an inherited
+    /// property may repeat).
+    fn check_class_members(&mut self, class: &ClassDecl, lines: &[bool]) {
         let mut seen = HashSet::new();
-        for member in &class.members {
+        for (i, member) in class.members.iter().enumerate() {
+            if lines.get(i).copied().unwrap_or(false) {
+                continue;
+            }
             let name = match member {
                 ClassMember::Field { name, .. }
                 | ClassMember::Const { name, .. }
                 | ClassMember::Method { name, .. } => name,
+                // Handlers are table entries, not names.
+                ClassMember::Handler(_) => continue,
             };
             if !seen.insert(name.name.as_str()) {
                 let message = format!(
@@ -1721,26 +2224,35 @@ impl Compiler<'_> {
     /// not reuse the engine class's property names, and fields and constants may not reuse
     /// its method names (§9.3); methods may override engine methods. Other cases (a parent
     /// from another module) are checked when the class is created.
-    fn check_native_clashes(&mut self, class: &ClassDecl) {
-        let Some(parent) = &class.extends else {
-            return;
-        };
-        let [pname] = parent.path.as_slice() else {
-            return;
-        };
+    fn check_native_clashes(&mut self, class: &ClassDecl, lines: &[bool], default: Option<&str>) {
         let env = self.resolver.env();
-        if self.resolver.module.lookup(&pname.name).is_some() || !env.is_prelude_class(&pname.name)
-        {
-            return;
-        }
-        let Some(info) = env.host().native_classes.get(&pname.name) else {
+        let pname = match (&class.extends, default) {
+            (Some(parent), _) => {
+                let [pname] = parent.path.as_slice() else {
+                    return;
+                };
+                if self.resolver.module.lookup(&pname.name).is_some()
+                    || !env.is_prelude_class(&pname.name)
+                {
+                    return;
+                }
+                pname.name.as_str()
+            }
+            (None, Some(base)) => base,
+            (None, None) => return,
+        };
+        let Some(info) = env.host().native_classes.get(pname) else {
             return;
         };
-        for member in &class.members {
+        for (i, member) in class.members.iter().enumerate() {
+            if lines.get(i).copied().unwrap_or(false) {
+                continue;
+            }
             let (kind, name) = match member {
                 ClassMember::Field { name, .. } => ("field", name),
                 ClassMember::Const { name, .. } => ("constant", name),
                 ClassMember::Method { name, .. } => ("method", name),
+                ClassMember::Handler(_) => continue,
             };
             let native_kind = info.member_kind(&name.name);
             if let Some(native_kind) = native_kind.filter(|&k| !(kind == "method" && k == "method"))
@@ -1830,9 +2342,13 @@ impl Compiler<'_> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         seen.insert(class.to_owned());
-        let mut current = match self.class_infos.get(class).map(|c| &c.extends) {
-            Some(Some(path)) => path.clone(),
-            Some(None) => return (out, true),
+        let mut current = match self.class_infos.get(class) {
+            Some(ClassInfo {
+                extends: Some(path),
+                ..
+            }) => path.clone(),
+            // The engine base's members are not fields: they are only known at run time.
+            Some(info) => return (out, !info.default_parent),
             None => return (out, false),
         };
         loop {
@@ -1847,7 +2363,7 @@ impl Compiler<'_> {
             }
             match &info.extends {
                 Some(path) => current = path.clone(),
-                None => return (out, true),
+                None => return (out, !info.default_parent),
             }
         }
     }
@@ -1917,35 +2433,44 @@ impl Compiler<'_> {
 
     /// Emits a read of `name`. Returns false (after reporting) if it cannot be resolved.
     fn compile_name(&mut self, name: &str, span: Span) -> bool {
+        self.compile_name_as(name, span, false)
+    }
+
+    /// Emits a read of `name` in the order of engine-api.md §2.3. With `class_only` (after
+    /// `is`, the callee of a direct call), a class that is also an object name means the
+    /// class.
+    fn compile_name_as(&mut self, name: &str, span: Span, class_only: bool) -> bool {
+        let result = self.resolver.resolve_local(name);
+        match self.check(result, span) {
+            None => return false,
+            Some(Some(binding)) => return self.emit_binding(name, binding, span),
+            Some(None) => {}
+        }
+        if self.self_member(name).is_some() {
+            return self.emit_self_field(name, span);
+        }
         let result = self.resolver.resolve_read(name);
         let Some(binding) = self.check(result, span) else {
             return false;
         };
         match binding {
-            Some(Binding::Local(slot)) => {
-                self.emit(Instr::GetLocal(slot), span);
-                true
+            Some(Binding::Module(i)) if !class_only && self.is_class_and_object(name, i) => {
+                self.emit_object_name(name, span)
             }
-            Some(Binding::Upvalue(index)) => {
-                self.emit(Instr::GetUpvalue(index), span);
-                true
-            }
-            Some(Binding::Module(index)) => {
-                self.emit(Instr::GetModule(index), span);
-                true
-            }
-            Some(Binding::Prelude(index)) => {
-                self.emit(Instr::GetPrelude(index), span);
-                true
-            }
-            // A name the host knows (an object name, engine-api.md §2): looked up at run time.
-            None if self.resolver.env().is_host_name(name) => {
-                let k = self.string_constant(name);
-                self.emit(Instr::GetHostName(k), span);
-                true
-            }
+            Some(binding) => self.emit_binding(name, binding, span),
+            // A name the host knows (an object or a sound, engine-api.md §2): looked up at
+            // run time.
+            None if self.is_object(name) => self.emit_object_name(name, span),
+            None if self.is_sound(name) => self.emit_sound_name(name, span),
             None => {
-                let message = match self.resolver.suggest(name) {
+                let members = self.class_ctx.as_ref().map(|c| &c.members);
+                let extra = members
+                    .into_iter()
+                    .flat_map(|m| m.keys())
+                    .chain(&self.project.objects)
+                    .chain(&self.project.sounds)
+                    .map(String::as_str);
+                let message = match self.resolver.suggest(name, extra) {
                     Some(s) => format!("undefined name '{name}' (did you mean '{s}'?)"),
                     None => format!("undefined name '{name}'"),
                 };
@@ -1953,6 +2478,127 @@ impl Compiler<'_> {
                 false
             }
         }
+    }
+
+    fn emit_binding(&mut self, name: &str, binding: Binding, span: Span) -> bool {
+        match binding {
+            Binding::Local(slot) => {
+                self.emit(Instr::GetLocal(slot), span);
+            }
+            Binding::Upvalue(index) => {
+                self.emit(Instr::GetUpvalue(index), span);
+            }
+            Binding::Module(index) => {
+                self.emit(Instr::GetModule(index), span);
+            }
+            Binding::Prelude(index) => {
+                self.emit(Instr::GetPrelude(index), span);
+            }
+            Binding::Global => match self.global_ref(name, span) {
+                Some(r) => {
+                    self.emit(Instr::GetGlobal(r), span);
+                }
+                None => return false,
+            },
+        }
+        true
+    }
+
+    /// The member `name` of the class whose method is being compiled, when a bare `name`
+    /// means `self.name` there (engine-api.md §3.3): built-in names are never hidden. Call
+    /// only after locals were looked up.
+    fn self_member(&self, name: &str) -> Option<MemberKind> {
+        let kind = *self.class_ctx.as_ref()?.members.get(name)?;
+        if name == "self" || self.resolver.env().prelude_index(name).is_some() {
+            return None;
+        }
+        Some(kind)
+    }
+
+    /// True if a bare `name` here is a member of `self` (no local has that name).
+    fn is_self_member_name(&mut self, name: &str) -> bool {
+        self.class_ctx.is_some()
+            && matches!(self.resolver.resolve_local(name), Ok(None))
+            && self.self_member(name).is_some()
+    }
+
+    /// Pushes `self.name`.
+    fn emit_self_field(&mut self, name: &str, span: Span) -> bool {
+        if !self.compile_self(span) {
+            return false;
+        }
+        let k = self.string_constant(name);
+        self.emit(Instr::GetField(k), span);
+        true
+    }
+
+    /// True if module variable `i` named `name` is a class (declared here or imported) and
+    /// `name` is also a known object name: the bare name means the object (§2.3).
+    fn is_class_and_object(&self, name: &str, i: u32) -> bool {
+        let Some(var) = self.resolver.module.vars.get(i as usize) else {
+            return false;
+        };
+        let is_class = match var.kind {
+            DeclKind::Class => true,
+            DeclKind::FromImport => self.project.imported_classes.contains(name),
+            _ => false,
+        };
+        is_class && self.is_object(name)
+    }
+
+    fn is_object(&self, name: &str) -> bool {
+        self.resolver.env().is_object_name(name) || self.project.objects.contains(name)
+    }
+
+    fn is_sound(&self, name: &str) -> bool {
+        self.resolver.env().is_sound_name(name) || self.project.sounds.contains(name)
+    }
+
+    /// The run-time lookup of the object named `name`; warns when a sound has the same
+    /// name (engine-api.md §2.4).
+    fn emit_object_name(&mut self, name: &str, span: Span) -> bool {
+        if self.is_sound(name) {
+            let module = self
+                .resolver
+                .env()
+                .host()
+                .sound_module
+                .clone()
+                .unwrap_or_else(|| "audio".to_owned());
+            self.warn(
+                span,
+                format!(
+                    "'{name}' is both an object and a sound; this means the object — write \
+                     {module}.{name} for the sound"
+                ),
+            );
+        }
+        let k = self.string_constant(name);
+        self.emit(Instr::GetHostName(k), span);
+        true
+    }
+
+    /// A bare sound name: `audio.Jump` when the host has a sound module, otherwise the
+    /// host-name lookup.
+    fn emit_sound_name(&mut self, name: &str, span: Span) -> bool {
+        let env = self.resolver.env();
+        let module = env
+            .host()
+            .sound_module
+            .as_deref()
+            .and_then(|m| env.prelude_index(m));
+        match module {
+            Some(i) => {
+                self.emit(Instr::GetPrelude(i), span);
+                let k = self.string_constant(name);
+                self.emit(Instr::GetField(k), span);
+            }
+            None => {
+                let k = self.string_constant(name);
+                self.emit(Instr::GetHostName(k), span);
+            }
+        }
+        true
     }
 
     fn compile_expr_inner(&mut self, expr: &Expr) {
@@ -2023,7 +2669,15 @@ impl Compiler<'_> {
                 self.compile_expr(rhs);
                 self.patch_jump(at, span);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call {
+                callee,
+                args,
+                implicit,
+            } => {
+                if *implicit {
+                    self.compile_action(callee, span);
+                    return;
+                }
                 if args.len() > MAX_ARGS {
                     self.error(
                         span,
@@ -2053,7 +2707,26 @@ impl Compiler<'_> {
                     self.emit(Instr::SuperInvoke(k, args.len() as u8), span);
                     return;
                 }
-                self.compile_expr(callee);
+                if let ExprKind::Name(name) = &callee.kind {
+                    // `jump(500)` in a method: `self.jump(500)` (engine-api.md §3.3).
+                    if self.is_self_member_name(name) {
+                        if !self.compile_self(callee.span) {
+                            return;
+                        }
+                        for arg in args {
+                            self.compile_expr(arg);
+                        }
+                        let k = self.string_constant(name);
+                        self.emit(Instr::Invoke(k, args.len() as u8), span);
+                        return;
+                    }
+                    // `Player(...)` calls the class even when an object has its name.
+                    if !self.compile_name_as(name, callee.span, true) {
+                        return;
+                    }
+                } else {
+                    self.compile_expr(callee);
+                }
                 for arg in args {
                     self.compile_expr(arg);
                 }
@@ -2118,6 +2791,9 @@ impl Compiler<'_> {
             ExprKind::SelfRef => {
                 self.compile_self(span);
             }
+            ExprKind::Global(name) => {
+                self.compile_global_ref(name);
+            }
             ExprKind::Super(name) => {
                 if let Some(class_var) = self.compile_super_self(span) {
                     self.emit(Instr::GetModule(class_var), span);
@@ -2137,7 +2813,7 @@ impl Compiler<'_> {
                     }
                     None => {
                         // A class: any expression path (`Enemy`, later `enemy.Enemy`).
-                        if !self.compile_name(&ty.path[0].name, ty.path[0].span) {
+                        if !self.compile_name_as(&ty.path[0].name, ty.path[0].span, true) {
                             return;
                         }
                         for part in &ty.path[1..] {
@@ -2151,6 +2827,358 @@ impl Compiler<'_> {
                     self.emit(Instr::Not, span);
                 }
             }
+        }
+    }
+}
+
+// ---- engine API forms: globals, smooth changes, handlers, statement calls ------------------
+
+impl Compiler<'_> {
+    /// The index of global `name` in [`ModuleProto::globals`], added on first use.
+    fn global_ref(&mut self, name: &str, span: Span) -> Option<u32> {
+        if let Some(&r) = self.global_index.get(name) {
+            return Some(r);
+        }
+        let Ok(r) = u32::try_from(self.globals.len()) else {
+            self.error(span, "too many global variables in one module");
+            return None;
+        };
+        self.globals.push(GlobalProto {
+            name: name.to_owned(),
+            decl: None,
+        });
+        self.global_index.insert(name.to_owned(), r);
+        Some(r)
+    }
+
+    /// `const` and the built-in lock type of global `name`, from this module's declaration
+    /// or another module's (a class lock is only checked at run time).
+    fn global_traits(&self, name: &str) -> (bool, Option<LockType>) {
+        if let Some(own) = self.own_globals.get(name) {
+            let lock = own
+                .ty
+                .as_ref()
+                .and_then(|t| LockType::builtin(&type_text(t)));
+            return (own.is_const, lock);
+        }
+        match self
+            .resolver
+            .env()
+            .globals()
+            .get(name)
+            .and_then(|d| d.first())
+        {
+            Some(info) => (
+                info.is_const,
+                info.ty.as_deref().and_then(LockType::builtin),
+            ),
+            None => (false, None),
+        }
+    }
+
+    /// Stores the value on top of the stack into global `name`. The VM checks the lock; the
+    /// compiler reports constants and stores that never fit.
+    fn store_global(&mut self, name: &str, span: Span, value: Option<&Expr>) {
+        let (is_const, lock) = self.global_traits(name);
+        if is_const {
+            return self.error(span, format!("cannot assign to constant '{name}'"));
+        }
+        if let (Some(lock), Some(value)) = (lock, value) {
+            self.static_check_only(name, &lock, value);
+        }
+        if let Some(r) = self.global_ref(name, span) {
+            self.emit(Instr::SetGlobal(r), span);
+        }
+    }
+
+    /// `global.name` needs a declaration of `name` in some file.
+    fn check_global_exists(&mut self, name: &Ident) -> bool {
+        if self.resolver.is_global(&name.name) {
+            return true;
+        }
+        let hint = crate::resolver::suggest(&name.name, self.resolver.global_names())
+            .map(|s| format!(" (did you mean '{s}'?)"))
+            .unwrap_or_default();
+        self.error(
+            name.span,
+            format!(
+                "there is no global '{}': no file declares it with 'global {}'{hint}",
+                name.name, name.name
+            ),
+        );
+        false
+    }
+
+    /// Pushes `global.name`.
+    fn compile_global_ref(&mut self, name: &Ident) -> bool {
+        if !self.check_global_exists(name) {
+            return false;
+        }
+        match self.global_ref(&name.name, name.span) {
+            Some(r) => {
+                self.emit(Instr::GetGlobal(r), name.span);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `global [const] name[: T] [= value]`: the initializer runs only while the global has
+    /// no value (engine-api.md §15.4).
+    #[inline(never)]
+    fn compile_global_decl(
+        &mut self,
+        name: &Ident,
+        is_const: bool,
+        ty: Option<&TypeRef>,
+        value: Option<&Expr>,
+        span: Span,
+    ) {
+        // `depth` is 1 for a statement at the top level of the file (not in a block).
+        if self.depth != 1 || self.resolver.in_function() {
+            return self.error(span, "'global' is only allowed at the top level of a file");
+        }
+        if self
+            .own_globals
+            .get(&name.name)
+            .is_none_or(|g| g.span != name.span)
+        {
+            // A second declaration in this file, reported already.
+            return;
+        }
+        let Some(r) = self.global_ref(&name.name, name.span) else {
+            return;
+        };
+        let lock = ty.and_then(|t| self.resolve_lock(t, true));
+        if let Some(global) = self.globals.get_mut(r as usize) {
+            global.decl = Some(GlobalDecl {
+                is_const,
+                lock: lock.clone(),
+            });
+        }
+        let Ok(r16) = u16::try_from(r) else {
+            return self.error(span, "too many global variables in one module");
+        };
+        let at = self.emit(Instr::GlobalInit(r16, 0), span);
+        match value {
+            Some(v) => {
+                self.compile_expr(v);
+                if let Some(lock) = &lock {
+                    self.static_check_only(&name.name, lock, v);
+                }
+            }
+            None => self.emit_lock_default(lock.as_ref(), span),
+        }
+        self.emit(Instr::DefineGlobal(r), span);
+        self.patch_jump(at, span);
+    }
+
+    /// `object.property.smooth = targets..., seconds` (engine-api.md §8): a call of the
+    /// host's tween hook with the object, the property name, the list of targets and the
+    /// time. The VM knows nothing about tweens.
+    #[inline(never)]
+    fn compile_tween(&mut self, object: &Expr, property: &Ident, values: &[Expr], span: Span) {
+        let Some((seconds, targets)) = values.split_last().filter(|(_, t)| !t.is_empty()) else {
+            return self.error(
+                span,
+                "a smooth change needs the new value and the time in seconds: \
+                 object.property.smooth = value, seconds",
+            );
+        };
+        self.compile_expr(object);
+        for target in targets {
+            self.compile_expr(target);
+        }
+        let n = self.count_operand(targets.len(), span);
+        self.emit(Instr::NewList(n), span);
+        self.compile_expr(seconds);
+        let k = self.string_constant(&property.name);
+        self.emit(Instr::Tween(k), span);
+    }
+
+    /// True if the host has an event named `name` (`pressed`, `collision`, ...).
+    fn is_handler_event(&self, name: &str) -> bool {
+        self.resolver
+            .env()
+            .host()
+            .handler_events
+            .iter()
+            .any(|e| e.name == name)
+    }
+
+    /// Checks an event handler against the host's events and compiles its function
+    /// (`func(event)`, a method inside a class).
+    #[inline(never)]
+    fn compile_handler(
+        &mut self,
+        handler: &HandlerDecl,
+        class: Option<&str>,
+    ) -> Option<HandlerProto> {
+        let event_name = &handler.event.name;
+        let events = &self.resolver.env().host().handler_events;
+        let event = events.iter().find(|e| &e.name == event_name).cloned();
+        let candidates: Vec<String> = events.iter().map(|e| e.name.clone()).collect();
+        let n = handler.filters.len();
+        let message = match &event {
+            None => {
+                let hint = if candidates.is_empty() {
+                    " (event handlers need the game engine)".to_owned()
+                } else {
+                    crate::resolver::suggest(event_name, candidates.iter().map(String::as_str))
+                        .map(|s| format!(" (did you mean '{s}'?)"))
+                        .unwrap_or_default()
+                };
+                Some(format!("unknown event '{event_name}'{hint}"))
+            }
+            Some(e) if handler.by_class && !e.by_class => {
+                Some(format!("the event '{event_name}' has no '.class' form"))
+            }
+            Some(e) if n < usize::from(e.min_filters) || n > usize::from(e.max_filters) => {
+                let expected = if e.min_filters == e.max_filters {
+                    format!("{}", e.min_filters)
+                } else {
+                    format!("{} to {}", e.min_filters, e.max_filters)
+                };
+                Some(format!(
+                    "the event '{event_name}' takes {expected} name(s) in quotes, found {n}"
+                ))
+            }
+            Some(_) => None,
+        };
+        if let Some(message) = message {
+            self.error(handler.event.span, message);
+            return None;
+        }
+        let filters: Vec<String> = handler.filters.iter().map(|(f, _)| f.clone()).collect();
+        let quoted: Vec<String> = filters.iter().map(|f| format!("{f:?}")).collect();
+        let label = format!(
+            "{}{event_name}{}({})",
+            class.map(|c| format!("{c}.")).unwrap_or_default(),
+            if handler.by_class { ".class" } else { "" },
+            quoted.join(", ")
+        );
+        let function = self.compile_function_with(label, &handler.func, class.is_some(), true);
+        Some(HandlerProto {
+            event: event_name.clone(),
+            filter: if handler.by_class {
+                HandlerFilter::Class
+            } else {
+                HandlerFilter::Name
+            },
+            filters,
+            function,
+            line: handler.event.span.line,
+        })
+    }
+
+    /// A warning for a method that still uses a name from before the camelCase renames
+    /// (engine-api.md §20 L13): the VM and the engine call only the new names.
+    fn check_renamed_method(&mut self, name: &str, span: Span) {
+        let new = match name {
+            "to_string" => "toString",
+            "physics_update" => "physicsUpdate",
+            _ => return,
+        };
+        self.warn(
+            span,
+            format!("'{name}' was renamed to '{new}': this method is not called automatically"),
+        );
+    }
+
+    /// A statement that is only a member access or a name (engine-api.md §20 L12): a call
+    /// with no arguments, or "this line does nothing" when the value is not callable.
+    #[inline(never)]
+    fn compile_action(&mut self, callee: &Expr, span: Span) {
+        let text = short_text(callee);
+        if let Some(message) = self.known_non_action(callee, &text) {
+            return self.error(span, message);
+        }
+        self.compile_expr(callee);
+        let k = self.string_constant(&text);
+        self.emit(Instr::CallAction(k), span);
+    }
+
+    /// The error for a statement whose value the compiler knows is not callable.
+    fn known_non_action(&mut self, callee: &Expr, text: &str) -> Option<String> {
+        let value = || format!("this line does nothing: '{text}' is a value, not an action");
+        let class = |name: &str| {
+            format!(
+                "this line does nothing: '{name}' is a class, not an action (write \
+                 create.class.{name}(...) to make an object)"
+            )
+        };
+        let not_callable = |lock: &LockType| !matches!(lock, LockType::Func | LockType::Any);
+        match &callee.kind {
+            ExprKind::Name(name) if self.is_self_member_name(name) => {
+                match self.self_member(name)? {
+                    MemberKind::Property { .. } => Some(value()),
+                    MemberKind::Field => {
+                        let ty = self.class_ctx.as_ref()?.fields.get(name)?.clone()?;
+                        let lock = self.resolve_lock(&ty, false)?;
+                        not_callable(&lock).then(value)
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Name(name) => match self.resolver.resolve_read(name).ok().flatten()? {
+                // A class that is also an object name means the object (checked at run time).
+                Binding::Module(i) if self.is_class_and_object(name, i) => None,
+                Binding::Module(i) => match self.resolver.module.vars.get(i as usize)?.kind {
+                    DeclKind::Class => Some(class(name)),
+                    DeclKind::FromImport if self.project.imported_classes.contains(name) => {
+                        Some(class(name))
+                    }
+                    DeclKind::Import => Some(value()),
+                    DeclKind::Var | DeclKind::Const | DeclKind::Assigned => {
+                        let lock = self.module_lock(i)?;
+                        not_callable(&lock.lock).then(value)
+                    }
+                    _ => None,
+                },
+                Binding::Prelude(_) if self.resolver.env().is_prelude_class(name) => {
+                    Some(class(name))
+                }
+                // An engine module (`create`) is not callable either.
+                Binding::Prelude(_)
+                    if self
+                        .resolver
+                        .env()
+                        .host()
+                        .native_classes
+                        .get(name)
+                        .is_some_and(|i| i.module) =>
+                {
+                    Some(value())
+                }
+                Binding::Global => {
+                    let (_, lock) = self.global_traits(name);
+                    lock.filter(not_callable).map(|_| value())
+                }
+                Binding::Local(_) | Binding::Upvalue(_) => match self.static_type(callee)? {
+                    StaticType::Func | StaticType::Locked(LockType::Func | LockType::Any) => None,
+                    _ => Some(value()),
+                },
+                Binding::Prelude(_) => None,
+            },
+            ExprKind::Field { object, name } => match &object.kind {
+                // A locked field of this class (a dynamic field may hold a function).
+                ExprKind::SelfRef => {
+                    let ty = self.class_ctx.as_ref()?.fields.get(&name.name)?.clone()?;
+                    let lock = self.resolve_lock(&ty, false)?;
+                    not_callable(&lock).then(value)
+                }
+                // A property of an engine module (`camera.zoom`).
+                ExprKind::Name(module) => {
+                    let binding = self.resolver.resolve_read(module).ok().flatten()?;
+                    if !matches!(binding, Binding::Prelude(_)) {
+                        return None;
+                    }
+                    let info = self.resolver.env().host().native_classes.get(module)?;
+                    (info.module && info.member_kind(&name.name) == Some("property")).then(value)
+                }
+                _ => None,
+            },
+            _ => None,
         }
     }
 }
@@ -2537,6 +3565,86 @@ mod tests {
             m.warnings[0].message,
             "P has no field 'sped' (did you mean 'speed'?)"
         );
+    }
+
+    #[test]
+    fn bare_member_names_in_methods_mean_self() {
+        let m = compile_ok(
+            "hp = 0\nclass P\n  var hp = 1\n  func f(x)\n    hp = x\n    var y = hp\n    \
+             g()\n    return y\n  end\n  func g() end\nend",
+        );
+        let f = m.functions.iter().find(|f| f.name == "P.f").unwrap();
+        let hp = m
+            .constants
+            .iter()
+            .position(|c| *c == Constant::Str("hp".into()))
+            .unwrap() as u32;
+        let g = m
+            .constants
+            .iter()
+            .position(|c| *c == Constant::Str("g".into()))
+            .unwrap() as u32;
+        assert_eq!(
+            f.code[..8],
+            [
+                Instr::GetLocal(1),
+                Instr::GetLocal(0),
+                Instr::SetField(hp),
+                Instr::GetLocal(0),
+                Instr::GetField(hp),
+                Instr::SetLocal(2),
+                Instr::GetLocal(0),
+                Instr::Invoke(g, 0),
+            ],
+            "{}",
+            m.disassemble()
+        );
+        // Outside methods the module variable is meant, as before.
+        assert!(m.main.code.contains(&Instr::SetModule(0)));
+        assert_eq!(
+            errors("class P\n  func f()\n    len = 1\n  end\nend"),
+            vec![(
+                3,
+                "cannot assign to the built-in name 'len' inside a method: write var len = \
+                 ... for a new variable"
+                    .to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn host_default_base_and_callbacks() {
+        let mut host = crate::resolver::HostInfo {
+            default_base: Some("Thing".to_owned()),
+            module_callbacks: vec!["draw".to_owned()],
+            ..Default::default()
+        };
+        host.native_classes.insert(
+            "Thing".to_owned(),
+            crate::resolver::NativeClassInfo {
+                name: "Thing".to_owned(),
+                properties: vec![("x".to_owned(), true)],
+                ..Default::default()
+            },
+        );
+        let env = CompileEnv::new(["Thing", "draw"])
+            .with_class("Thing")
+            .with_host(Rc::new(host));
+        let module = parse(
+            SourceId(0),
+            "class P\n  x = 3\n  func m() x = 1 end\nend\nfunc draw() draw() end",
+        )
+        .unwrap();
+        let m = compile(&module, &env).unwrap();
+        // `class P` extends the default base; `x = 3` sets its property, so no field.
+        assert!(m.classes[0].has_super);
+        assert!(m.classes[0].fields.is_empty());
+        assert!(m.classes[0].field_init.is_some());
+        assert_eq!(m.main.code[0], Instr::GetPrelude(0));
+        // The callback `draw` keeps its module variable, but `draw` inside is the built-in.
+        assert_eq!(m.module_vars, vec!["P", "draw"]);
+        let draw = m.functions.iter().find(|f| f.name == "draw").unwrap();
+        assert_eq!(draw.code[0], Instr::GetPrelude(1));
     }
 
     #[test]

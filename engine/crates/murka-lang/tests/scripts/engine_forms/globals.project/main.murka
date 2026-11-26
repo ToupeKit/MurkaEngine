@@ -1,0 +1,15 @@
+# Globals are visible in every module without import (engine-api.md §15.4). The modules
+# are imported here only so that their top-level code runs.
+import "counter"
+import "shadow"
+
+print(hits)                      # expect: 0
+counter.hit()
+counter.hit()
+print(hits, global.hits)         # expect: 2 2
+hits += 10                       # declared in counter.murka, assigned here
+print(counter.read())            # expect: 12
+print(shadow.local(), shadow.reach())   # expect: 99 12
+print(LEVEL_NAME)                # expect: forest
+global LEVEL_NAME: string = "ignored"   # agrees with counter.murka; already has a value
+print(LEVEL_NAME)                # expect: forest

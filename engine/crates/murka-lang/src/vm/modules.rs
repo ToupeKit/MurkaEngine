@@ -15,12 +15,25 @@ use crate::compiler::compile;
 use crate::diagnostic::{Diagnostic, MurkaError, ScriptError};
 use crate::heap::{Closure, ModuleObj, ModuleState, Object};
 use crate::parser::parse;
-use crate::resolver::check_path_syntax;
+use crate::project::{CORE_PATH, FileIndex, ProjectIndex};
+use crate::resolver::{CompileEnv, GlobalInfo, check_path_syntax};
 use crate::source::{SourceId, Span};
 use crate::value::{GcRef, Value};
 
 /// A compiled module, or the compile errors of its file.
 type CompileResult = Result<Rc<ModuleProto>, Vec<Diagnostic>>;
+
+/// A module that is parsed but not compiled yet.
+struct ParsedModule {
+    path: String,
+    ast: Result<crate::ast::Module, Vec<Diagnostic>>,
+    /// Import paths as written to module identities.
+    resolved: HashMap<String, String>,
+    /// The imported modules with the location of the import.
+    imported: Vec<(String, SourceId, Span)>,
+    /// Import errors.
+    errors: Vec<Diagnostic>,
+}
 
 /// The two source extensions (§1). Both are always accepted.
 const EXTENSIONS: [&str; 2] = [".murka", ".mpl"];
@@ -167,20 +180,98 @@ impl<H> Vm<H> {
         Ok(text)
     }
 
-    /// Parses and compiles one module and resolves its imports. Also returns the modules it
-    /// imports (with the import's location), found even when the module itself has errors,
-    /// so their errors are reported too. Warnings of a successful compile are kept for
-    /// [`Vm::take_warnings`].
-    fn compile_module(
-        &mut self,
-        path: &str,
-        display: String,
-        text: &str,
-    ) -> (CompileResult, Vec<(String, SourceId, Span)>) {
-        let source = self.sources.add(display, text);
+    /// The project index (engine-api.md §20 L1), built from the loader's file list on
+    /// first use: every listed source file is parsed and summarized (classes, globals,
+    /// imports, names given to the host's name-defining calls). Files that cannot be read
+    /// or parsed are left out; they report their errors when they are compiled.
+    pub fn project_index(&mut self) -> Rc<ProjectIndex> {
+        if let Some(index) = &self.project {
+            return index.clone();
+        }
+        let mut index = ProjectIndex::new();
+        if let Some(core) = &self.core_file {
+            index.insert(CORE_PATH, core.clone());
+        }
+        let mut paths: Vec<String> = self
+            .loader
+            .as_mut()
+            .map(|l| l.list())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| normalize_path(p))
+            .filter(|p| has_extension(p))
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        let host = self.host_info.clone();
+        for path in paths {
+            let Ok(text) = self.read_source(&path) else {
+                continue;
+            };
+            let display = self
+                .loader
+                .as_ref()
+                .map_or_else(|| path.clone(), |l| l.display_name(&path));
+            let source = self.sources.add(display, text.as_str());
+            let Ok(ast) = parse(source, &text) else {
+                continue;
+            };
+            let file = match self.loader.as_mut() {
+                Some(loader) => FileIndex::build(&ast, &host, &mut |spec| {
+                    resolve_import(&path, spec, &mut |p| loader.exists(p)).ok()
+                }),
+                None => FileIndex::build(&ast, &host, &mut |_| None),
+            };
+            index.insert(&path, file);
+        }
+        index.finish();
+        let index = Rc::new(index);
+        self.project = Some(index.clone());
+        index
+    }
+
+    /// Forgets the project index, so it is built again (for example after files of the
+    /// project changed) when the next module is compiled.
+    pub fn refresh_project_index(&mut self) {
+        self.project = None;
+    }
+
+    /// A source id for a file being compiled: the one the project index used, if the text
+    /// is the same, so each file is kept once.
+    fn source_for(&mut self, path: &str, display: String, text: &str) -> SourceId {
+        let indexed = self
+            .project
+            .as_ref()
+            .and_then(|i| i.file(path))
+            .map(|f| f.source);
+        if let Some(id) = indexed {
+            if self
+                .sources
+                .get(id)
+                .is_some_and(|f| f.text == text && f.name == display)
+            {
+                return id;
+            }
+        }
+        self.sources.add(display, text)
+    }
+
+    /// Parses one module and resolves its imports. Also returns the modules it imports
+    /// (with the import's location), found even when the module has other errors, so their
+    /// errors are reported too.
+    fn parse_module(&mut self, path: &str, display: String, text: &str) -> ParsedModule {
+        let source = self.source_for(path, display, text);
         let ast = match parse(source, text) {
             Ok(ast) => ast,
-            Err(diagnostics) => return (Err(diagnostics), Vec::new()),
+            Err(diagnostics) => {
+                return ParsedModule {
+                    path: path.to_owned(),
+                    ast: Err(diagnostics),
+                    resolved: HashMap::new(),
+                    imported: Vec::new(),
+                    errors: Vec::new(),
+                };
+            }
         };
         // Imports are resolved from the syntax tree, so a missing module is reported together
         // with the other compile errors of the file.
@@ -213,20 +304,41 @@ impl<H> Vm<H> {
                 Err(message) => errors.push(Diagnostic::error(source, *path_span, message)),
             }
         }
-        let mut proto = match compile(&ast, &self.compile_env()) {
+        ParsedModule {
+            path: path.to_owned(),
+            ast: Ok(ast),
+            resolved,
+            imported,
+            errors,
+        }
+    }
+
+    /// Compiles a parsed module with `env`. Warnings of a successful compile are kept for
+    /// [`Vm::take_warnings`].
+    fn compile_parsed(&mut self, parsed: ParsedModule, env: &CompileEnv) -> CompileResult {
+        let ast = parsed.ast?;
+        let errors = parsed.errors;
+        let mut proto = match compile(&ast, env) {
             Ok(proto) if errors.is_empty() => proto,
-            Ok(_) => return (Err(errors), imported),
+            Ok(_) => return Err(errors),
             Err(mut diagnostics) => {
                 diagnostics.extend(errors);
                 diagnostics.sort_by_key(|d| (d.loc.line, d.loc.col));
-                return (Err(diagnostics), imported);
+                return Err(diagnostics);
             }
         };
         for import in &mut proto.imports {
-            import.resolved = resolved.get(&import.path).cloned().unwrap_or_default();
+            import.resolved = parsed
+                .resolved
+                .get(&import.path)
+                .cloned()
+                .unwrap_or_default();
         }
+        self.globals
+            .declared
+            .insert(parsed.path, GlobalInfo::collect(&ast));
         self.warnings.extend(proto.warnings.iter().cloned());
-        (Ok(Rc::new(proto)), imported)
+        Ok(Rc::new(proto))
     }
 
     fn resolve(&mut self, importer: &str, spec: &str) -> Result<String, String> {
@@ -242,17 +354,23 @@ impl<H> Vm<H> {
     /// module it imports, directly or not, that is not compiled yet. Nothing runs. The
     /// compile errors of all those modules are returned together, so a project with an
     /// error anywhere does not start half-way.
+    ///
+    /// All the files are parsed first, so each of them is compiled knowing the `global`
+    /// declarations of all the others (engine-api.md §15.4).
     pub(super) fn compile_graph(
         &mut self,
         entry: &str,
         display: Option<String>,
         text: Option<&str>,
     ) -> Result<(), MurkaError> {
+        let mut project = self.project_index();
         let mut queue: VecDeque<(String, Option<(SourceId, Span)>)> =
             VecDeque::from([(entry.to_owned(), None)]);
         let mut seen: HashSet<String> = HashSet::new();
         let mut errors: Vec<Diagnostic> = Vec::new();
         let mut entry_source = text.map(|t| (display.unwrap_or_else(|| entry.to_owned()), t));
+        // Parsed files with the location of the import that reached them.
+        let mut parsed: Vec<(ParsedModule, Option<(SourceId, Span)>)> = Vec::new();
         while let Some((path, importer)) = queue.pop_front() {
             if !seen.insert(path.clone()) {
                 continue;
@@ -293,27 +411,73 @@ impl<H> Vm<H> {
                             },
                         },
                     };
-                    let (result, imported) = self.compile_module(&path, display, &text);
-                    match result {
-                        Ok(proto) => {
-                            self.compiled.insert(path.clone(), proto);
-                        }
-                        Err(mut diagnostics) => {
-                            if let (Some((source, span)), Some(first)) =
-                                (importer, diagnostics.first_mut())
-                            {
-                                first
-                                    .notes
-                                    .push((span.loc(source), format!("'{path}' is imported here")));
-                            }
-                            errors.extend(diagnostics);
-                        }
-                    }
+                    let module = self.parse_module(&path, display, &text);
+                    let imported = module.imported.clone();
+                    parsed.push((module, importer));
                     imported
                 }
             };
             for (module, source, span) in imported {
                 queue.push_back((module, Some((source, span))));
+            }
+        }
+
+        // The files being compiled replace their entries in the project index (their text
+        // may be new), with the imports as they resolve now. The VM's own reference is
+        // dropped first, so the index is changed in place instead of being copied.
+        self.project = None;
+        {
+            let host = self.host_info.clone();
+            let index = Rc::make_mut(&mut project);
+            for (module, _) in &parsed {
+                if let Ok(ast) = &module.ast {
+                    let file = FileIndex::build(ast, &host, &mut |spec| {
+                        module.resolved.get(spec).cloned()
+                    });
+                    index.insert(&module.path, file);
+                }
+            }
+            index.finish();
+        }
+        self.project = Some(project.clone());
+
+        let compiling: HashSet<String> = parsed.iter().map(|(m, _)| m.path.clone()).collect();
+        let mut globals = self.declared_globals(&|path| compiling.contains(path));
+        for (module, _) in &parsed {
+            if let Ok(ast) = &module.ast {
+                for (name, info) in GlobalInfo::collect(ast) {
+                    globals.entry(name).or_default().push(info);
+                }
+            }
+        }
+        // Globals of project files that are not compiled (yet) are visible too (§15.4).
+        let skip = |path: &str| {
+            path == CORE_PATH
+                || compiling.contains(path)
+                || self.globals.declared.contains_key(path)
+        };
+        for (name, info) in project.globals_except(&skip) {
+            globals.entry(name.clone()).or_default().push(info.clone());
+        }
+        let env = self
+            .compile_env()
+            .with_globals(Rc::new(globals))
+            .with_project(project);
+        for (module, importer) in parsed {
+            let path = module.path.clone();
+            match self.compile_parsed(module, &env) {
+                Ok(proto) => {
+                    self.compiled.insert(path, proto);
+                }
+                Err(mut diagnostics) => {
+                    if let (Some((source, span)), Some(first)) = (importer, diagnostics.first_mut())
+                    {
+                        first
+                            .notes
+                            .push((span.loc(source), format!("'{path}' is imported here")));
+                    }
+                    errors.extend(diagnostics);
+                }
             }
         }
         if errors.is_empty() {
@@ -336,14 +500,24 @@ impl<H> Vm<H> {
             })
             .collect();
         let count = proto.module_vars.len();
-        self.heap.alloc(Object::Module(ModuleObj {
+        let module = self.heap.alloc(Object::Module(ModuleObj {
             path: path.to_owned(),
             vars: vec![Value::Nil; count],
             defined: vec![false; count],
             state: ModuleState::Loading,
-            proto,
+            proto: proto.clone(),
             constants,
-        }))
+            global_slots: Vec::new(),
+            handlers: Vec::new(),
+        }));
+        // No collection runs inside this function, so the fresh objects need no rooting.
+        let global_slots = self.register_globals(&proto, module);
+        let handlers = self.module_handler_functions(module, &proto);
+        if let Some(m) = self.heap.module_mut(module) {
+            m.global_slots = global_slots;
+            m.handlers = handlers;
+        }
+        module
     }
 
     /// Runs the top-level code of the compiled module `path` as a new module object, which

@@ -14,14 +14,14 @@ print(print is func, nil is not nil)
 x = nil
 print(x is nil)
 class W
-    func to_string()
+    func toString()
         return "W!"
     end
 end
 print(W(), str(W()), f"{W()}")
 print([W()], {a: W()})
 class BadStr
-    func to_string()
+    func toString()
         return 5
     end
 end
@@ -32,7 +32,7 @@ print(try_set(func()
     print(BadStr())
 end))
 class ThrowStr
-    func to_string()
+    func toString()
         throw "no str"
     end
 end
@@ -43,7 +43,7 @@ print(try_set(func()
     print(f"{ThrowStr()}")
 end))
 class RecStr
-    func to_string()
+    func toString()
         return "r" + str(self)
     end
 end
@@ -51,12 +51,12 @@ print(try_set(func()
     str(RecStr())
 end))
 print(str(W) )
-print(str(W().to_string))
+print(str(W().toString))
 # plain
 class Plain
 end
 print(Plain(), [Plain()])
-# throw wrapping does not call to_string
+# throw wrapping does not call toString
 try
     throw W()
 catch e
@@ -64,7 +64,7 @@ catch e
 end
 # bound method equality/identity
 w = W()
-m1 = w.to_string
+m1 = w.toString
 print(type(m1), m1 is func)
 print(m1())
 # expect: true false
@@ -73,13 +73,13 @@ print(m1())
 # expect: true
 # expect: W! W! W!
 # expect: [<W>] {"a": <W>}
-# expect: to_string() must return a string, got int
-# expect: to_string() must return a string, got int
+# expect: toString() must return a string, got int
+# expect: toString() must return a string, got int
 # expect: no str
 # expect: no str
 # expect: stack overflow (more than 200 nested calls through native functions)
 # expect: <class W>
-# expect: <func W.to_string>
+# expect: <func W.toString>
 # expect: <Plain> [<Plain>]
 # expect: <W> W
 # expect: func true

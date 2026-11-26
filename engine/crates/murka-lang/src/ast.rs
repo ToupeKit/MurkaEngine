@@ -47,7 +47,8 @@ pub struct Stmt {
 pub enum StmtKind {
     /// An expression statement (always a call; the parser checks it).
     Expr(Expr),
-    /// `a = 1` or the parallel form `a, b = b, a`.
+    /// `a = 1` or the parallel form `a, b = b, a`. One target with several values stores
+    /// them as one list (`size = 100, 500`, engine-api.md §4.1); otherwise the counts match.
     Assign {
         targets: Vec<Expr>,
         values: Vec<Expr>,
@@ -71,6 +72,22 @@ pub enum StmtKind {
     Func {
         name: Ident,
         func: Function,
+    },
+    /// An event handler: `func pressed("PlayButton") ... end` (engine-api.md §7).
+    Handler(HandlerDecl),
+    /// `global x = 0`, `global const X = 1`, `global x: int` (engine-api.md §15.4).
+    Global {
+        name: Ident,
+        is_const: bool,
+        ty: Option<TypeRef>,
+        value: Option<Expr>,
+    },
+    /// A smooth change: `object.property.smooth = targets..., seconds` (engine-api.md §8).
+    /// `values` holds the targets and, last, the time in seconds (at least two values).
+    Tween {
+        object: Expr,
+        property: Ident,
+        values: Vec<Expr>,
     },
     Class(ClassDecl),
     Import {
@@ -122,12 +139,16 @@ pub struct ClassDecl {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClassMember {
-    /// `name = default` (dynamic) or `var name: type = default` (locked when `ty` is set).
+    /// `var name: type = default` (locked when `ty` is set), `name = default` or
+    /// `self.name = value`. The last two set a property instead of declaring a field when
+    /// `name` is already a member (engine-api.md §3.2); the compiler decides (see
+    /// [`FieldForm`]).
     Field {
         name: Ident,
         ty: Option<TypeRef>,
         value: Option<Expr>,
         span: Span,
+        form: FieldForm,
     },
     Const {
         name: Ident,
@@ -139,6 +160,34 @@ pub enum ClassMember {
         name: Ident,
         func: Function,
     },
+    /// An event handler of the class (`func pressed("A")` inside the class body).
+    Handler(HandlerDecl),
+}
+
+/// How a class-body line that may declare a field was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldForm {
+    /// `var name ...`: always declares a field.
+    Var,
+    /// `name = value`: sets the property when `name` is an inherited or engine member,
+    /// otherwise declares a field.
+    Assign,
+    /// `self.name = value`: sets the property when `name` is any member of the class,
+    /// otherwise declares a field.
+    SelfAssign,
+}
+
+/// `func event("A", ...)` or `func event.class("A", ...)`: an entry of a handler table, not a
+/// name binding. The compiler adds the hidden parameter `event`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandlerDecl {
+    /// The event name (`pressed`, `collision`, ...).
+    pub event: Ident,
+    /// `func collision.class(...)`: the filters are class names, not object names.
+    pub by_class: bool,
+    /// The texts in quotes.
+    pub filters: Vec<(String, Span)>,
+    pub func: Function,
 }
 
 /// A function body shared by declarations, methods and function literals.
@@ -202,7 +251,7 @@ impl Expr {
                 out.push(take(value));
                 out.push(take(container));
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 out.push(take(callee));
                 out.append(args);
             }
@@ -236,6 +285,7 @@ impl Expr {
             | ExprKind::Name(_)
             | ExprKind::SelfRef
             | ExprKind::Super(_)
+            | ExprKind::Global(_)
             | ExprKind::Func(_) => {}
         }
     }
@@ -253,6 +303,8 @@ pub enum ExprKind {
     SelfRef,
     /// `super.name`
     Super(Ident),
+    /// `global.name`: always the global variable (engine-api.md §15.4).
+    Global(Ident),
     List(Vec<Expr>),
     Map(Vec<MapEntry>),
     Func(Box<Function>),
@@ -287,6 +339,10 @@ pub enum ExprKind {
     Call {
         callee: Box<Expr>,
         args: Vec<Expr>,
+        /// A statement that is only a member access or a name (`Music.pause`, `restart`):
+        /// a call without arguments that the parser added (engine-api.md §20 L12). Errors
+        /// then say "this line does nothing" instead of "cannot call".
+        implicit: bool,
     },
     Field {
         object: Box<Expr>,
@@ -409,6 +465,51 @@ pub fn dump(module: &Module) -> String {
     out
 }
 
+/// A short source-like form of an expression for messages: `Player.isGrounded`,
+/// `self.hp`, `items[...]`. Parts that would make it long become `...`.
+pub fn short_text(expr: &Expr) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = expr;
+    loop {
+        match &current.kind {
+            ExprKind::Field { object, name } => {
+                parts.push(format!(".{}", name.name));
+                current = object;
+            }
+            ExprKind::Index { object, .. } => {
+                parts.push("[...]".to_owned());
+                current = object;
+            }
+            ExprKind::Call { callee, .. } => {
+                parts.push("(...)".to_owned());
+                current = callee;
+            }
+            ExprKind::Name(n) => {
+                parts.push(n.clone());
+                break;
+            }
+            ExprKind::SelfRef => {
+                parts.push("self".to_owned());
+                break;
+            }
+            ExprKind::Super(name) => {
+                parts.push(format!("super.{}", name.name));
+                break;
+            }
+            ExprKind::Global(name) => {
+                parts.push(format!("global.{}", name.name));
+                break;
+            }
+            _ => {
+                parts.push("...".to_owned());
+                break;
+            }
+        }
+    }
+    parts.reverse();
+    parts.concat()
+}
+
 /// Prints one expression as an S-expression.
 pub fn dump_expr(expr: &Expr) -> String {
     let mut out = String::new();
@@ -465,6 +566,26 @@ fn dump_function(out: &mut String, head: &str, func: &Function, depth: usize) {
     }
 }
 
+fn dump_handler(out: &mut String, handler: &HandlerDecl, depth: usize) {
+    let filters: Vec<String> = handler
+        .filters
+        .iter()
+        .map(|(f, _)| format!("{f:?}"))
+        .collect();
+    let head = format!(
+        "handler {}{}({})",
+        handler.event.name,
+        if handler.by_class { ".class" } else { "" },
+        filters.join(" ")
+    );
+    indent(out, depth);
+    out.push_str(&head);
+    out.push('\n');
+    for stmt in &handler.func.body {
+        dump_stmt(out, stmt, depth + 1);
+    }
+}
+
 fn dump_stmt(out: &mut String, stmt: &Stmt, depth: usize) {
     match &stmt.kind {
         StmtKind::Expr(e) => {
@@ -511,6 +632,39 @@ fn dump_stmt(out: &mut String, stmt: &Stmt, depth: usize) {
         StmtKind::Func { name, func } => {
             dump_function(out, &format!("func {}", name.name), func, depth)
         }
+        StmtKind::Handler(handler) => dump_handler(out, handler, depth),
+        StmtKind::Global {
+            name,
+            is_const,
+            ty,
+            value,
+        } => {
+            indent(out, depth);
+            out.push_str(if *is_const {
+                "(global const "
+            } else {
+                "(global "
+            });
+            out.push_str(&name.name);
+            write_type(out, ty);
+            if let Some(v) = value {
+                out.push(' ');
+                write_expr(out, v);
+            }
+            out.push_str(")\n");
+        }
+        StmtKind::Tween {
+            object,
+            property,
+            values,
+        } => {
+            indent(out, depth);
+            out.push_str("(smooth ");
+            write_expr(out, object);
+            let _ = write!(out, " {} (", property.name);
+            write_list(out, values);
+            out.push_str("))\n");
+        }
         StmtKind::Class(class) => {
             indent(out, depth);
             out.push_str("class ");
@@ -523,10 +677,18 @@ fn dump_stmt(out: &mut String, stmt: &Stmt, depth: usize) {
             for member in &class.members {
                 match member {
                     ClassMember::Field {
-                        name, ty, value, ..
+                        name,
+                        ty,
+                        value,
+                        form,
+                        ..
                     } => {
                         indent(out, depth + 1);
-                        out.push_str("(field ");
+                        out.push_str(if *form == FieldForm::SelfAssign {
+                            "(field self."
+                        } else {
+                            "(field "
+                        });
                         out.push_str(&name.name);
                         write_type(out, ty);
                         if let Some(v) = value {
@@ -549,6 +711,7 @@ fn dump_stmt(out: &mut String, stmt: &Stmt, depth: usize) {
                     ClassMember::Method { name, func } => {
                         dump_function(out, &format!("method {}", name.name), func, depth + 1)
                     }
+                    ClassMember::Handler(handler) => dump_handler(out, handler, depth + 1),
                 }
             }
         }
@@ -682,6 +845,9 @@ fn write_expr(out: &mut String, expr: &Expr) {
         ExprKind::Super(name) => {
             let _ = write!(out, "super.{}", name.name);
         }
+        ExprKind::Global(name) => {
+            let _ = write!(out, "global.{}", name.name);
+        }
         ExprKind::List(items) => {
             out.push('[');
             write_list(out, items);
@@ -749,8 +915,12 @@ fn write_expr(out: &mut String, expr: &Expr) {
             write_expr(out, container);
             out.push(')');
         }
-        ExprKind::Call { callee, args } => {
-            out.push_str("(call ");
+        ExprKind::Call {
+            callee,
+            args,
+            implicit,
+        } => {
+            out.push_str(if *implicit { "(call! " } else { "(call " });
             write_expr(out, callee);
             for a in args {
                 out.push(' ');

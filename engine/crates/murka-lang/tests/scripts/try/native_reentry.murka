@@ -34,9 +34,9 @@ try
 catch e
     print(e.message)   # expect: stack overflow (more than 200 nested calls through native functions)
 end
-# to_string() errors inside print are catchable.
+# toString() errors inside print are catchable.
 class Loud
-    func to_string()
+    func toString()
         throw "no text"
     end
 end

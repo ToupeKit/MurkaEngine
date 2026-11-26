@@ -15,7 +15,7 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::bytecode::{FunctionProto, LockType, ModuleProto};
+use crate::bytecode::{FunctionProto, HandlerProto, LockType, ModuleProto};
 use crate::diagnostic::TraceEntry;
 use crate::map::{Key, MapObj};
 use crate::value::{GcRef, Value};
@@ -172,6 +172,10 @@ pub struct ModuleObj {
     pub state: ModuleState,
     /// `proto.constants` turned into values (strings interned).
     pub constants: Vec<Value>,
+    /// `proto.globals[i]` is the VM's global number `global_slots[i]`.
+    pub global_slots: Vec<u32>,
+    /// The functions of `proto.handlers`, in the same order.
+    pub handlers: Vec<Value>,
 }
 
 /// A core-library module such as `math` (a fixed set of named members). The general native
@@ -285,6 +289,15 @@ pub struct ClassObj {
     /// Bit `i` is set when the class (or a parent) defines engine callback `i` (see
     /// `vm::CALLBACK_NAMES`), so the engine skips calls into the VM for undefined ones.
     pub callback_mask: u32,
+    /// Event handlers: the parents' first, then the class's own (engine-api.md §7.1).
+    pub handlers: Vec<ClassHandler>,
+}
+
+/// An event handler of a class: its declaration and its method.
+#[derive(Clone, Debug)]
+pub struct ClassHandler {
+    pub decl: Rc<HandlerProto>,
+    pub function: GcRef,
 }
 
 /// An instance of a class.
@@ -399,12 +412,16 @@ impl Object {
             Object::List(items) => items.capacity() * VALUE,
             Object::Map(m) => m.byte_size(),
             Object::Module(m) => {
-                (m.vars.len() + m.constants.len()) * VALUE + m.defined.len() + m.path.len()
+                (m.vars.len() + m.constants.len() + m.handlers.len()) * VALUE
+                    + m.defined.len()
+                    + m.path.len()
+                    + m.global_slots.len() * 4
             }
             Object::BuiltinModule(m) => m.members.len() * (VALUE + 32),
             Object::Closure(c) => c.upvalues.len() * std::mem::size_of::<GcRef>(),
             Object::Class(c) => {
-                c.name.len() + (c.fields.len() + c.methods.len() + c.constants.len()) * 48
+                c.name.len()
+                    + (c.fields.len() + c.methods.len() + c.constants.len() + c.handlers.len()) * 48
             }
             Object::Instance(i) => {
                 i.fields.capacity() * VALUE
@@ -805,6 +822,7 @@ impl Heap {
                 Object::Module(m) => {
                     children.extend_from_slice(&m.vars);
                     children.extend_from_slice(&m.constants);
+                    children.extend_from_slice(&m.handlers);
                 }
                 Object::BuiltinModule(m) => children.extend(m.members.values().copied()),
                 Object::BoundMethod(b) => {
@@ -826,6 +844,7 @@ impl Heap {
                         children.push(m.value);
                         children.push(Value::Obj(m.owner));
                     }
+                    children.extend(c.handlers.iter().map(|h| Value::Obj(h.function)));
                 }
                 Object::Instance(i) => {
                     children.push(Value::Obj(i.class));
@@ -1052,6 +1071,8 @@ mod tests {
             defined: Vec::new(),
             state: ModuleState::Loaded,
             constants: Vec::new(),
+            global_slots: Vec::new(),
+            handlers: Vec::new(),
         }))
     }
 
@@ -1070,6 +1091,8 @@ mod tests {
             defined: vec![true],
             state: ModuleState::Loaded,
             constants: Vec::new(),
+            global_slots: Vec::new(),
+            handlers: Vec::new(),
         }));
         let c = h.alloc(Object::Closure(Closure {
             proto: proto.main.clone(),
@@ -1153,6 +1176,7 @@ mod tests {
             constants: HashMap::new(),
             field_init: None,
             callback_mask: 0,
+            handlers: Vec::new(),
         }));
         let proto = Rc::new(FunctionProto::empty("P.m", crate::source::SourceId(0)));
         let method = h.alloc(Object::Closure(Closure {
@@ -1187,6 +1211,7 @@ mod tests {
             constants: HashMap::new(),
             field_init: None,
             callback_mask: 0,
+            handlers: Vec::new(),
         }));
         let value = h.alloc_string("field value");
         let inst = h.alloc(Object::Instance(InstanceObj {
@@ -1220,6 +1245,7 @@ mod tests {
             constants: HashMap::new(),
             field_init: None,
             callback_mask: 0,
+            handlers: Vec::new(),
         }));
         let host = |part| HostObj {
             class,

@@ -1,5 +1,5 @@
 1 + 2  # expect-error: 1: this expression does nothing: only a call can be used as a statement
 "str"  # expect-error: 2: this expression does nothing: only a call can be used as a statement
 x = 1
-x  # expect-error: 4: this expression does nothing: only a call can be used as a statement
+x[0]  # expect-error: 4: this expression does nothing: only a call can be used as a statement
 x == 1  # expect-error: 5: this comparison does nothing (did you mean '=' instead of '=='?)

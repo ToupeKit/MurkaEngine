@@ -1,0 +1,20 @@
+# M4.5 L7: smooth changes need the engine's tween hook; `murka script` has none.
+class Thing
+    var alpha = 100
+    var smooth = 0
+end
+t = Thing()
+t.smooth = 5                     # `.smooth` right after a name is a normal field
+print(t.smooth)                  # expect: 5
+holder = {}
+log = []
+func mark(v)
+    log.push(v)
+    return v
+end
+try
+    mark(t).alpha.smooth = mark(0), mark(0.5)
+catch e
+    print(e.message)             # expect: 'alpha.smooth' cannot run here: smooth changes need the game engine
+end
+print(len(log))                  # expect: 3

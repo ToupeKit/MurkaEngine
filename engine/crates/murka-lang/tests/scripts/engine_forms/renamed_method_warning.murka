@@ -1,0 +1,7 @@
+# A method with an old name still works as a normal method but is not used by str().
+class Old
+    func to_string()
+        return "old"
+    end
+end
+print(Old(), Old().to_string())     # expect: <Old> old

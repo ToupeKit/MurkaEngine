@@ -17,7 +17,7 @@ class Enemy
         self.hp = math.max(0, self.hp - amount)
     end
 
-    func to_string()
+    func toString()
         return f"Enemy {self.name} (hp {self.hp})"
     end
 end

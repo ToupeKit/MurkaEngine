@@ -7,10 +7,13 @@ Code lives in `engine/crates/murka-lang` (see `docs/ARCHITECTURE.md`).
 > `load(...)`, `Sprite`, ...) are **illustrative**; `engine-api.md` wins where they differ. Only the
 > *mechanism* for exposing engine functions and objects to the VM (section 24) is a design decision
 > here. The engine API needs some **language changes** (optional `self`, `global`, event handler
-> declarations, `wait`, camelCase core names, calls without `()`, ...); they are listed in section
-> 16.1. The user approved them, but they are **not implemented yet**: until each lands (M4.5/M4.6),
-> the sections below describe the implemented language (through M4). No part of the language or VM
-> depends on specific API names.
+> declarations, `wait`, camelCase core names, calls without `()`, ...). Those of milestone M4.5
+> (part A: camelCase core names, statement-level calls, multi-value lists, `.smooth`, event
+> handler declarations, keywords after `.`, `global`, `static` unreserved; part B: the project
+> index, known object and sound names, optional `self`, the host's default base class,
+> class-body property lines, callbacks that never hide built-ins) are implemented and described
+> in the sections below; the rest (`wait`, range checks) are listed in section 16.1 and are
+> **not implemented yet**. No part of the language or VM depends on specific API names.
 
 User decisions reflected in this spec (see `docs/ARCHITECTURE.md` §20.2): 0-based indexing,
 `import` binds a module object (plus `from ... import`), objects are created with `Player()`,
@@ -76,13 +79,17 @@ non-breaking change, the lexer is built like this from the start:
 ```
 and       as        break     catch     class     const     continue  do
 elif      else      end       extends   false     finally   for       from
-func      if        import    in        is        nil       not       or
-return    self      super     then      throw     true      try       var
-while
+func      global    if        import    in        is        nil       not
+or        return    self      super     then      throw     true      try
+var       while
 ```
 
 Reserved for future use (they are errors as identifiers now): `await`, `enum`, `export`,
-`global`, `match`, `signal`, `static`, `yield`.
+`match`, `signal`, `yield`. (`static` is an ordinary name: it is a physics body type.)
+
+Any keyword may be a **member name after `.`**: `create.class.Player(...)`, `find.class("Enemy")`,
+`func collision.class("A")` (engine-api.md §6). Scripts cannot declare such members (a field or
+method name must be an identifier); they come from engine modules and objects.
 
 ### 2.4 Literals
 
@@ -180,9 +187,8 @@ Only `nil` and `false` are false. Everything else is true, **including `0`, `""`
 
 ## 4. Variables and scope
 
-MurkaPL variables are **local by default**. There are three levels of scope: function (including
-nested blocks), module, and the built-in prelude. Globals shared between modules are not part of
-v0.1 (section 16).
+MurkaPL variables are **local by default**. There are four levels of scope: function (including
+nested blocks), module, **global** (shared by all modules, section 4.5), and the built-in prelude.
 
 ### 4.1 Declaration by assignment
 
@@ -190,19 +196,24 @@ A plain assignment `name = value` resolves `name` in this order:
 
 1. A local or parameter of the current function that is already declared (textually earlier).
 2. A local of an enclosing function (a closure variable / upvalue).
-3. A module-level variable of the current module (declared anywhere at the top level of the file).
-4. Otherwise it **declares a new local** of the current function.
+3. Inside a method: a member of the class (section 9.4), which is `self.name`.
+4. A module-level variable of the current module (declared anywhere at the top level of the file).
+5. A global variable (section 4.5).
+6. Otherwise it **declares a new local** of the current function.
+
+Reading a name uses the same order, then the built-in prelude, then the names the game engine
+knows (objects and sounds, section 4.6). This is the order of `engine-api.md` §2.3.
 
 ```
 score = 0                 # module-level variable
 
-func add_points(n)
-    score += n            # rule 3: updates the module variable
-    bonus = n * 2         # rule 4: new local of add_points
+func addPoints(n)
+    score += n            # rule 4: updates the module variable
+    bonus = n * 2         # rule 6: new local of addPoints
 end
 
-func make_counter()
-    count = 0             # new local of make_counter
+func makeCounter()
+    count = 0             # new local of makeCounter
     return func()
         count += 1        # rule 2: updates the captured variable
         return count
@@ -258,6 +269,78 @@ are also constant.
 Top-level statements run once, when the module is first imported. Module-level declarations are
 collected **before** compiling function bodies, so a function may use a module-level function,
 class or variable that is declared further down in the file.
+
+### 4.5 Global variables
+
+```
+global score = 0
+global const MAX_LEVEL = 10
+global lives: int = 3
+global names: list               # no value: the lock default (nil here)
+
+func addPoints(n)
+    score += n                   # the global (no local or module variable is named score)
+    global.lives -= 1            # always the global
+end
+```
+
+- `global [const] name [: type] [= value]` is allowed only at the top level of a file (not in a
+  block or function). A global is visible in **every module** of the program without `import`.
+  Type locks and `const` work as for other variables (section 5); the lock default is used when
+  there is no value.
+- A global has no value until a declaration or a store gives it one; reading it before is a
+  runtime error (`global 'score' has no value yet (its 'global' declaration has not run)`). The
+  value after `=` is evaluated **only while the global has no value**: a module that runs again
+  (a scene script started again) keeps the global's value.
+- Name order: locals, upvalues and module-level names (also a `var` with the same name in another
+  file) hide a global; a global cannot have the name of a built-in or of a host prelude name (a compile error). A plain assignment `score = 1`
+  to a name that is a global (and not a local or module variable) assigns the global, also at the
+  top level (it makes no module variable). `global.name` always means the global; it is a compile
+  error if no module declares `name`.
+- Which globals exist is known at compile time from the `global` declarations of every file of
+  the project (the project index, section 13.6), also of files that are not imported; files
+  compiled earlier in the same VM count too. A global declared only in a file that has not run
+  yet has no value (reading it is the runtime error above; assigning it works).
+- One module may declare a global once; a module variable or a built-in name with the same name
+  is a compile error. Several modules may declare the same global if the declarations agree
+  (same `const`, same lock type as written); otherwise each disagreeing declaration is a compile
+  error that names the other one.
+- `const` and locks are also checked at run time, in every module.
+- The host keeps the globals for the whole game run (they survive scene switches); it can list
+  them (`save.all()`), set them (loading saves) and remove all values (`game.restart()`), see
+  section 24.8.
+
+### 4.6 Names the engine knows (objects and sounds)
+
+In a game, a bare name may be the name of an object or a sound (`engine-api.md` §2):
+
+```
+create.class.Player("Player", 300, 300)
+load.audio("Music", "music.mp3")
+Player.jump(500)               # the object named "Player", looked up when the line runs
+Music.stop                     # the sound named "Music" (audio.Music)
+```
+
+- **Known names** are the names given in quotes to the host's *name-defining calls* anywhere in
+  the project (`create.Square("InLeft", ...)`, `create.class.Player("Player", ...)`,
+  `load.audio("Jump", ...)`, ... — the host lists the calls) and the names the host supplies
+  itself (object names of `.mscn` scenes). A name made at run time (`f"Enemy{i}"`) is not
+  known; a typo stays a compile error (`undefined name 'Plyaer' (did you mean 'Player'?)`).
+- A known name is used only when nothing else of section 4.1 has that name (locals, members,
+  module names, globals and built-ins come first). An object name compiles to a lookup through
+  the host when the line runs (instruction `GetHostName`); if no object has the name then, the
+  host raises the error (`there is no object named 'Player' in this scene`).
+- **Class and object with one name**: when a module-level class (declared in the file or
+  imported with `from ... import`) has the name of a known object, the bare name means the
+  object, except where only a class makes sense: after `extends`, after `is`, as a lock type
+  (`var p: Player`), and as the callee of a direct call (`Player()`). `create.class.Player` is a
+  member access and is not affected. A bare class-and-object name as a statement is checked when
+  it runs.
+- **Sound and object with one name**: a bare name means the sound only when no object of that
+  name is known; when both are known it means the object, and the compiler warns at each use:
+  `'Jump' is both an object and a sound; this means the object — write audio.Jump for the
+  sound`. A bare sound name compiles to a member of the host's sound module (`audio.Music`).
+- Without a game engine (`murka script`) no names are known and nothing changes.
 
 ## 5. Type-locked declarations
 
@@ -361,6 +444,36 @@ From lowest to highest. All binary operators are left-associative except `**`.
 parameter has one) or are an error. Extra arguments are an error. Named arguments are reserved for
 later.
 
+**Statement-level calls without `()`** (engine-api.md §20 L12): a statement that is only a member
+access or only a name is a call with no arguments:
+
+```
+Music.pause                  # Music.pause()
+self.reset                   # self.reset()
+super.ready                  # super.ready()
+restart                      # restart(), when restart is a function
+jump                         # self.jump() inside a method of a class with a jump method
+f = Music.pause              # elsewhere: the method as a value, not a call
+```
+
+- Anywhere else (an assignment's value, an argument, an operand) the expression is a value as
+  before.
+- If the value cannot be called (anything but a function, a bound method or a callable engine
+  object), the statement is an error: `this line does nothing: 'Player.hp' is a value, not an
+  action`. It is a compile error when the compiler knows the value is not callable, otherwise a
+  runtime error. Compile errors: a class name, declared or imported (`from "o" import P`, then `P`:
+  `... is a class, not an action (write create.class.P(...) to make an object)`); an imported
+  module (`import "o"`, then `o`) and an engine module (`create`); a locked local, parameter or
+  module-level variable (`var x: int = 5`, then `x`); a locked field `self.f` or bare `f` in a
+  method, also when the class extends an engine class; an engine property such as `camera.zoom`
+  or a bare `isGrounded` in a method. Not known at compile time (runtime error): dynamic
+  (unlocked) variables and fields, and fields inherited from a class of another file.
+- `(f)` alone as a statement is a call too: a parenthesized expression alone is a call with no arguments, like `f`.
+- A value right after such a statement on the same line is a compile error with a hint:
+  `wait 2 then` → `missing parentheses: write wait(2) to call 'wait' with a value`.
+- The parser emits an ordinary call with no arguments, marked *implicit* (the AST, visual scripts
+  and the VM are otherwise unchanged).
+
 ## 7. Statements
 
 ### 7.1 Assignment
@@ -370,13 +483,46 @@ x = 1
 self.hp -= 10
 items[0] = "sword"
 a, b = b, a              # parallel assignment: all right-hand values are evaluated first
+size = 100, 500          # one target, several values: the list [100, 500]
 ```
 
 In a parallel assignment the stores happen left to right after all right-hand values are
 evaluated, so with a repeated target the rightmost value wins (`a, a = 1, 2` leaves `a == 2`).
+Several targets need exactly one value each.
 
-Assignment targets: a name, a field (`obj.name`), an index (`obj[key]`). Compound operators
-`+= -= *= /= //= %= **=` evaluate the target once. Assignment is a statement, not an expression.
+**One target with several values stores them as one new list** (engine-api.md §4.1):
+`obj.size = 100, 500` is `obj.size = [100, 500]`, also for declarations (`var spawn = 0, 200`,
+`const ORIGIN = 0, 0`, `global start = 0, 0`, class field defaults `size = 1, 1`). The values are
+evaluated left to right. A locked target must accept a list (`list` or `any`), otherwise it is
+the usual lock error (`cannot assign list to 'n' (locked to int)`). A compound assignment takes
+exactly one value (`a += 1, 2` is a compile error; write `a += [1, 2]`).
+
+Assignment targets: a name, a field (`obj.name`), an index (`obj[key]`), `global.name`. Compound
+operators `+= -= *= /= //= %= **=` evaluate the target once. Assignment is a statement, not an
+expression.
+
+### 7.1.1 Smooth changes
+
+```
+InLeft.scale.smooth = 0.2, 1         # to 0.2 in 1 second
+Player.size.smooth = 200, 100, 0.5   # several target values: the last value is the time
+self.hp.smooth = 0, 1
+camera.smooth = 0.2                  # not a smooth change: a normal property of camera
+```
+
+An assignment whose single target is `object.property.smooth` (the part before `.smooth` is itself
+a member access) is a **smooth change** (engine-api.md §8): the AST node `Tween { object,
+property, values }`. It evaluates the object, the values (at least two: the targets and, last,
+the time in seconds) and calls the host's tween hook with `(object, "property", [targets],
+seconds)`; the VM knows nothing else about tweens. Without a host hook (`murka script`) it is a
+runtime error (`'scale.smooth' cannot run here: smooth changes need the game engine`).
+
+- `.smooth` right after a name, `self` or `global.name` is a normal member named `smooth`,
+  except inside a method when the name is a member of the class (section 9.4): there
+  `alpha.smooth = 0, 1` is the smooth change of `self.alpha`.
+- `a[0].smooth = ...` or `f().smooth = ...` is a compile error (`smooth works on object
+  properties only`); so is a smooth change with one value, with several targets, or with a
+  compound operator.
 
 ### 7.2 if / elif / else
 
@@ -394,7 +540,7 @@ end
 
 ```
 while lives > 0 do
-    play_round()
+    playRound()
 end
 ```
 
@@ -456,6 +602,56 @@ end
 - Recursion works. The call depth limit (default 1000) gives a catchable "stack overflow" error.
 - Variadic parameters and named arguments are reserved for later.
 
+### 8.1 Event handlers
+
+```
+func pressed("PlayButton")               # the object "PlayButton" was tapped
+    scene.switch("Level1")
+end
+func collision.class("Player", "Enemy")  # filters are class names
+    print(event.other)
+end
+class Button
+    func hold("Jump") ... end            # a handler of the class
+    func pressed() ... end               # a callback method (no texts in quotes)
+end
+```
+
+- `func name("A", ...)` (texts in quotes right after `(`) or `func name.class(...)` declares an
+  **event handler** (engine-api.md §7). It is allowed at the top level of a file and in a class
+  body. A handler is not a name binding: it cannot be called by name and does not clash with a
+  function of the same name; several handlers for one event run in the order written.
+- Inside a handler the hidden parameter **`event`** is the value the host passes.
+- The event names, the number of texts each takes and whether `.class` is allowed come from the
+  host (`HostInfo::handler_events`); anything else is a compile error (`unknown event 'presed'
+  (did you mean 'pressed'?)`, `the event 'pressed' takes 1 name(s) in quotes, found 2`, `the event
+  'pressed' has no '.class' form`). Without a host (`murka script`) there are no events.
+- A handler compiles to a function `func(event)` (a method with `self` in a class) and an entry
+  `(event, filter kind, filter texts, function)` in the module's or class's handler table; a
+  class's table starts with its parent's entries. The host reads the tables and calls the
+  handlers (section 24.8).
+- In a class, a method without parameters whose name is a host event (`func pressed()`) is a
+  normal method (an engine callback, section 21.3) with the hidden `event` as an optional
+  parameter; `func collision(other)` is a normal method.
+
+### 8.2 Callbacks named like built-ins
+
+A top-level function whose name is both a scene callback of the host (`HostInfo::module_callbacks`:
+`ready`, `update`, `draw`, `input`, ...) and a built-in name (the `draw` module, the prelude
+`input()`) does **not** hide the built-in (`engine-api.md` §20 L16):
+
+```
+func draw()
+    draw.rect(0, 0, 10, 10, RGB(255, 0, 0))   # the draw module
+end
+```
+
+The function still has its module variable (the host finds it with `Vm::module_var`, other
+modules with `module.draw`), but bare names in the file skip it; assigning to it is an error
+(`cannot assign to 'draw': top-level functions are constant`). In classes this follows from
+section 9.4 (built-in names are never members). Without a host (`murka script`) nothing changes:
+`func input()` hides the prelude `input`.
+
 ## 9. Classes
 
 ```
@@ -464,11 +660,11 @@ import "enemy"
 class Player extends Sprite            # Sprite: an engine class (illustrative)
     var speed: float = 200             # locked field
     hp = 100                           # dynamic field with a default
-    name_tag = ""                      # every field must be declared in the class body
+    nameTag = ""                       # every field must be declared in the class body
     const MAX_HP = 100                 # class constant
 
     func init(name)                    # constructor, optional
-        self.name_tag = name
+        self.nameTag = name
     end
 
     func hit(amount: int)
@@ -489,7 +685,8 @@ p = Player("hero")                     # calling a class creates an instance
 
 - **Fields** are declared in the class body: `name = default` (dynamic) or
   `var name: type = default` (locked). Defaults are evaluated **per instance**, so `items = []`
-  gives each instance its own list.
+  gives each instance its own list. `name = value` and `self.name = value` for a name that is
+  already a member set that member instead (section 9.5).
 - **Constants**: `const NAME = value`, read as `Player.MAX_HP` or `self.MAX_HP`.
 - **Methods**: `func name(...) ... end`. Inside, `self` is the instance. Methods are called with
   `obj.method(args)`; `obj.method` without a call gives a bound method (a callable value).
@@ -524,13 +721,15 @@ value `init` returns is ignored; a class without `init` takes no arguments.
 - Declaring a field with the same name as a parent's field, or as a property of the engine base
   class, is a compile error (when the engine class is known at compile time) or a load-time error.
 - `x is Player` is true for `Player` and all subclasses.
-- `str(obj)` calls `obj.to_string()` if defined, otherwise gives `<Player>`.
+- `str(obj)` calls `obj.toString()` if defined, otherwise gives `<Player>`. (A method still named
+  `to_string`, the name before M4.5, is a normal method; the compiler warns that it is not
+  called automatically. The same warning is given for `physics_update`.)
 - Resolved in M3: in one file, a parent class must be declared before its child. The compiler
   reports a duplicate member name in one class body and a field that a parent of the same file
   already declares; every other clash (for example a method named like a parent's field, or a
   field of a parent from elsewhere such as `Error`) is an error when the class is created.
   Methods and constants may override the parent's. `print`, `str()` and f-strings call
-  `to_string()` (it must return a string); instances inside lists and maps are shown as
+  `toString()` (it must return a string); instances inside lists and maps are shown as
   `<Player>`.
 - Resolved in M4: `extends enemy.Enemy` reads the path like an expression when the class is
   created (an error if it is not a class, or, in an import cycle, if it is not defined yet);
@@ -548,8 +747,81 @@ value `init` returns is ignored; a class without `init` takes no arguments.
   `super.init()` in a class whose parents up to the engine class define no `init` does nothing
   (`super.init(1)` is an arity error: `Thing.init() takes 0 arguments but 1 was given`).
 
+- Decided in M4.5 (`engine-api.md` §3.1): in a game, a class without `extends` extends the
+  host's **default base class** (`GameObject`; `HostInfo::default_base`), so every class is a
+  game object with its properties, methods and events, `super` works, and its members may not
+  reuse the base's property names (section 9.3 above). In `murka script` there is no default
+  base: classes are plain.
+
 Operator overloading for user classes is reserved for later. Engine-provided value types may define
 operators natively (section 24.4).
+
+### 9.4 Optional `self`
+
+Inside a method (and in functions written inside a method), a bare name that is a **member** of
+the class means `self.<name>` (`engine-api.md` §3.3):
+
+```
+class Cube
+    var taps = 0
+    func pressed()
+        taps += 1                  # self.taps += 1
+        alpha.smooth = 50, 0.3     # a smooth change of self.alpha
+        if isGrounded then         # self.isGrounded
+            jump(500)              # self.jump(500)
+        end
+        reset                      # self.reset() (a statement-level call, section 6.2)
+    end
+    func reset() taps = 0 end
+end
+```
+
+- **Members** are the fields, methods and constants of the class and of all its parents (in any
+  file of the project, section 13.6), and the properties, methods and constants of the engine
+  base class (also the default base). Class-body lines that set members (section 9.5) count.
+- **Locals and parameters come first**: in `func hit(x)`, `x` is the parameter and `self.x` the
+  property. A new local named like a member needs `var` (`var x = 5`); **`x = 5` sets the member**
+  (behavior change of M4.5: before, it made a local).
+- **Members come before module-level names and globals**: a field `speed` hides a module
+  variable `speed` inside the methods.
+- **Built-in names are never hidden**: `type(v)`, `print(...)`, `draw.rect(...)` always mean the
+  built-in, even if the object has a property with that name (`self.type` is the property).
+  Assigning to a built-in name in a method is a compile error: `'type' is a built-in name, so it
+  does not mean self.type here: write self.type = ... to set the property, or var type = ... for
+  a new variable` (for a built-in that is not a member: `cannot assign to the built-in name
+  'print' inside a method: write var print = ... for a new variable`). A module variable or a
+  global named like a built-in hides it as before.
+- Compile errors for stores: `cannot assign to 'jump': it is a method of Cube`, `cannot assign
+  to constant 'K'`, `cannot assign to 'isGrounded': it is a read-only property of Cube`.
+- A parent the compiler cannot find (for example a class value made at run time) adds no
+  members; such names keep the rules of section 4.1 without members.
+
+### 9.5 Class-body lines that set properties
+
+```
+class Player
+    self.texture = load.texture("player.png")   # sets the property for every new object
+    size = 64, 128                              # the same: size is a GameObject property
+    type = dynamic                              # the property, although type is a built-in
+    var taps = 0                                # a new field
+    lives = 3                                   # not a member: a new field
+end
+```
+
+| Line in the class body | Meaning |
+|------------------------|---------|
+| `var p ...` | always declares a field |
+| `p = v` | sets the member `p` when it is inherited (a parent's field, an engine property); otherwise declares a field |
+| `self.p = v` | sets the member `p` when it is inherited or a member of this class; otherwise declares a field |
+| `const`, `func` | as before |
+| anything else (a call, `if`, `x += 1`, ...) | compile error: `only fields, constants, methods and property settings are allowed in a class body: put this code into func ready()` |
+
+- The lines run for every new object **in body order together with the field defaults**, base
+  class first, before `init()` (section 9.2). Their values may use `self` and members.
+- Setting a method, a constant or a read-only property is a compile error (`cannot set 'jump' in
+  the class body: it is a method of the class`).
+- Behavior change: `hp = 2` in a class whose parent declares `hp` used to be a duplicate-field
+  error; it now sets the parent's field. `var hp = 2` is still an error.
 
 ## 10. Lists and maps
 
@@ -564,8 +836,8 @@ len(xs)        # 4
 ```
 
 Out-of-range index is a runtime error. Core list methods (part of the language library, not the
-engine API): `push(v)`, `pop()`, `insert(i, v)`, `remove_at(i)`, `remove(v)`, `clear()`,
-`contains(v)`, `index_of(v)`, `slice(a, b)`, `sort()`, `sort(key_func)`, `reverse()`, `copy()`,
+engine API): `push(v)`, `pop()`, `insert(i, v)`, `removeAt(i)`, `remove(v)`, `clear()`,
+`contains(v)`, `indexOf(v)`, `slice(a, b)`, `sort()`, `sort(keyFunc)`, `reverse()`, `copy()`,
 `join(sep)`. Exact names are finalized together with the standard library.
 
 ### 10.2 Maps
@@ -600,14 +872,18 @@ is dropped). Escapes: `\n \t \r \\ \" \' \0 \xHH \u{HHHHHH}`. An unknown escape 
   `s[i]` and `s.sub(a, b)` use character positions. (The VM caches an "ASCII only" flag so that
   common ASCII strings index in O(1).)
 - `+` concatenates, `*` repeats, `in` finds substrings, `<` compares by code point.
-- Core methods: `sub`, `find`, `split`, `replace`, `trim`, `upper`, `lower`, `starts_with`,
-  `ends_with`, `format`-like helpers. Finalized with the standard library.
+- Core methods: `sub`, `find`, `split`, `replace`, `trim`, `upper`, `lower`, `startsWith`,
+  `endsWith`, `format`-like helpers. Finalized with the standard library.
+- Core names are **camelCase** (engine-api.md E5): `removeAt`, `indexOf`, `startsWith`,
+  `endsWith`, `toString`, `physicsUpdate`. The names used before M4.5 (`remove_at`, `index_of`,
+  `starts_with`, `ends_with`, `to_string`) do not exist; using one gives `list has no method
+  'remove_at' (did you mean 'removeAt'?)`.
 
 ### 11.3 f-strings
 
 ```
 label = f"HP: {self.hp}/{Player.MAX_HP}"
-literal_braces = f"{{not interpolated}}"
+literalBraces = f"{{not interpolated}}"
 ```
 
 Each `{expr}` is evaluated and converted with `str()`. Format specifiers (`{x:.2}`) are reserved.
@@ -618,10 +894,10 @@ Each `{expr}` is evaluated and converted with `str()`. Format specifiers (`{x:.2
 
 ```
 try
-    data = load_level(name)
+    data = loadLevel(name)
 catch err
     print(f"could not load {name}: {err.message}")
-    data = default_level()
+    data = defaultLevel()
 finally
     loading = false
 end
@@ -640,7 +916,7 @@ throw "short message"          # any value can be thrown
   `str(err)` (and so `print(err)`) gives the message. Runtime errors of the VM have `value =
   nil`. `trace` is set where the error is first **thrown** (not where it is created), and a
   rethrown error keeps it, also in the uncaught-error report. A thrown non-`Error` value is
-  wrapped with its plain text form (`<Player>`, without calling `to_string()`). An uncaught
+  wrapped with its plain text form (`<Player>`, without calling `toString()`). An uncaught
   instance of a subclass is reported as `LevelError: message`. An error raised inside a native's
   call back into scripts (for example a `sort` key function) keeps its class and trace.
 - `finally` runs when the `try` block finishes normally, by an error, or by `return`, `break` or
@@ -746,6 +1022,24 @@ A script file attached to a node (in a `.mscn` file) is a module. The class used
 the class named in the scene file (`class = "Player"`), or, if not named, the **only** top-level
 class in the file that extends an engine node class. Zero or several candidates is a load error.
 
+### 13.6 The project index
+
+Before a module is compiled, the VM reads **every source file of the project** once (the
+loader's `SourceLoader::list`, section 17) and keeps a summary of each: its classes (name,
+parent, members), its `global` declarations, how its imports resolve, and the names given to the
+host's name-defining calls (section 4.6). Files are parsed with the normal parser and only the
+summary is kept; parsing is cheap compared to compiling, and the summary sees exactly what the
+compiler sees. A file that does not parse is left out (its errors appear when it is compiled).
+The files being compiled replace their entries with the text that is compiled.
+
+The compiler uses the index for members of parent classes in other files (section 9.4), known
+names (section 4.6) and globals (section 4.5). The index is built on first use and rebuilt after
+`Vm::set_loader`, `Vm::host_info_mut` or `Vm::refresh_project_index`; `Vm::project_index()`
+gives it to the host (`classes()`, `object_names()`, `sound_names()`, `paths()`), for example to
+find the file of a class for `create.class.Player`. A loader that lists nothing (the default)
+gives an index of the modules compiled together, as before. `murka script` lists the files of the
+project only when `--root` is given; a single file is not a project.
+
 ## 14. Built-in prelude (language core)
 
 Always available, can be shadowed by module or local names:
@@ -768,18 +1062,22 @@ are not part of the language spec.
 
 ```
 module       = { statement } ;
-statement    = var_decl | const_decl | func_decl | class_decl | import_stmt
-             | if_stmt | while_stmt | for_stmt | try_stmt
+statement    = var_decl | const_decl | func_decl | handler_decl | class_decl | import_stmt
+             | global_decl | if_stmt | while_stmt | for_stmt | try_stmt
              | "return" [ expr ] | "break" | "continue" | "throw" expr
-             | assignment | expr ;                       (* expr: calls only, checked later *)
+             | assignment | expr ;       (* expr: a call, a member access or a name, §6.2 *)
 block        = { statement } ;
-var_decl     = "var" NAME [ ":" type ] [ "=" expr ] ;
-const_decl   = "const" NAME [ ":" type ] "=" expr ;
+var_decl     = "var" NAME [ ":" type ] [ "=" values ] ;
+const_decl   = "const" NAME [ ":" type ] "=" values ;
+global_decl  = "global" [ "const" ] NAME [ ":" type ] [ "=" values ] ;  (* top level only *)
+values       = expr { "," expr } ;                       (* several values: one list *)
 func_decl    = "func" NAME "(" [ params ] ")" block "end" ;
+handler_decl = "func" NAME [ "." "class" ] "(" [ STRING { "," STRING } ] ")" block "end" ;
+                 (* a handler has a STRING right after "(" or ".class"; top level or class *)
 params       = param { "," param } [ "," ] ;
 param        = NAME [ ":" type ] [ "=" expr ] ;
 class_decl   = "class" NAME [ "extends" qualname ] { member } "end" ;   (* top level only *)
-member       = var_decl | const_decl | func_decl | NAME "=" expr ;
+member       = var_decl | const_decl | func_decl | handler_decl | NAME "=" values ;
 import_stmt  = "import" STRING [ "as" NAME ]
              | "from" STRING "import" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } ;
 if_stmt      = "if" expr "then" block { "elif" expr "then" block } [ "else" block ] "end" ;
@@ -787,51 +1085,49 @@ while_stmt   = "while" expr "do" block "end" ;
 for_stmt     = "for" NAME [ "," NAME ] "in" expr "do" block "end" ;
 try_stmt     = "try" block [ "catch" [ NAME ] block ] [ "finally" block ] "end" ;
 assignment   = target { "," target } ( "=" | augop ) expr { "," expr } ;
-target       = NAME | postfix "." NAME | postfix "[" expr "]" ;
+target       = NAME | postfix "." member_name | postfix "[" expr "]" | "global" "." NAME ;
 type         = qualname ;
 qualname     = NAME { "." NAME } ;
 expr         = (* precedence climbing, table in 6.1 *) ;
-postfix      = primary { "(" [ args ] ")" | "[" expr "]" | "." NAME } ;
-primary      = literal | NAME | "self" | "super" "." NAME | "(" expr ")"
+postfix      = primary { "(" [ args ] ")" | "[" expr "]" | "." member_name } ;
+member_name  = NAME | KEYWORD ;                          (* create.class, §2.3 *)
+primary      = literal | NAME | "self" | "super" "." member_name | "global" "." NAME | "(" expr ")"
              | list_lit | map_lit | fstring | "func" "(" [ params ] ")" block "end" ;
 map_lit      = "{" [ map_entry { "," map_entry } [ "," ] ] "}" ;
 map_entry    = ( NAME | STRING | INT | FLOAT | "true" | "false" | "[" expr "]" ) ":" expr ;
 ```
 
-Rules not captured by the grammar: augmented assignment allows one target; parallel assignment
-needs equal counts; an expression statement must be a call.
+Rules not captured by the grammar: augmented assignment allows one target and one value; with
+several targets the counts must be equal (one target with several values makes a list, §7.1); an
+assignment to `object.property.smooth` is a smooth change (§7.1.1); an expression statement must
+be a call, a member access or a name (§6.2).
 
 ## 16. Not in v0.1 (reserved or later)
 
-Globals shared across modules (`global` reserved), coroutines/`await`/`yield` (the VM design keeps
-this possible, section 21.4), `match`, `enum`, signals/events in the language, static methods,
+Coroutines/`await`/`yield` (the VM design keeps this possible, section 21.4; `wait` comes with
+M4.6), `match`, `enum`, signals in the language, static methods (with a syntax other than
+`static`),
 operator overloading for user classes, typed containers, return types, named and variadic
 arguments, iterator protocol for user classes, Unicode identifiers, format specifiers.
 
 ### 16.1 Approved changes for the engine API (to implement)
 
 `docs/engine-api.md` §20 needs these changes; the user approved them (2026-11, decisions E1–E11 in
-`engine-api.md` §22). The sections above describe the language as implemented (through M3) and stay
-valid until a change is implemented; each change then updates its section.
+`engine-api.md` §22). The sections above describe the language as implemented and stay valid until
+a change is implemented; each change then updates its section.
+
+**Implemented in M4.5** (moved into the sections above): part A — L6 one target with several
+values (§7.1), L7 smooth changes (§7.1.1), L8 event handler declarations (§8.1, §24.8), L9
+keywords as member names (§2.3), L10 `global` (§4.5, §24.8), L11 `static` unreserved (§2.3), L12
+statement-level calls (§6.2), L13 camelCase core names (§9.3, §10.1, §11.2, §21.3); part B — L1
+project index (§13.6), L2 known object and sound names (§4.6), L3 optional `self` (§4.1, §9.4),
+L4 default base class (§9.3), L5 class-body property lines (§9.5), L16 callbacks never hide
+built-ins (§8.2), see also §24.9. Still to implement:
 
 | Id | Change | Affects | Milestone |
 |----|--------|---------|-----------|
-| L1 | Project index pre-pass (all classes, globals and known object names of a project, parse only) | §4, §13 | M4.5 |
-| L2 | Known host names: unresolved bare names that are known object/sound names compile to a run-time host lookup; a name that is both a class and an object means the object except after `extends`, `is`, `:`, `create.class.` and in direct calls; a name that is both an object and a sound means the object, with a warning suggesting `audio.Name` | §4.1 | M4.5 |
-| L3 | Optional `self` in methods (members before module names; built-in names never hidden; assigning to a built-in name in a method is an error). **Behavior change**: a bare field name in a method is the field, not a new local | §4.1, §9 | M4.5 |
-| L4 | Host-provided default base class for classes without `extends` | §9.3 | M4.5 |
-| L5 | Class-body property lines (`self.p = v`, `p = v` for inherited/engine members) as per-instance defaults | §9.1, §15 | M4.5 |
-| L6 | One assignment target with several values packs them into a list (was a compile error) | §7.1 | M4.5 |
-| L7 | `obj.p.smooth = values..., seconds` lowered to an AST `Tween` statement (host built-in call) | §7.1, §15 | M4.5 |
-| L8 | Event handler declarations `func name("A", ...)` / `func name.class(...)` with a hidden `event` parameter; handler tables in module and class protos | §8, §15, §21.3 | M4.5 |
-| L9 | Keywords allowed as member names after `.` (`create.class`, `find.class`) | §6, §15 | M4.5 |
-| L10 | `global` declarations and `global.x` access; VM-wide globals table | §4, §16 | M4.5 |
-| L11 | `static` no longer reserved | §2.3 | M4.5 |
-| L12 | **Statement-level calls without `()`**: an expression statement that is only a member access (`Music.pause`, `super.ready`) is a call with no arguments; a statement that is only a bare name is a call when the name is a function or method (`jump` in a class ≡ `self.jump()`, `wait` ≡ `wait()`); elsewhere the expression is the method value as today. A non-callable value as such a statement is an error ("this line does nothing"); a class name alone is a compile error. Parsed as a `Call` with no arguments. Hint for `wait 2 then` | §6.2, §7, §15 | M4.5 |
-| L13 | **camelCase everywhere**. Renames (all core names with an underscore): `physics_update` → `physicsUpdate`, `to_string` → `toString`, `remove_at` → `removeAt`, `index_of` → `indexOf`, `starts_with` → `startsWith`, `ends_with` → `endsWith`; no aliases (the old names get a "did you mean" hint). **Behavior change** | §9.3, §10.1, §11.2, §14, §21.3 | M4.5 |
 | L14 | Fibers: one per host entry, suspending natives (`wait(seconds)`), host scheduling API | §21.1, §21.4, §21.6 | M4.6 |
 | L15 | Compile-time range checks for literal values stored into engine properties | §5.2 | M5 |
-| L16 | A `func` named like both a host callback and a built-in (`draw`, `input`) is a callback registration and never hides the built-in | §4.1, §14 | M4.5 |
 
 ---
 
@@ -879,6 +1175,8 @@ virtual file system; tests use an in-memory map).
 
 Resolved in M4: `SourceLoader` has `load(path)`, `exists(path)` (used to resolve imports) and
 `display_name(path)` (the name diagnostics show); paths are project-relative and normalized.
+M4.5 adds `list()` (every source file of the project, for the project index of §13.6; the
+default lists nothing; `MemoryLoader` lists its files).
 `Vm::load_module(host, path)` takes a project-relative path with or without extension;
 `Vm::run_source(host, name, text)` resolves imports relative to `name`. `murka script` uses the
 script's folder as the project root, or `--root <dir>`. Engine registration is
@@ -1043,7 +1341,10 @@ Lua-style: an upvalue is "open" (points at a stack slot) while the enclosing fun
   when the class is created (section 9.3), so the order never hides anything.
 - `callback_mask` records at class creation which engine callbacks the class defines (for example
   `update`), so the engine never calls into the VM for nodes whose script has no such method.
-  Bits follow `vm::CALLBACK_NAMES` (`ready`, `update`, `physics_update`, `draw`, `input`).
+  Bits follow `vm::CALLBACK_NAMES` (`ready`, `update`, `physicsUpdate`, `draw`, `input`,
+  `pressed`, `hold`, `released`, `collision`).
+- Resolved in M4.5: a class also has a **handler table** (§8.1): its parent's entries, then its
+  own, each with the handler's declaration and its method.
 - Resolved in M3: a class copies its parent's fields, methods and constants when it is created,
   so lookups never walk the chain. Construction runs as frames of the dispatch loop (one per
   field initializer, then `init`), not as nested native calls. `Error` is a class of the core
@@ -1183,7 +1484,7 @@ pub struct NativeHandle(pub u64);       // opaque to the VM; the engine packs e.
 ### 24.3 Engine-to-script callbacks
 
 The engine calls `vm.call_method(host, instance, symbol, args)` for the callbacks defined in the
-brief (`ready`, `update(dt)`, `physics_update(dt)`, `draw()`, `input(event)`), guarded by
+brief (`ready`, `update(dt)`, `physicsUpdate(dt)`, `draw()`, `input(event)`), guarded by
 `callback_mask`. Additional engine callbacks (collisions, animation events, ...) use the same path;
 their names are part of the pending engine API.
 
@@ -1261,6 +1562,54 @@ end
 - **Compile-time host info** (`CompileEnv::host()` → `HostInfo`): engine class and module
   member lists (filled by the VM at registration), `default_base`, `handler_events` and
   `name_defining_calls` (set by the host with `Vm::host_info_mut`; unused until M4.5).
+
+### 24.8 Implemented in M4.5 (part A)
+
+- **Event handlers** (§8.1): `HostInfo::handler_events` lists `HandlerEvent { name,
+  min_filters, max_filters, by_class }`. `Vm::module_handlers(module)` and
+  `Vm::class_handlers(class)` return `EventHandler { decl: Rc<HandlerProto>, function, owner }`
+  (`HandlerProto { event, filter: Name | Class, filters, function, line }`), in source order.
+  `Vm::call_handler(host, handler, receiver, event)` runs one (a class handler needs the object
+  as `receiver`, a module handler takes `None`); same rules as `Vm::call`. The host keeps
+  `event` values rooted while it uses them.
+- **Smooth changes** (§7.1.1): `Vm::set_tween_hook(Some(f))` with a `NativeFn` that receives
+  `[object, "property", [targets], seconds]`; its errors are script errors at the statement.
+- **Statement-level calls** (§6.2): instruction `CallAction(text)`; host objects are callable
+  when their class has a `call` hook.
+- **Globals** (§4.5): one table per VM, a GC root. Each module has a table of the globals it
+  uses (`ModuleProto::globals`, mapped to the VM's globals when the module object is created;
+  its declarations set `const` and the lock, class names resolve in the declaring module).
+  Instructions `GetGlobal`, `SetGlobal` (checks `const` and the lock), `GlobalInit` (skips the
+  initializer when the global has a value) and `DefineGlobal`. Loading a module parses it and
+  all its imports first, so each is compiled knowing every `global` of the others
+  (`CompileEnv::with_globals`, `GlobalInfo { is_const, ty, source, span }`); declarations of
+  modules compiled earlier in the VM count too (a module compiled again replaces its own).
+  Host API: `Vm::globals()` (name and value of every global that has a value, in the order the
+  globals became known), `Vm::global(name)`, `Vm::set_global(name, value)` (lock checked;
+  constants and unknown names are errors; the declaration then keeps the value),
+  `Vm::reset_globals()` (all values removed, declarations kept) and
+  `Vm::global_declarations()`.
+
+### 24.9 Implemented in M4.5 (part B)
+
+- **`HostInfo`** (set with `Vm::host_info_mut`): `default_base` (the engine class of classes
+  without `extends`, §9.3; it must be a prelude engine class), `name_defining_calls`
+  (`NameDefiningCall { path, arg, kind: NameKind::Object | Sound }`, built with
+  `NameDefiningCall::new("create.class.*", 0, NameKind::Object)`; a `*` segment matches any
+  name; only a string literal argument defines a name), `host_names` (object names the host knows
+  by itself), `sound_names`, `sound_module` (the module whose members are the sounds; a bare
+  sound name compiles to `GetPrelude(module)` + `GetField(name)`; without it sounds use
+  `GetHostName` like objects) and `module_callbacks` (§8.2).
+- **Project index** (§13.6): `SourceLoader::list`, `Vm::project_index() -> Rc<ProjectIndex>`,
+  `Vm::refresh_project_index()`, `CompileEnv::with_project` for compiles outside a VM. Each
+  file is kept once in the source map (a compiled file with the same text reuses the index's
+  source id).
+- **AST**: `ClassMember::Field` has a `form` (`FieldForm::Var`, `Assign` or `SelfAssign`); the
+  compiler decides with the members of the parents whether an `Assign`/`SelfAssign` line sets a
+  property or declares a field (§9.5). Property lines are compiled into the class's field
+  initializer in body order. No new instructions: members are `GetField`/`SetField`/`Invoke` on
+  `self`, object names `GetHostName`, a class with the default base gets its parent with
+  `GetPrelude`.
 
 ## 25. Limits and safety
 

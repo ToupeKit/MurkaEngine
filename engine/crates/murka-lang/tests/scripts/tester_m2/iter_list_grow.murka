@@ -24,7 +24,7 @@ end
 print(len(l3))    # expect: 0
 l4 = [1, 2, 3]
 for x in l4 do
-    l4.remove_at(0)
+    l4.removeAt(0)
     print(x)
 end
 # expect: 1

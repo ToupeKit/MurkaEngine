@@ -29,7 +29,9 @@ Usage:
                                run a MurkaPL file with only the core library (5 s
                                script timeout unless --no-timeout); imports are
                                found next to the importing file, then in the project
-                               root (--root, default: the file's folder)
+                               root (--root, default: the file's folder); with --root,
+                               every script in the root is indexed (globals and classes
+                               of files that are not imported)
   murka --version              print the version
   murka --help                 print this help";
 
@@ -117,11 +119,56 @@ fn expect_no_more(args: &[OsString], command: Command) -> Result<Command, String
 struct DirLoader {
     root: PathBuf,
     max_bytes: u64,
+    /// The root is a project (given with `--root`): `list` returns its source files for the
+    /// project index. A single file without `--root` is not a project, so other files of its
+    /// folder do not change what it means.
+    project: bool,
 }
+
+/// Limits of the project listing, so a mistaken root (a home folder) stays cheap.
+const MAX_LISTED_FILES: usize = 10_000;
+const MAX_LIST_DEPTH: usize = 32;
 
 impl DirLoader {
     fn file(&self, path: &str) -> PathBuf {
         self.root.join(path)
+    }
+
+    /// Adds the `.murka`/`.mpl` files under `dir` (project-relative `prefix`) to `out`.
+    /// Hidden entries and symbolic links to folders are skipped; names that are not UTF-8
+    /// cannot be module paths and are skipped too.
+    fn list_dir(&self, dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            if out.len() >= MAX_LISTED_FILES {
+                return;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if kind.is_dir() {
+                if depth < MAX_LIST_DEPTH {
+                    self.list_dir(&entry.path(), &path, depth + 1, out);
+                }
+            } else if name.ends_with(".murka") || name.ends_with(".mpl") {
+                out.push(path);
+            }
+        }
     }
 }
 
@@ -159,6 +206,19 @@ impl SourceLoader for DirLoader {
 
     fn display_name(&self, path: &str) -> String {
         self.file(path).to_string_lossy().into_owned()
+    }
+
+    fn list(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.project {
+            let root = if self.root.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                self.root.as_path()
+            };
+            self.list_dir(root, "", 0, &mut out);
+        }
+        out
     }
 }
 
@@ -208,7 +268,7 @@ fn project_entry(path: &Path, root: Option<&Path>) -> Result<(PathBuf, String), 
 /// and runtime errors go to stderr (exit code 1 on errors). The top-level code may run for
 /// at most [`SCRIPT_TIMEOUT`] unless `timeout` is false.
 fn run_script(path: &Path, timeout: bool, root: Option<&Path>) -> ExitCode {
-    let (root, entry) = match project_entry(path, root) {
+    let (root_dir, entry) = match project_entry(path, root) {
         Ok(found) => found,
         Err(message) => {
             eprintln!("murka: {message}");
@@ -221,8 +281,9 @@ fn run_script(path: &Path, timeout: bool, root: Option<&Path>) -> ExitCode {
     };
     let mut vm: Vm<()> = Vm::new(config);
     let loader = DirLoader {
-        root,
+        root: root_dir,
         max_bytes: u64::try_from(config.max_source_bytes).unwrap_or(u64::MAX),
+        project: root.is_some(),
     };
     let entry_name = loader.display_name(&entry);
     vm.set_loader(Box::new(loader));
@@ -332,6 +393,7 @@ mod tests {
         let loader = DirLoader {
             root: PathBuf::from("games/demo"),
             max_bytes: 10,
+            project: false,
         };
         assert_eq!(loader.display_name("a/b.murka"), "games/demo/a/b.murka");
     }
@@ -345,16 +407,26 @@ mod tests {
         std::fs::write(&file, "print(1)").unwrap();
         let found = project_entry(&file, Some(&dir));
         let outside = project_entry(&file, Some(&sub.join("nope")));
+        std::fs::write(sub.join("b.mpl"), "").unwrap();
+        std::fs::write(dir.join("notes.txt"), "").unwrap();
+        std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+        std::fs::write(dir.join(".hidden/x.murka"), "").unwrap();
         let mut loader = DirLoader {
             root: dir.clone(),
             max_bytes: 4,
+            project: true,
         };
         let exists = loader.exists("scripts/main.murka");
         let too_large = loader.load("scripts/main.murka");
+        let listed = loader.list();
+        loader.project = false;
+        let single = loader.list();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, Ok((dir.clone(), "scripts/main.murka".to_owned())));
         assert!(outside.is_err());
         assert!(exists);
+        assert_eq!(listed, vec!["scripts/b.mpl", "scripts/main.murka"]);
+        assert!(single.is_empty());
         assert!(
             too_large
                 .unwrap_err()

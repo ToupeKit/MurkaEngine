@@ -12,7 +12,7 @@ use crate::ast::*;
 use crate::diagnostic::{Diagnostic, MAX_ERRORS, limit_errors};
 use crate::lexer::tokenize_checked;
 use crate::source::{SourceId, Span};
-use crate::token::{FStringPiece, Token, TokenKind};
+use crate::token::{FStringPiece, Token, TokenKind, keyword_text};
 
 /// Parses a whole source file. Returns all lexer and parser errors, sorted by position.
 pub fn parse(source: SourceId, text: &str) -> Result<Module, Vec<Diagnostic>> {
@@ -212,6 +212,18 @@ impl Parser {
         }
     }
 
+    /// A member name after `.`: a name or any keyword (`create.class`, engine-api.md §20 L9).
+    fn expect_member_name(&mut self, context: &str) -> PResult<Ident> {
+        if let Some(word) = keyword_text(self.peek()) {
+            let span = self.advance().span;
+            return Ok(Ident {
+                name: word.to_owned(),
+                span,
+            });
+        }
+        self.expect_ident(context)
+    }
+
     fn with_newline_mode<T>(&mut self, skip: bool, f: impl FnOnce(&mut Self) -> T) -> T {
         self.newline_modes.push(skip);
         let result = f(self);
@@ -348,6 +360,9 @@ impl Parser {
             TokenKind::Func if matches!(self.peek_second(), TokenKind::Ident(_)) => {
                 self.parse_func_declaration(start)?
             }
+            TokenKind::Global if self.peek_second() != &TokenKind::Dot => {
+                self.parse_global(start)?
+            }
             TokenKind::Class => self.parse_class(start)?,
             TokenKind::Import => self.parse_import(start)?,
             TokenKind::From => self.parse_from_import(start)?,
@@ -382,11 +397,55 @@ impl Parser {
         let name = self.expect_ident("after 'var'")?;
         let ty = self.parse_optional_type()?;
         let value = if self.eat(&TokenKind::Assign) {
-            Some(self.parse_expr()?)
+            Some(self.parse_packed_value()?)
         } else {
             None
         };
         Ok(StmtKind::Var { name, ty, value })
+    }
+
+    /// The value of a declaration: `v`, or `a, b, ...` packed into one list (one target with
+    /// several values makes a list, engine-api.md §4.1).
+    fn parse_packed_value(&mut self) -> PResult<Expr> {
+        let first = self.parse_expr()?;
+        if !self.check(&TokenKind::Comma) {
+            return Ok(first);
+        }
+        let mut items = vec![first];
+        while self.eat(&TokenKind::Comma) {
+            items.push(self.parse_expr()?);
+        }
+        Ok(pack(items))
+    }
+
+    /// `global [const] name [: type] [= value]` (engine-api.md §15.4).
+    #[inline(never)]
+    fn parse_global(&mut self, start: Span) -> PResult<StmtKind> {
+        self.advance();
+        self.require_top_level("global", start)?;
+        let is_const = self.eat(&TokenKind::Const);
+        let name = self.expect_ident(if is_const {
+            "after 'global const'"
+        } else {
+            "after 'global'"
+        })?;
+        let ty = self.parse_optional_type()?;
+        let value = if self.eat(&TokenKind::Assign) {
+            Some(self.parse_packed_value()?)
+        } else if is_const {
+            return Err(self.error_here(format!(
+                "a global constant needs a value: global const {} = ...",
+                name.name
+            )));
+        } else {
+            None
+        };
+        Ok(StmtKind::Global {
+            name,
+            is_const,
+            ty,
+            value,
+        })
     }
 
     #[inline(never)]
@@ -400,7 +459,7 @@ impl Parser {
                 name.name
             )));
         }
-        let value = self.parse_expr()?;
+        let value = self.parse_packed_value()?;
         Ok(StmtKind::Const { name, ty, value })
     }
 
@@ -408,8 +467,112 @@ impl Parser {
     fn parse_func_declaration(&mut self, start: Span) -> PResult<StmtKind> {
         self.advance();
         let name = self.expect_ident("after 'func'")?;
+        if self.at_handler() {
+            // Checked first but reported after the body is parsed, so the handler's `end`
+            // is not mistaken for the end of the enclosing block.
+            let misplaced = self.nesting > 0;
+            let handler = self.parse_handler_rest(start, name)?;
+            if misplaced {
+                return Err(self.error(
+                    start,
+                    "event handlers are only allowed at the top level of a file or in a class",
+                ));
+            }
+            return Ok(StmtKind::Handler(handler));
+        }
         let func = self.parse_function_rest(start)?;
         Ok(StmtKind::Func { name, func })
+    }
+
+    /// After `func name`: is this an event handler (`func name.class(...)` or a text in
+    /// quotes right after `(`)?
+    fn at_handler(&mut self) -> bool {
+        match self.peek() {
+            TokenKind::Dot => true,
+            TokenKind::LParen => {
+                self.with_newline_mode(true, |p| matches!(p.peek_second(), TokenKind::Str(_)))
+            }
+            _ => false,
+        }
+    }
+
+    /// `[.class] ("A", ...) body end` after `func event` (engine-api.md §7.3).
+    #[inline(never)]
+    fn parse_handler_rest(&mut self, start: Span, event: Ident) -> PResult<HandlerDecl> {
+        // Header errors are reported, then the body is still parsed so its `end` does not
+        // confuse the enclosing block.
+        let mut failed = false;
+        let by_class = if self.eat(&TokenKind::Dot) {
+            match self.expect_member_name("after '.'") {
+                Ok(member) if member.name == "class" => {}
+                Ok(member) => {
+                    self.error(
+                        member.span,
+                        format!(
+                            "expected 'class' after '{}.' (write func {}.class(\"Name\"))",
+                            event.name, event.name
+                        ),
+                    );
+                    failed = true;
+                }
+                Err(ParseError) => failed = true,
+            }
+            true
+        } else {
+            false
+        };
+        let filters = if failed {
+            Err(ParseError)
+        } else {
+            self.parse_handler_filters(&event)
+        };
+        let filters = match filters {
+            Ok(filters) => filters,
+            Err(ParseError) => {
+                self.recover_to(&[]);
+                let _ = self.parse_body("func", &[TokenKind::End]);
+                self.expect_end("func", start)?;
+                return Err(ParseError);
+            }
+        };
+        let body = self.parse_body("func", &[TokenKind::End]);
+        let end = self.expect_end("func", start)?;
+        Ok(HandlerDecl {
+            event,
+            by_class,
+            filters,
+            func: Function {
+                params: Vec::new(),
+                body,
+                span: start.to(end),
+            },
+        })
+    }
+
+    /// `("A", "B")` of an event handler.
+    fn parse_handler_filters(&mut self, event: &Ident) -> PResult<Vec<(String, Span)>> {
+        self.expect(&TokenKind::LParen, "after the event name")?;
+        self.with_newline_mode(true, |p| {
+            let mut filters = Vec::new();
+            while !p.check(&TokenKind::RParen) {
+                if let TokenKind::Str(text) = p.peek() {
+                    let text = text.clone();
+                    let span = p.advance().span;
+                    filters.push((text, span));
+                } else {
+                    let found = p.peek().clone();
+                    return Err(p.error_here(format!(
+                        "an event handler takes names in quotes: func {}(\"Name\"), found {found}",
+                        event.name
+                    )));
+                }
+                if !p.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            p.expect(&TokenKind::RParen, "to close the event handler's names")?;
+            Ok(filters)
+        })
     }
 
     #[inline(never)]
@@ -660,7 +823,7 @@ impl Parser {
                 let name = self.expect_ident("after 'var'")?;
                 let ty = self.parse_optional_type()?;
                 let value = if self.eat(&TokenKind::Assign) {
-                    Some(self.parse_expr()?)
+                    Some(self.parse_packed_value()?)
                 } else {
                     None
                 };
@@ -669,6 +832,7 @@ impl Parser {
                     ty,
                     value,
                     span: start.to(self.prev_span),
+                    form: FieldForm::Var,
                 })
             }
             TokenKind::Const => {
@@ -676,7 +840,7 @@ impl Parser {
                 let name = self.expect_ident("after 'const'")?;
                 let ty = self.parse_optional_type()?;
                 self.expect(&TokenKind::Assign, "after the constant name")?;
-                let value = self.parse_expr()?;
+                let value = self.parse_packed_value()?;
                 Ok(ClassMember::Const {
                     name,
                     ty,
@@ -687,23 +851,58 @@ impl Parser {
             TokenKind::Func => {
                 self.advance();
                 let name = self.expect_ident("after 'func'")?;
+                if self.at_handler() {
+                    let handler = self.parse_handler_rest(start, name)?;
+                    return Ok(ClassMember::Handler(handler));
+                }
                 let func = self.parse_function_rest(start)?;
                 Ok(ClassMember::Method { name, func })
             }
             TokenKind::Ident(_) if self.peek_second() == &TokenKind::Assign => {
                 let name = self.expect_ident("")?;
                 self.advance();
-                let value = self.parse_expr()?;
+                let value = self.parse_packed_value()?;
                 Ok(ClassMember::Field {
                     name,
                     ty: None,
                     value: Some(value),
                     span: start.to(self.prev_span),
+                    form: FieldForm::Assign,
                 })
             }
-            other => Err(self.error_here(format!(
-                "expected a field, constant or method in the class body, found {other}"
-            ))),
+            // Anything else is parsed as a statement, so the whole line (or block) is
+            // skipped and the message can name it: only `self.p = value` is a class-body
+            // setting (engine-api.md §3.2).
+            _ => {
+                let stmt = self.parse_statement()?;
+                if let StmtKind::Assign { targets, values } = stmt.kind {
+                    if let ([target], false) = (targets.as_slice(), values.is_empty()) {
+                        if let ExprKind::Field { object, name } = &target.kind {
+                            if matches!(object.kind, ExprKind::SelfRef) {
+                                let name = name.clone();
+                                let mut values = values;
+                                let value = if values.len() == 1 {
+                                    values.remove(0)
+                                } else {
+                                    pack(values)
+                                };
+                                return Ok(ClassMember::Field {
+                                    name,
+                                    ty: None,
+                                    value: Some(value),
+                                    span: stmt.span,
+                                    form: FieldForm::SelfAssign,
+                                });
+                            }
+                        }
+                    }
+                }
+                Err(self.error(
+                    stmt.span,
+                    "only fields, constants, methods and property settings are allowed in a \
+                     class body: put this code into func ready()",
+                ))
+            }
         }
     }
 
@@ -810,7 +1009,9 @@ impl Parser {
             while self.eat(&TokenKind::Comma) {
                 values.push(self.parse_expr()?);
             }
-            if values.len() != targets.len() {
+            // One target with several values makes a list (engine-api.md §4.1); several
+            // targets need one value each.
+            if targets.len() > 1 && values.len() != targets.len() {
                 let span = targets[0].span.to(self.prev_span);
                 return Err(self.error(
                     span,
@@ -821,7 +1022,7 @@ impl Parser {
                     ),
                 ));
             }
-            return Ok(StmtKind::Assign { targets, values });
+            return self.finish_assignment(targets, values);
         }
         if let Some(op) = compound {
             let op_span = self.advance().span;
@@ -833,7 +1034,27 @@ impl Parser {
             }
             let target = targets.remove(0);
             self.check_target(&target)?;
+            match smooth_base(&target) {
+                Some(SmoothBase::Property) => {
+                    return Err(self.error(
+                        target.span,
+                        "a smooth change is written with '=': object.property.smooth = value, \
+                         seconds",
+                    ));
+                }
+                Some(SmoothBase::Other) => {
+                    return Err(self.error(target.span, "smooth works on object properties only"));
+                }
+                Some(SmoothBase::Name) | None => {}
+            }
             let value = self.parse_expr()?;
+            if self.check(&TokenKind::Comma) {
+                return Err(self.error_here(format!(
+                    "'{}=' takes exactly one value (to {} a list, write [a, b])",
+                    op.symbol(),
+                    if op == BinaryOp::Add { "add" } else { "use" }
+                )));
+            }
             return Ok(StmtKind::CompoundAssign { target, op, value });
         }
         if targets.len() > 1 {
@@ -843,8 +1064,79 @@ impl Parser {
             )));
         }
         let expr = targets.remove(0);
+        self.expression_statement(expr)
+    }
+
+    /// `targets = values` after the checks of the counts: lowers `obj.p.smooth = ...` to a
+    /// [`StmtKind::Tween`] (engine-api.md §8).
+    fn finish_assignment(
+        &mut self,
+        mut targets: Vec<Expr>,
+        values: Vec<Expr>,
+    ) -> PResult<StmtKind> {
+        let smooth = targets
+            .iter()
+            .position(|t| smooth_base(t).is_some())
+            .map(|i| (i, smooth_base(&targets[i])));
+        let Some((index, Some(base))) = smooth else {
+            return Ok(StmtKind::Assign { targets, values });
+        };
+        let span = targets[index].span;
+        match base {
+            // `camera.smooth = 0.2`: `.smooth` right after a name is a normal property.
+            SmoothBase::Name => Ok(StmtKind::Assign { targets, values }),
+            SmoothBase::Other => Err(self.error(span, "smooth works on object properties only")),
+            SmoothBase::Property if targets.len() > 1 => Err(self.error(
+                span,
+                "a smooth change must be the only target of the assignment",
+            )),
+            SmoothBase::Property if values.len() < 2 => Err(self.error(
+                span.to(self.prev_span),
+                "a smooth change needs the new value and the time in seconds: \
+                 object.property.smooth = value, seconds",
+            )),
+            SmoothBase::Property => {
+                let mut target = targets.remove(0);
+                let ExprKind::Field { object, .. } =
+                    std::mem::replace(&mut target.kind, ExprKind::Nil)
+                else {
+                    return Err(self.error(span, "internal error: bad smooth target"));
+                };
+                let mut property = *object;
+                let ExprKind::Field { object, name } =
+                    std::mem::replace(&mut property.kind, ExprKind::Nil)
+                else {
+                    return Err(self.error(span, "internal error: bad smooth target"));
+                };
+                Ok(StmtKind::Tween {
+                    object: *object,
+                    property: name,
+                    values,
+                })
+            }
+        }
+    }
+
+    /// A statement that is one expression: a call; a member access or a name alone is a
+    /// call without arguments (engine-api.md §20 L12).
+    fn expression_statement(&mut self, expr: Expr) -> PResult<StmtKind> {
         match &expr.kind {
             ExprKind::Call { .. } => Ok(StmtKind::Expr(expr)),
+            ExprKind::Field { .. }
+            | ExprKind::Super(_)
+            | ExprKind::Name(_)
+            | ExprKind::Global(_) => {
+                self.check_missing_parentheses(&expr)?;
+                let span = expr.span;
+                Ok(StmtKind::Expr(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(expr),
+                        args: Vec::new(),
+                        implicit: true,
+                    },
+                    span,
+                }))
+            }
             ExprKind::Binary {
                 op: BinaryOp::Eq, ..
             } => Err(self.error(
@@ -858,9 +1150,27 @@ impl Parser {
         }
     }
 
+    /// `wait 2 then`: a value right after an action on the same line.
+    fn check_missing_parentheses(&mut self, expr: &Expr) -> PResult<()> {
+        let arg = match self.peek() {
+            TokenKind::Int(n) => n.to_string(),
+            TokenKind::Float(f) => crate::value::format_float(*f),
+            TokenKind::Str(text) => format!("{text:?}"),
+            TokenKind::Ident(name) => name.clone(),
+            _ => return Ok(()),
+        };
+        let callee = short_text(expr);
+        Err(self.error_here(format!(
+            "missing parentheses: write {callee}({arg}) to call '{callee}' with a value"
+        )))
+    }
+
     fn check_target(&mut self, target: &Expr) -> PResult<()> {
         match target.kind {
-            ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => Ok(()),
+            ExprKind::Name(_)
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Global(_) => Ok(()),
             _ => Err(self.error(
                 target.span,
                 "cannot assign to this (only to a name, a field or an index)",
@@ -1080,6 +1390,7 @@ impl Parser {
                         kind: ExprKind::Call {
                             callee: Box::new(expr),
                             args,
+                            implicit: false,
                         },
                         span,
                     };
@@ -1102,7 +1413,7 @@ impl Parser {
                 }
                 TokenKind::Dot => {
                     self.advance();
-                    let name = self.expect_ident("after '.'")?;
+                    let name = self.expect_member_name("after '.'")?;
                     let span = expr.span.to(name.span);
                     expr = Expr {
                         kind: ExprKind::Field {
@@ -1151,6 +1462,7 @@ impl Parser {
             TokenKind::Ident(name) => ExprKind::Name(name),
             TokenKind::SelfKw => ExprKind::SelfRef,
             TokenKind::Super => return self.parse_super(span),
+            TokenKind::Global => return self.parse_global_ref(span),
             TokenKind::LParen => return self.parse_paren(span),
             TokenKind::LBracket => {
                 let items = self.parse_comma_list(&TokenKind::RBracket, "the list")?;
@@ -1172,10 +1484,22 @@ impl Parser {
     #[inline(never)]
     fn parse_super(&mut self, span: Span) -> PResult<Expr> {
         self.expect(&TokenKind::Dot, "after 'super' (write super.method(...))")?;
-        let name = self.expect_ident("after 'super.'")?;
+        let name = self.expect_member_name("after 'super.'")?;
         let span = span.to(name.span);
         Ok(Expr {
             kind: ExprKind::Super(name),
+            span,
+        })
+    }
+
+    /// `global.name` (engine-api.md §15.4).
+    #[inline(never)]
+    fn parse_global_ref(&mut self, span: Span) -> PResult<Expr> {
+        self.expect(&TokenKind::Dot, "after 'global' (write global.name)")?;
+        let name = self.expect_ident("after 'global.'")?;
+        let span = span.to(name.span);
+        Ok(Expr {
+            kind: ExprKind::Global(name),
             span,
         })
     }
@@ -1291,6 +1615,43 @@ impl Parser {
             return Err(ParseError);
         }
         Ok(parts)
+    }
+}
+
+/// What a `.smooth` assignment target stands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmoothBase {
+    /// `obj.p.smooth`: a smooth change of `obj.p`.
+    Property,
+    /// `camera.smooth`, `self.smooth`: a normal property named `smooth`.
+    Name,
+    /// `a[0].smooth`, `f().smooth`: an error.
+    Other,
+}
+
+fn smooth_base(target: &Expr) -> Option<SmoothBase> {
+    let ExprKind::Field { object, name } = &target.kind else {
+        return None;
+    };
+    if name.name != "smooth" {
+        return None;
+    }
+    Some(match object.kind {
+        ExprKind::Field { .. } => SmoothBase::Property,
+        ExprKind::Name(_) | ExprKind::SelfRef | ExprKind::Global(_) => SmoothBase::Name,
+        _ => SmoothBase::Other,
+    })
+}
+
+/// `a, b, c` as one list expression.
+fn pack(items: Vec<Expr>) -> Expr {
+    let span = match (items.first(), items.last()) {
+        (Some(first), Some(last)) => first.span.to(last.span),
+        _ => Span::default(),
+    };
+    Expr {
+        kind: ExprKind::List(items),
+        span,
     }
 }
 
@@ -1622,6 +1983,159 @@ print(3
         let errs = errors("x = 1 $\ny = \"abc");
         assert_eq!(errs[0], (1, "unexpected character '$'".to_owned()));
         assert!(errs.iter().any(|e| e.1.starts_with("unterminated string")));
+    }
+
+    #[test]
+    fn engine_api_forms() {
+        // Keywords as member names (L9) and `global.x`.
+        assert_eq!(
+            dump_ok("create.class.Player(\"P\", 1)\nx = find.class(\"E\")\nglobal.score += 1"),
+            "(call (. (. create class) Player) \"P\" 1)\n(= (x) ((call (. find class) \"E\")))\n\
+             (+= global.score 1)\n"
+        );
+        assert_eq!(dump_ok("super.end"), "(call! super.end)\n");
+        // Statement-level calls (L12): a member access or a name alone is a call.
+        assert_eq!(
+            dump_ok("Music.pause\nrestart\nPlayer.animation.stop\ncamera.reset()"),
+            "(call! (. Music pause))\n(call! restart)\n(call! (. (. Player animation) stop))\n\
+             (call (. camera reset))\n"
+        );
+        // Elsewhere the method is a value.
+        assert_eq!(dump_ok("f = Music.pause"), "(= (f) ((. Music pause)))\n");
+        // One target, several values (L6): kept apart in assignments, packed in declarations.
+        assert_eq!(
+            dump_ok("obj.size = 100, 500\nvar s = 1, 2\nconst K = 3, 4"),
+            "(= ((. obj size)) (100 500))\n(var s [1 2])\n(const K [3 4])\n"
+        );
+        // Smooth changes (L7).
+        assert_eq!(
+            dump_ok("InLeft.scale.smooth = 0.2, 1\nPlayer.size.smooth = 200, 100, 0.5"),
+            "(smooth InLeft scale (0.2 1))\n(smooth Player size (200 100 0.5))\n"
+        );
+        assert_eq!(
+            dump_ok("a.b.c.smooth = 1, 2\ncamera.smooth = 0.2\nself.smooth = 1"),
+            "(smooth (. a b) c (1 2))\n(= ((. camera smooth)) (0.2))\n(= ((. self smooth)) (1))\n"
+        );
+        // Globals (L10) and `static` as a name (L11).
+        assert_eq!(
+            dump_ok("global score = 0\nglobal const MAX = 1\nglobal lives: int\nstatic = 1"),
+            "(global score 0)\n(global const MAX 1)\n(global lives: int)\n(= (static) (1))\n"
+        );
+        // Event handlers (L8).
+        let text = "\
+func pressed(\"Play\")
+    go()
+end
+func collision.class(\"A\", \"B\") end
+class P
+    func pressed() end
+    func hold(\"Left\") end
+end
+";
+        let expected = "\
+handler pressed(\"Play\")
+  (call go)
+handler collision.class(\"A\" \"B\")
+class P
+  method pressed()
+  handler hold(\"Left\")
+";
+        assert_eq!(dump_ok(text), expected);
+    }
+
+    #[test]
+    fn engine_api_form_errors() {
+        assert_eq!(
+            errors("wait 2 then"),
+            vec![(
+                1,
+                "missing parentheses: write wait(2) to call 'wait' with a value".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors("a += 1, 2"),
+            vec![(
+                1,
+                "'+=' takes exactly one value (to add a list, write [a, b])".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors("a, b = 1, 2, 3"),
+            vec![(1, "assignment has 2 target(s) but 3 value(s)".to_owned())]
+        );
+        assert_eq!(
+            errors("x.p.smooth = 1"),
+            vec![(
+                1,
+                "a smooth change needs the new value and the time in seconds: \
+                 object.property.smooth = value, seconds"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(
+            errors("xs[0].smooth = 1, 2"),
+            vec![(1, "smooth works on object properties only".to_owned())]
+        );
+        assert_eq!(
+            errors("x.p.smooth, y = 1, 2"),
+            vec![(
+                1,
+                "a smooth change must be the only target of the assignment".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors("x.p.smooth += 1"),
+            vec![(
+                1,
+                "a smooth change is written with '=': object.property.smooth = value, seconds"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(
+            errors("func f()\n  func pressed(\"A\") end\nend"),
+            vec![(
+                2,
+                "event handlers are only allowed at the top level of a file or in a class"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(
+            errors("func pressed(\"A\", b) end"),
+            vec![(
+                1,
+                "an event handler takes names in quotes: func pressed(\"Name\"), found name 'b'"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(
+            errors("func collision.other(\"A\") end"),
+            vec![(
+                1,
+                "expected 'class' after 'collision.' (write func collision.class(\"Name\"))"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(
+            errors("if x then\n  global y = 1\nend"),
+            vec![(
+                2,
+                "'global' is only allowed at the top level of a file".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors("global const K"),
+            vec![(
+                1,
+                "a global constant needs a value: global const K = ...".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors("x = global"),
+            vec![(
+                1,
+                "expected '.' after 'global' (write global.name), found end of file".to_owned()
+            )]
+        );
     }
 
     #[test]

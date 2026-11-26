@@ -1,0 +1,6 @@
+# A value right after an action on the same line: the parentheses are missing.
+wait 2 then                      # expect-error: missing parentheses: write wait(2) to call 'wait' with a value
+print "hi"                       # expect-error: missing parentheses: write print("hi") to call 'print' with a value
+x = 1
+camera.zoom 2.5                  # expect-error: missing parentheses: write camera.zoom(2.5) to call 'camera.zoom' with a value
+restart x                        # expect-error: missing parentheses: write restart(x) to call 'restart' with a value

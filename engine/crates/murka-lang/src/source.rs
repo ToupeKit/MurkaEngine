@@ -6,7 +6,7 @@
 //! graph blocks.
 
 /// Identifies one loaded source (a file, or later a visual-script graph).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SourceId(pub u32);
 
 /// A point in a source.

@@ -12,28 +12,44 @@ use std::rc::Rc;
 use crate::ast::{self, Stmt, StmtKind, TypeRef};
 use crate::bytecode::{LockType, UpvalueDesc};
 use crate::diagnostic::Diagnostic;
+use crate::project::ProjectIndex;
 use crate::source::{SourceId, Span};
 
 /// What the compiler knows about the host (engine-api.md §19 item 8). The VM fills
 /// `native_classes` when engine classes and modules are registered; the host sets the rest.
-///
-/// Used in M4: `native_classes` (member clashes of script classes that extend an engine
-/// class) and `host_names`. Kept for M4.5 (optional `self`, default base class, event
-/// handlers, the project index): `default_base`, `handler_events`, `name_defining_calls`.
+/// Everything is empty by default (`murka script`), and then the language is unchanged.
 #[derive(Clone, Debug, Default)]
 pub struct HostInfo {
     /// Engine classes and engine modules by name.
     pub native_classes: HashMap<String, NativeClassInfo>,
     /// The parent of classes without `extends` (`GameObject` in games; none in
-    /// `murka script`).
+    /// `murka script`). Must name an engine class in the prelude.
     pub default_base: Option<String>,
     /// Events that `func name("A", ...)` handlers may name.
     pub handler_events: Vec<HandlerEvent>,
-    /// Calls whose string argument defines a known name (`create.Square("InLeft", ...)`).
+    /// Calls whose string argument defines a known name (`create.Square("InLeft", ...)`),
+    /// collected from every file of the project by the project index.
     pub name_defining_calls: Vec<NameDefiningCall>,
-    /// Bare names the host knows (object names): a name that is otherwise undefined is
-    /// looked up through the host at run time instead of being a compile error.
+    /// Object names the host knows by itself (`.mscn` node names): a name that is otherwise
+    /// undefined is looked up through the host at run time instead of being a compile error.
     pub host_names: HashSet<String>,
+    /// Sound names the host knows by itself (besides `load.audio("Jump", ...)` calls).
+    pub sound_names: HashSet<String>,
+    /// The engine module whose members are the sounds (`audio`): a bare sound name `Jump`
+    /// compiles to `audio.Jump` (engine-api.md §2.4). Without it, sound names are looked up
+    /// through the host-name hook like object names.
+    pub sound_module: Option<String>,
+    /// Top-level functions the host calls as scene callbacks (`ready`, `update`, `draw`,
+    /// `input`, ...). Such a function named like a built-in does not hide the built-in
+    /// (engine-api.md §20 L16); the host still finds it with [`crate::Vm::module_var`].
+    pub module_callbacks: Vec<String>,
+}
+
+impl HostInfo {
+    /// The registered engine class `name` (not an engine module).
+    pub fn engine_class(&self, name: &str) -> Option<&NativeClassInfo> {
+        self.native_classes.get(name).filter(|c| !c.module)
+    }
 }
 
 /// The members of an engine class (or engine module) as the compiler sees them.
@@ -69,14 +85,102 @@ pub struct HandlerEvent {
     pub name: String,
     pub min_filters: u8,
     pub max_filters: u8,
+    /// `func name.class("A")` (filters are class names) is allowed for this event.
+    pub by_class: bool,
+}
+
+/// A `global` declaration as other modules see it at compile time (engine-api.md §15.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlobalInfo {
+    pub is_const: bool,
+    /// The lock type as written (`int`, `enemy.Enemy`), if any.
+    pub ty: Option<String>,
+    /// Where it is declared.
+    pub source: SourceId,
+    pub span: Span,
+}
+
+impl GlobalInfo {
+    /// `global const X: int` for messages.
+    pub fn describe(&self, name: &str) -> String {
+        let mut text = String::from(if self.is_const {
+            "global const "
+        } else {
+            "global "
+        });
+        text.push_str(name);
+        if let Some(ty) = &self.ty {
+            text.push_str(": ");
+            text.push_str(ty);
+        }
+        text
+    }
+
+    /// Two declarations of one global must agree on `const` and the lock (§15.4).
+    pub fn agrees_with(&self, other: &GlobalInfo) -> bool {
+        self.is_const == other.is_const && self.ty == other.ty
+    }
+
+    /// The declarations of `global` statements at the top level of a parsed module.
+    pub fn collect(module: &ast::Module) -> Vec<(String, GlobalInfo)> {
+        module
+            .body
+            .iter()
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Global {
+                    name, is_const, ty, ..
+                } => Some((
+                    name.name.clone(),
+                    GlobalInfo {
+                        is_const: *is_const,
+                        ty: ty.as_ref().map(type_text),
+                        source: module.source,
+                        span: name.span,
+                    },
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// `enemy.Enemy` as written.
+pub(crate) fn type_text(ty: &TypeRef) -> String {
+    ty.path
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// A call such as `create.Square(...)` (path `["create", "Square"]`) whose argument number
-/// `arg` (0-based), when it is a string literal, is a known host name.
+/// `arg` (0-based), when it is a string literal, is a known host name. A path segment `"*"`
+/// matches any name (`["create", "class", "*"]` for `create.class.Player(...)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NameDefiningCall {
     pub path: Vec<String>,
     pub arg: u8,
+    pub kind: NameKind,
+}
+
+impl NameDefiningCall {
+    /// A call path written with dots (`"create.class.*"`).
+    pub fn new(path: &str, arg: u8, kind: NameKind) -> Self {
+        NameDefiningCall {
+            path: path.split('.').map(str::to_owned).collect(),
+            arg,
+            kind,
+        }
+    }
+}
+
+/// What a name-defining call names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameKind {
+    /// An object (`create.Square("InLeft", ...)`).
+    Object,
+    /// A sound (`load.audio("Jump", ...)`).
+    Sound,
 }
 
 /// Names visible to every module (the built-in prelude), in the VM's prelude order, plus
@@ -88,6 +192,10 @@ pub struct CompileEnv {
     /// Prelude names whose value is a class (usable as lock types, §5.1).
     classes: HashSet<String>,
     host: Rc<HostInfo>,
+    /// Globals declared by the other modules of the project (engine-api.md §15.4), by name.
+    globals: Rc<HashMap<String, Vec<GlobalInfo>>>,
+    /// The project index (engine-api.md §20 L1); empty for a compile without a VM.
+    project: Rc<ProjectIndex>,
 }
 
 impl CompileEnv {
@@ -137,9 +245,41 @@ impl CompileEnv {
         &self.host
     }
 
+    /// Sets the globals declared by the modules of the project (the module being compiled
+    /// may be among them; its own declarations are taken from its source).
+    pub fn with_globals(mut self, globals: Rc<HashMap<String, Vec<GlobalInfo>>>) -> Self {
+        self.globals = globals;
+        self
+    }
+
+    pub fn globals(&self) -> &HashMap<String, Vec<GlobalInfo>> {
+        &self.globals
+    }
+
     /// True if `name` is a bare name the host knows (see [`HostInfo::host_names`]).
     pub fn is_host_name(&self, name: &str) -> bool {
         self.host.host_names.contains(name)
+    }
+
+    /// Sets the project index.
+    pub fn with_project(mut self, project: Rc<ProjectIndex>) -> Self {
+        self.project = project;
+        self
+    }
+
+    pub fn project(&self) -> &ProjectIndex {
+        &self.project
+    }
+
+    /// True if `name` is a known object name: from the host or from a name-defining call
+    /// anywhere in the project (engine-api.md §2.1).
+    pub fn is_object_name(&self, name: &str) -> bool {
+        self.host.host_names.contains(name) || self.project.object_names().contains(name)
+    }
+
+    /// True if `name` is a known sound name (engine-api.md §2.4).
+    pub fn is_sound_name(&self, name: &str) -> bool {
+        self.host.sound_names.contains(name) || self.project.sound_names().contains(name)
     }
 }
 
@@ -178,15 +318,25 @@ pub(crate) struct ModuleVar {
 pub(crate) struct ModuleScope {
     pub vars: Vec<ModuleVar>,
     index: HashMap<String, u32>,
+    /// Top-level callback functions that do not hide the built-in of the same name
+    /// (engine-api.md §20 L16): they have a module variable, but bare names skip it.
+    hidden: HashMap<String, u32>,
 }
 
 impl ModuleScope {
     /// Collects every top-level name: declarations and plain assignments anywhere in the
     /// top-level code (including inside top-level `if`/`while` blocks, but not inside
     /// functions or classes).
-    pub fn collect(module: &ast::Module, diagnostics: &mut Vec<Diagnostic>) -> Self {
+    ///
+    /// A plain assignment to a name in `globals` assigns the global (engine-api.md §15.4),
+    /// so it does not make a module variable.
+    pub fn collect(
+        module: &ast::Module,
+        globals: &HashSet<String>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Self {
         let mut scope = ModuleScope::default();
-        scope.collect_block(module.source, &module.body, diagnostics);
+        scope.collect_block(module.source, &module.body, globals, diagnostics);
         scope
     }
 
@@ -195,7 +345,39 @@ impl ModuleScope {
         Some((i, &self.vars[i as usize]))
     }
 
-    fn collect_block(&mut self, source: SourceId, block: &[Stmt], diags: &mut Vec<Diagnostic>) {
+    /// Like [`ModuleScope::lookup`], but also finds hidden callback functions (for storing
+    /// the function itself).
+    pub fn lookup_declared(&self, name: &str) -> Option<(u32, &ModuleVar)> {
+        let i = *self.index.get(name).or_else(|| self.hidden.get(name))?;
+        Some((i, &self.vars[i as usize]))
+    }
+
+    pub fn is_hidden(&self, name: &str) -> bool {
+        self.hidden.contains_key(name)
+    }
+
+    /// Hides the top-level functions for which `hide` is true from bare names.
+    pub fn hide_functions(&mut self, hide: impl Fn(&str) -> bool) {
+        let names: Vec<String> = self
+            .vars
+            .iter()
+            .filter(|v| v.kind == DeclKind::Func && hide(&v.name))
+            .map(|v| v.name.clone())
+            .collect();
+        for name in names {
+            if let Some(i) = self.index.remove(&name) {
+                self.hidden.insert(name, i);
+            }
+        }
+    }
+
+    fn collect_block(
+        &mut self,
+        source: SourceId,
+        block: &[Stmt],
+        globals: &HashSet<String>,
+        diags: &mut Vec<Diagnostic>,
+    ) {
         for stmt in block {
             match &stmt.kind {
                 StmtKind::Var { name, ty, .. } => {
@@ -238,7 +420,9 @@ impl ModuleScope {
                 StmtKind::Assign { targets, .. } => {
                     for target in targets {
                         if let ast::ExprKind::Name(n) = &target.kind {
-                            self.declare(source, n, DeclKind::Assigned, target.span, diags);
+                            if !globals.contains(n) {
+                                self.declare(source, n, DeclKind::Assigned, target.span, diags);
+                            }
                         }
                     }
                 }
@@ -247,29 +431,33 @@ impl ModuleScope {
                     else_body,
                 } => {
                     for (_, body) in branches {
-                        self.collect_block(source, body, diags);
+                        self.collect_block(source, body, globals, diags);
                     }
                     if let Some(body) = else_body {
-                        self.collect_block(source, body, diags);
+                        self.collect_block(source, body, globals, diags);
                     }
                 }
                 StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
-                    self.collect_block(source, body, diags)
+                    self.collect_block(source, body, globals, diags)
                 }
                 StmtKind::Try {
                     body,
                     catch,
                     finally,
                 } => {
-                    self.collect_block(source, body, diags);
+                    self.collect_block(source, body, globals, diags);
                     if let Some(c) = catch {
-                        self.collect_block(source, &c.body, diags);
+                        self.collect_block(source, &c.body, globals, diags);
                     }
                     if let Some(f) = finally {
-                        self.collect_block(source, f, diags);
+                        self.collect_block(source, f, globals, diags);
                     }
                 }
-                StmtKind::Expr(_)
+                // Globals and handlers are not module variables.
+                StmtKind::Global { .. }
+                | StmtKind::Handler(_)
+                | StmtKind::Tween { .. }
+                | StmtKind::Expr(_)
                 | StmtKind::CompoundAssign { .. }
                 | StmtKind::Return(_)
                 | StmtKind::Break
@@ -446,6 +634,8 @@ pub(crate) enum Binding {
     /// A local of an enclosing function, captured by the closure (§4.1 rule 2).
     Upvalue(u16),
     Module(u32),
+    /// A global variable (engine-api.md §15.4); the compiler knows its declaration.
+    Global,
     Prelude(u32),
 }
 
@@ -457,15 +647,26 @@ pub(crate) struct Resolver<'e> {
     /// code: its only locals are block-scoped `for` variables and hidden slots (plain
     /// top-level assignments create module variables).
     functions: Vec<FunctionScope>,
+    /// Every global the module can see: its own and those of the other modules.
+    globals: HashSet<String>,
 }
 
 impl<'e> Resolver<'e> {
-    pub fn new(module: ModuleScope, env: &'e CompileEnv) -> Self {
+    pub fn new(module: ModuleScope, env: &'e CompileEnv, globals: HashSet<String>) -> Self {
         Resolver {
             module,
             env,
             functions: vec![FunctionScope::new()],
+            globals,
         }
+    }
+
+    pub fn is_global(&self, name: &str) -> bool {
+        self.globals.contains(name)
+    }
+
+    pub fn global_names(&self) -> impl Iterator<Item = &str> {
+        self.globals.iter().map(String::as_str)
     }
 
     pub fn env(&self) -> &'e CompileEnv {
@@ -512,7 +713,23 @@ impl<'e> Resolver<'e> {
         if let Some((i, _)) = self.module.lookup(name) {
             return Ok(Some(Binding::Module(i)));
         }
+        // Name order (engine-api.md §2.3): module names, then globals, then built-ins.
+        if self.globals.contains(name) {
+            return Ok(Some(Binding::Global));
+        }
         Ok(self.env.prelude_index(name).map(Binding::Prelude))
+    }
+
+    /// Resolves a name that is a local, a parameter or a captured variable (rule 1 of
+    /// engine-api.md §2.3), without looking further.
+    pub fn resolve_local(&mut self, name: &str) -> Result<Option<Binding>, String> {
+        let cur = self.functions.len() - 1;
+        if let Some(local) = self.functions[cur].locals.get(name) {
+            return Ok(Some(Binding::Local(local.slot)));
+        }
+        Ok(self
+            .resolve_upvalue(cur, name)?
+            .map(|(index, _)| Binding::Upvalue(index)))
     }
 
     /// Finds `name` in the functions enclosing function number `f` and makes it an upvalue of
@@ -563,7 +780,7 @@ impl<'e> Resolver<'e> {
         match binding {
             Binding::Local(_) => scope.locals.get(name).and_then(|l| l.lock.clone()),
             Binding::Upvalue(i) => scope.upvalue_lock.get(usize::from(i)).cloned().flatten(),
-            Binding::Module(_) | Binding::Prelude(_) => None,
+            Binding::Module(_) | Binding::Global | Binding::Prelude(_) => None,
         }
     }
 
@@ -597,6 +814,11 @@ impl<'e> Resolver<'e> {
             }
             return Ok(Binding::Upvalue(index));
         }
+        if self.module.is_hidden(name) {
+            return Err(format!(
+                "cannot assign to '{name}': top-level functions are constant"
+            ));
+        }
         if let Some((i, var)) = self.module.lookup(name) {
             let what = match var.kind {
                 DeclKind::Assigned | DeclKind::Var => return Ok(Binding::Module(i)),
@@ -606,6 +828,9 @@ impl<'e> Resolver<'e> {
                 DeclKind::Import | DeclKind::FromImport => "imported names are constant",
             };
             return Err(format!("cannot assign to '{name}': {what}"));
+        }
+        if self.globals.contains(name) {
+            return Ok(Binding::Global);
         }
         if self.in_function() {
             return self.declare_local(name, false, None).map(Binding::Local);
@@ -694,15 +919,23 @@ impl<'e> Resolver<'e> {
         Ok(scope.temps[i])
     }
 
-    /// "did you mean" candidate for an undefined name.
-    pub fn suggest(&self, name: &str) -> Option<String> {
-        let mut candidates: Vec<&str> = Vec::new();
+    /// "did you mean" candidate for an undefined name, also among `extra` names.
+    pub fn suggest<'a>(
+        &'a self,
+        name: &str,
+        extra: impl IntoIterator<Item = &'a str>,
+    ) -> Option<String> {
+        let mut candidates: Vec<&str> = extra.into_iter().collect();
         for f in &self.functions {
             candidates.extend(f.locals.keys().map(String::as_str));
         }
         candidates.extend(self.module.vars.iter().map(|v| v.name.as_str()));
+        candidates.extend(self.globals.iter().map(String::as_str));
         candidates.extend(self.env.prelude_names().iter().map(String::as_str));
         candidates.extend(self.env.host().host_names.iter().map(String::as_str));
+        candidates.extend(self.env.host().sound_names.iter().map(String::as_str));
+        candidates.extend(self.env.project().object_names().iter().map(String::as_str));
+        candidates.extend(self.env.project().sound_names().iter().map(String::as_str));
         suggest(name, candidates)
     }
 }
@@ -767,7 +1000,7 @@ mod tests {
     fn collect(text: &str) -> (ModuleScope, Vec<String>) {
         let module = parse(SourceId(0), text).unwrap();
         let mut diags = Vec::new();
-        let scope = ModuleScope::collect(&module, &mut diags);
+        let scope = ModuleScope::collect(&module, &HashSet::new(), &mut diags);
         (scope, diags.into_iter().map(|d| d.message).collect())
     }
 
@@ -804,7 +1037,7 @@ mod tests {
     fn local_by_default_rules() {
         let env = CompileEnv::new(["print"]);
         let (scope, _) = collect("score = 0\nconst K = 1\nfunc g() end");
-        let mut r = Resolver::new(scope, &env);
+        let mut r = Resolver::new(scope, &env, HashSet::new());
         // Top level: names are module variables.
         assert_eq!(r.resolve_assign("score"), Ok(Binding::Module(0)));
         r.begin_function();
@@ -831,7 +1064,7 @@ mod tests {
         assert_eq!(r.resolve_read("bonus"), Ok(Some(Binding::Upvalue(0))));
         assert_eq!(r.resolve_assign("bonus"), Ok(Binding::Upvalue(0)));
         assert_eq!(r.resolve_read("nothing"), Ok(None));
-        assert_eq!(r.suggest("bonsu").as_deref(), Some("bonus"));
+        assert_eq!(r.suggest("bonsu", []).as_deref(), Some("bonus"));
         // Two levels down: the middle function captures it too.
         r.begin_function();
         assert_eq!(r.resolve_read("bonus"), Ok(Some(Binding::Upvalue(0))));
@@ -854,10 +1087,34 @@ mod tests {
     }
 
     #[test]
+    fn globals_come_after_module_names_and_before_the_prelude() {
+        let env = CompileEnv::new(["print", "score"]);
+        let globals: HashSet<String> = ["score", "lives", "hp"].map(String::from).into();
+        let module = parse(SourceId(0), "var hp = 1\nlives = 2\nfunc f() end").unwrap();
+        let mut diags = Vec::new();
+        let scope = ModuleScope::collect(&module, &globals, &mut diags);
+        assert!(diags.is_empty());
+        // `lives = 2` assigns the global: no module variable.
+        assert!(scope.lookup("lives").is_none());
+        let mut r = Resolver::new(scope, &env, globals);
+        // A declared module variable hides the global.
+        assert_eq!(r.resolve_read("hp"), Ok(Some(Binding::Module(0))));
+        assert_eq!(r.resolve_read("lives"), Ok(Some(Binding::Global)));
+        // A global hides a built-in of the same name.
+        assert_eq!(r.resolve_read("score"), Ok(Some(Binding::Global)));
+        r.begin_function();
+        assert_eq!(r.resolve_assign("lives"), Ok(Binding::Global));
+        // A local hides it.
+        r.declare_local("lives", false, None).unwrap();
+        assert_eq!(r.resolve_read("lives"), Ok(Some(Binding::Local(1))));
+        assert_eq!(r.suggest("livse", []).as_deref(), Some("lives"));
+    }
+
+    #[test]
     fn block_locals_shadow_and_restore() {
         let env = CompileEnv::new(["print"]);
         let (scope, _) = collect("i = 0");
-        let mut r = Resolver::new(scope, &env);
+        let mut r = Resolver::new(scope, &env, HashSet::new());
         // Top level: a `for` variable is a local of the module's code and shadows `i`.
         let (slot, prev) = r.declare_block_local("i").unwrap();
         assert_eq!(slot, 1);
@@ -879,7 +1136,7 @@ mod tests {
     fn constants_stay_constant_through_closures() {
         let env = CompileEnv::new(Vec::<String>::new());
         let (scope, _) = collect("");
-        let mut r = Resolver::new(scope, &env);
+        let mut r = Resolver::new(scope, &env, HashSet::new());
         r.begin_function();
         r.declare_local("k", true, None).unwrap();
         r.begin_function();

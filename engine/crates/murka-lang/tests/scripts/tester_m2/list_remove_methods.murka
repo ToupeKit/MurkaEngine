@@ -1,12 +1,12 @@
 l = [1, 2, 3]
-print(l.remove_at(-1), l.remove(2), l.remove(99), l)    # expect: 3 true false [1]
+print(l.removeAt(-1), l.remove(2), l.remove(99), l)    # expect: 3 true false [1]
 m = [1, 2, 2]
 m.remove(2)
-print(m, m.contains(2), m.index_of(2), m.index_of(5))    # expect: [1, 2] true 1 nil
+print(m, m.contains(2), m.indexOf(2), m.indexOf(5))    # expect: [1, 2] true 1 nil
 n = [1, [2]]
-print(n.contains([2]), n.index_of([2]), [1.0].contains(1), [1].index_of(1.0))
+print(n.contains([2]), n.indexOf([2]), [1.0].contains(1), [1].indexOf(1.0))
 # expect: false nil true 0
-print([].remove(1), [].index_of(1), [].contains(1))    # expect: false nil false
+print([].remove(1), [].indexOf(1), [].contains(1))    # expect: false nil false
 x = [1, 2, 3]
 print(x.pop(), x.pop(), x.pop())    # expect: 3 2 1
 x.pop()    # expect-runtime-error: list.pop() on an empty list

@@ -240,7 +240,7 @@ dt = min(real_dt, 0.1 s)                       # no giant steps after a pause or
 
 2. PHYSICS   accumulator += dt
              while accumulator >= fixed_dt and steps < max_steps (5):
-                 call physics_update(fixed_dt) in tree order
+                 call physicsUpdate(fixed_dt) in tree order
                  push transforms of script-moved bodies to Box2D (teleport)
                  world.step(fixed_dt, sub_steps = 4)
                  pull moved body transforms back into nodes (Box2D body move events)

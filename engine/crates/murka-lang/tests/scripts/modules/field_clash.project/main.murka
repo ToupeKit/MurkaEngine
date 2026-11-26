@@ -1,4 +1,4 @@
 import "base"
 class Child extends base.Base   # expect-runtime-error: field 'hp' is already declared in class Base
-    hp = 2
+    var hp = 2
 end

@@ -1,0 +1,32 @@
+global g = 1
+func f()
+    var g = 5
+    g += 1
+    return [g, global.g]
+end
+print(f())
+# expect: [6, 1]
+for g in [7, 8] do
+    print(g)
+end
+print(g)
+# expect: 7
+# expect: 8
+# expect: 1
+class A
+    var g = 5
+    func f() return [g, global.g] end
+end
+print(A().f())
+# expect: [5, 1]
+global x = [1]
+global.x[0] += 5
+x[0] += 1
+print(x)
+# expect: [7]
+global y: float = 1
+print(y, type(y))
+# expect: 1.0 float
+global z: int
+print(z)
+# expect: 0

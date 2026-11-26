@@ -6,6 +6,6 @@ print("абв".find("в"), "абв".find(""), "абв".find("г"))    # expect: 
 print("é" * 3, "ab" * 0, len("é" * 3))    # expect: ééé  3
 print("в" in "Привет", "ж" in "Привет")    # expect: true false
 print("Привет"[0] + "!", "😀" + "😀")    # expect: П! 😀😀
-print("ab".starts_with(""), "".ends_with(""), "a".starts_with("ab"), "abc".ends_with("bc"))
+print("ab".startsWith(""), "".endsWith(""), "a".startsWith("ab"), "abc".endsWith("bc"))
 # expect: true true false true
 print("  x y\t\n".trim() + "|")    # expect: x y|

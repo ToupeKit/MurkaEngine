@@ -22,7 +22,13 @@
 //! built-in methods, `Error`), classes with inheritance and `super`, type locks,
 //! `try`/`catch`/`finally`/`throw`, the call depth limit, the script timeout, modules and
 //! imports (§13), and the native interface for the engine (§24: engine classes and modules,
-//! host objects, parts and host hooks, see [`vm::NativeClassDesc`]).
+//! host objects, parts and host hooks, see [`vm::NativeClassDesc`]). M4.5 (part A) adds the
+//! language forms of the engine API (`docs/engine-api.md` §20): camelCase core names,
+//! statement-level calls without `()`, one-target multi-value lists, `.smooth` changes,
+//! event handler tables, keywords as member names, and `global` variables. M4.5 (part B) adds
+//! the [`ProjectIndex`] over every file of a project, known object and sound names, optional
+//! `self`, the host's default base class, class-body property lines and callbacks that never
+//! hide built-ins (see [`HostInfo`]).
 
 #![forbid(unsafe_code)]
 
@@ -38,6 +44,7 @@ pub mod map;
 mod methods;
 pub mod ops;
 pub mod parser;
+pub mod project;
 mod resolver;
 pub mod source;
 mod stdlib;
@@ -45,7 +52,7 @@ pub mod token;
 pub mod value;
 pub mod vm;
 
-pub use bytecode::LockType;
+pub use bytecode::{HandlerFilter, HandlerProto, LockType};
 pub use compiler::compile;
 pub use diagnostic::{
     Diagnostic, MurkaError, ScriptError, Severity, TraceEntry, render_diagnostics,
@@ -56,12 +63,16 @@ pub use io::{
     StdoutSink,
 };
 pub use parser::parse;
-pub use resolver::{CompileEnv, HandlerEvent, HostInfo, NameDefiningCall, NativeClassInfo};
+pub use project::ProjectIndex;
+pub use resolver::{
+    CompileEnv, GlobalInfo, HandlerEvent, HostInfo, NameDefiningCall, NameKind, NativeClassInfo,
+};
 pub use source::{SourceFile, SourceId, SourceLoc, SourceMap, Span};
 pub use value::{GcRef, Value};
 pub use vm::{
-    CALLBACK_NAMES, HostNameHook, NativeClassDesc, NativeConstructFailed, NativeFn, NativeHooks,
-    NativeMethod, NativeOp, NativeProperty, NativeRef, RootHandle, RuntimeError, Vm, VmConfig,
+    CALLBACK_NAMES, EventHandler, HostNameHook, NativeClassDesc, NativeConstructFailed, NativeFn,
+    NativeHooks, NativeMethod, NativeOp, NativeProperty, NativeRef, RootHandle, RuntimeError, Vm,
+    VmConfig,
 };
 
 /// Version of this crate (shared by the whole workspace).
