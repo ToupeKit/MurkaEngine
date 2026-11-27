@@ -1,0 +1,520 @@
+//! API documentation of every built-in (`docs/murkapl.md` §22.1): one [`Doc`] per native
+//! function, module, method, property and handler event, with how to write it, what it does
+//! and an example. The tables live next to the code that registers the natives (the core
+//! library here, the engine bindings in `murka-core`), and a test of each crate checks that
+//! every registered native has an entry ([`crate::Vm::undocumented`]).
+//!
+//! Errors use the docs **only when they are built** (wrong argument count or type, calling a
+//! module, an unknown member, an undefined name): nothing here runs on the VM's hot path.
+//! The editor (M13) can reuse the same index for autocomplete and tooltips.
+
+use std::collections::HashMap;
+
+/// Most hint lines shown under one error (usage, variants, example and notes together).
+pub const MAX_HINT_LINES: usize = 6;
+
+/// What a documented name is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocKind {
+    /// A function in the prelude or in a module (`print`, `math.round`, `create.Text`).
+    Function,
+    /// A method of a value or an object (`list.push`, `GameObject.move`).
+    Method,
+    /// A property (`GameObject.alpha`, `camera.zoom`).
+    Property,
+    /// A module (`math`, `create`): its usage lists its main members.
+    Module,
+    /// An event handler form (`func pressed("Name")`).
+    Handler,
+    /// A constant or a value in the prelude (`math.pi`, `dynamic`).
+    Constant,
+    /// How to write a kind of argument, by parameter name (`param.color`): its summary is
+    /// shown as a note when an argument of that name is wrong or split into several values.
+    Param,
+    /// A common mistake (a habit from another language): `mistake.<scope>.<word>`, where the
+    /// scope is `name` (an undefined bare name), a built-in type (`list`, `string`, `map`), a
+    /// module (`math`) or an engine class (`GameObject`). The usage is the right way to write
+    /// it and the summary says what to do; errors about `word` in that scope show them
+    /// instead of a "did you mean" guess (`x.length` → "use len(x)").
+    Mistake,
+}
+
+/// The documentation of one name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Doc {
+    /// The qualified name: `print`, `math.round`, `list.push`, `string.upper`, `create.Text`,
+    /// `GameObject.alpha`, `Texture.scale`, `handler.pressed`.
+    pub name: &'static str,
+    pub kind: DocKind,
+    /// How to write it: `random.int(min, max)`, `obj.alpha = percent`. The parameter names
+    /// of a function are read from here (`argument 5 (color)`).
+    pub usage: &'static str,
+    /// A few words: "whole number from min to max".
+    pub summary: &'static str,
+    /// One line of real code.
+    pub example: &'static str,
+    /// Other names shown under "usage:" with this one: a module lists its main members.
+    pub variants: &'static [&'static str],
+    /// Shown as `note: ...` lines.
+    pub notes: &'static [&'static str],
+    /// Words a beginner may write instead (`opacity` for `alpha`), for "did you mean".
+    pub aliases: &'static [&'static str],
+    /// For a [`DocKind::Param`]: beginners often write this kind of argument as several
+    /// values (a color as three numbers), so the note is shown when a call of a function
+    /// with such a parameter has too many arguments.
+    pub split: bool,
+}
+
+impl Doc {
+    const fn new(
+        name: &'static str,
+        kind: DocKind,
+        usage: &'static str,
+        summary: &'static str,
+        example: &'static str,
+    ) -> Doc {
+        Doc {
+            name,
+            kind,
+            usage,
+            summary,
+            example,
+            variants: &[],
+            notes: &[],
+            aliases: &[],
+            split: false,
+        }
+    }
+
+    pub const fn function(
+        name: &'static str,
+        usage: &'static str,
+        summary: &'static str,
+        example: &'static str,
+    ) -> Doc {
+        Doc::new(name, DocKind::Function, usage, summary, example)
+    }
+
+    pub const fn method(
+        name: &'static str,
+        usage: &'static str,
+        summary: &'static str,
+        example: &'static str,
+    ) -> Doc {
+        Doc::new(name, DocKind::Method, usage, summary, example)
+    }
+
+    pub const fn property(
+        name: &'static str,
+        usage: &'static str,
+        summary: &'static str,
+        example: &'static str,
+    ) -> Doc {
+        Doc::new(name, DocKind::Property, usage, summary, example)
+    }
+
+    pub const fn constant(
+        name: &'static str,
+        usage: &'static str,
+        summary: &'static str,
+        example: &'static str,
+    ) -> Doc {
+        Doc::new(name, DocKind::Constant, usage, summary, example)
+    }
+
+    pub const fn handler(
+        name: &'static str,
+        usage: &'static str,
+        summary: &'static str,
+        example: &'static str,
+    ) -> Doc {
+        Doc::new(name, DocKind::Handler, usage, summary, example)
+    }
+
+    /// How to write the arguments called `param` (the name is `param.<param>`).
+    pub const fn param_note(name: &'static str, note: &'static str) -> Doc {
+        Doc::new(name, DocKind::Param, "", note, "")
+    }
+
+    /// A common mistake (see [`DocKind::Mistake`]): `name` is `mistake.<scope>.<word>`,
+    /// `usage` the right way to write it, `summary` what to do instead ("use len(list)").
+    pub const fn mistake(
+        name: &'static str,
+        usage: &'static str,
+        summary: &'static str,
+        example: &'static str,
+    ) -> Doc {
+        Doc::new(name, DocKind::Mistake, usage, summary, example)
+    }
+
+    /// A module; `variants` are the members its usage shows.
+    pub const fn module(
+        name: &'static str,
+        summary: &'static str,
+        example: &'static str,
+        variants: &'static [&'static str],
+    ) -> Doc {
+        Doc {
+            variants,
+            ..Doc::new(name, DocKind::Module, name, summary, example)
+        }
+    }
+
+    pub const fn variants(self, variants: &'static [&'static str]) -> Doc {
+        Doc { variants, ..self }
+    }
+
+    pub const fn notes(self, notes: &'static [&'static str]) -> Doc {
+        Doc { notes, ..self }
+    }
+
+    pub const fn aliases(self, aliases: &'static [&'static str]) -> Doc {
+        Doc { aliases, ..self }
+    }
+
+    /// See [`Doc::split`].
+    pub const fn often_split(self) -> Doc {
+        Doc {
+            split: true,
+            ..self
+        }
+    }
+
+    /// The last part of the name (`round` for `math.round`).
+    pub fn member(&self) -> &'static str {
+        self.name.rsplit('.').next().unwrap_or(self.name)
+    }
+
+    /// The parameter names in the usage (`["name", "x", "y"]` for `create.Square(name, x,
+    /// y, ...)`), without default values; empty when the usage has no parentheses.
+    pub fn params(&self) -> Vec<&'static str> {
+        let usage = self.usage;
+        let (Some(open), Some(close)) = (usage.find('('), usage.rfind(')')) else {
+            return Vec::new();
+        };
+        if close <= open {
+            return Vec::new();
+        }
+        usage[open + 1..close]
+            .split(',')
+            .map(|p| p.split('=').next().unwrap_or("").trim())
+            .map(|p| p.trim_start_matches('[').trim_end_matches(']').trim())
+            .filter(|p| !p.is_empty())
+            .collect()
+    }
+
+    /// The name of parameter `n` (1-based); a trailing `...` parameter covers the rest.
+    pub fn param(&self, n: usize) -> Option<&'static str> {
+        let params = self.params();
+        match params.get(n.checked_sub(1)?) {
+            Some(p) if *p != "..." => Some(p),
+            _ => params
+                .iter()
+                .rev()
+                .find(|p| **p != "...")
+                .filter(|_| params.last() == Some(&"..."))
+                .copied(),
+        }
+    }
+}
+
+/// Every documented name, by qualified name. Later tables replace earlier entries of the
+/// same name.
+#[derive(Clone, Debug, Default)]
+pub struct DocIndex {
+    by_name: HashMap<&'static str, &'static Doc>,
+}
+
+impl DocIndex {
+    pub fn add(&mut self, docs: &'static [Doc]) {
+        for doc in docs {
+            self.by_name.insert(doc.name, doc);
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&'static Doc> {
+        self.by_name.get(name).copied()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_name.is_empty()
+    }
+
+    /// Every entry, sorted by name (for the editor and for tests).
+    pub fn all(&self) -> Vec<&'static Doc> {
+        let mut docs: Vec<&'static Doc> = self.by_name.values().copied().collect();
+        docs.sort_by_key(|d| d.name);
+        docs
+    }
+
+    /// The entries directly under `prefix` (`math` → `math.round`, `math.pi`, ...), sorted.
+    pub fn members(&self, prefix: &str) -> Vec<&'static Doc> {
+        let mut docs: Vec<&'static Doc> = self
+            .by_name
+            .values()
+            .copied()
+            .filter(|d| {
+                d.name
+                    .strip_prefix(prefix)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(|rest| !rest.contains('.'))
+            })
+            .collect();
+        docs.sort_by_key(|d| d.name);
+        docs
+    }
+
+    /// The documented mistake `word` in `scope` (see [`DocKind::Mistake`]).
+    pub fn mistake(&self, scope: &str, word: &str) -> Option<&'static Doc> {
+        self.get(&format!("mistake.{scope}.{word}"))
+            .filter(|d| d.kind == DocKind::Mistake)
+    }
+
+    /// The hint lines for `name` (see [`usage_hints`]); empty when it has no entry.
+    pub fn hints(&self, name: &str) -> Vec<String> {
+        self.get(name)
+            .map(|d| usage_hints(self, d))
+            .unwrap_or_default()
+    }
+}
+
+/// `usage:` (one line, or the variants as a list with their summaries), `example:` and the
+/// notes, at most [`MAX_HINT_LINES`] lines.
+pub fn usage_hints(index: &DocIndex, doc: &Doc) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut shown: Vec<&Doc> = Vec::new();
+    if doc.kind != DocKind::Module {
+        shown.push(doc);
+    }
+    shown.extend(doc.variants.iter().filter_map(|v| index.get(v)));
+    if shown.len() == 1 {
+        lines.push(format!("usage: {}", shown[0].usage));
+    } else if !shown.is_empty() {
+        lines.push("usage:".to_owned());
+        lines.extend(listed(&shown[..shown.len().min(3)]));
+    }
+    lines.extend(example_lines(doc.example));
+    lines.extend(doc.notes.iter().map(|n| format!("note: {n}")));
+    lines.truncate(MAX_HINT_LINES);
+    lines
+}
+
+/// `example: code`, or `example:` and the indented lines of an example that spans several
+/// lines (`func draw()` ... `end`).
+pub fn example_lines(example: &str) -> Vec<String> {
+    if example.is_empty() {
+        return Vec::new();
+    }
+    if !example.contains('\n') {
+        return vec![format!("example: {example}")];
+    }
+    let mut lines = vec!["example:".to_owned()];
+    lines.extend(example.lines().map(|l| format!("  {l}")));
+    lines
+}
+
+/// The hint lines of a documented mistake: the right usage, the example and the notes.
+pub fn mistake_hints(doc: &Doc) -> Vec<String> {
+    let mut lines = vec![format!("usage: {}", doc.usage)];
+    lines.extend(example_lines(doc.example));
+    lines.extend(doc.notes.iter().map(|n| format!("note: {n}")));
+    lines.truncate(MAX_HINT_LINES);
+    lines
+}
+
+/// Hints for a wrong call of `doc`: its usage and example, then the notes about the
+/// parameters (`param.color`): of `bad_param`, or of every parameter when too many values
+/// were given (a color written as three numbers, `RGB(255, 0, 0)` split up).
+pub fn call_hints(
+    index: &DocIndex,
+    doc: &Doc,
+    too_many: bool,
+    bad_param: Option<&str>,
+) -> Vec<String> {
+    let mut lines = usage_hints(index, doc);
+    let params = doc.params();
+    let wanted: Vec<&str> = match bad_param {
+        Some(p) => vec![p],
+        None if too_many => params,
+        None => Vec::new(),
+    };
+    let mut notes: Vec<String> = Vec::new();
+    for p in wanted {
+        let doc = index.get(&format!("param.{p}"));
+        if let Some(d) = doc.filter(|d| bad_param.is_some() || d.split) {
+            let note = format!("note: {}", d.summary);
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
+    }
+    // The parameter notes matter more than the doc's own notes: keep them within the cap.
+    let room = MAX_HINT_LINES.saturating_sub(notes.len());
+    lines.truncate(room.max(1));
+    lines.extend(notes);
+    lines.truncate(MAX_HINT_LINES);
+    lines
+}
+
+/// Hints for close matches of a misspelled name: the usage of each (with its summary) and
+/// the example of the best one.
+pub fn suggestion_hints(docs: &[&Doc]) -> Vec<String> {
+    match docs {
+        [] => Vec::new(),
+        [one] => {
+            let mut lines = vec![format!("usage: {}", one.usage)];
+            lines.extend(example_lines(one.example));
+            lines.truncate(MAX_HINT_LINES);
+            lines
+        }
+        many => {
+            let mut lines = vec!["usage:".to_owned()];
+            lines.extend(listed(&many[..many.len().min(3)]));
+            lines.extend(example_lines(many[0].example));
+            lines.truncate(MAX_HINT_LINES);
+            lines
+        }
+    }
+}
+
+/// `  usage   # summary` lines with the comments lined up.
+fn listed(docs: &[&Doc]) -> Vec<String> {
+    let width = docs.iter().map(|d| d.usage.len()).max().unwrap_or(0);
+    docs.iter()
+        .map(|d| {
+            if d.summary.is_empty() {
+                format!("  {}", d.usage)
+            } else {
+                format!("  {:width$}  # {}", d.usage, d.summary)
+            }
+        })
+        .collect()
+}
+
+/// Up to three candidates close to `name` (closest first; ties in candidate order), also
+/// those whose doc lists `name` as an alias (`opacity` → `alpha`).
+pub fn close_matches<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+    alias_of: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
+    let limit = crate::resolver::max_suggestion_distance(name);
+    let mut found: Vec<(usize, usize, &'a str)> = Vec::new();
+    for (i, candidate) in candidates.into_iter().enumerate() {
+        if candidate == name || found.iter().any(|f| f.2 == candidate) {
+            continue;
+        }
+        let d = crate::resolver::edit_distance(name, candidate);
+        if alias_of(candidate) {
+            found.push((0, i, candidate));
+        } else if d <= limit || candidate.eq_ignore_ascii_case(name) {
+            found.push((d, i, candidate));
+        }
+    }
+    found.sort();
+    found.into_iter().take(3).map(|(_, _, c)| c).collect()
+}
+
+/// The hint lines of a wrong smooth change (`docs/engine-api.md` §8).
+pub(crate) fn smooth_hints() -> Vec<String> {
+    [
+        "usage: object.property.smooth = new value, seconds",
+        "example: Button.alpha.smooth = 0, 0.5        # fade out in half a second",
+        "note: for two values the time comes last: Player.xy.smooth = 100, 200, 1",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// `'a', 'b' or 'c'`.
+pub fn quoted_list(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static DOCS: &[Doc] = &[
+        Doc::module(
+            "random",
+            "random numbers",
+            "var n = random.int(100, 400)",
+            &["random.int", "random.float"],
+        ),
+        Doc::function(
+            "random.int",
+            "random.int(min, max)",
+            "whole number from min to max",
+            "var n = random.int(1, 6)",
+        ),
+        Doc::function(
+            "random.float",
+            "random.float()",
+            "number from 0 to 1",
+            "var f = random.float()",
+        ),
+        Doc::function(
+            "print",
+            "print(value, ...)",
+            "shows values",
+            "print(\"hi\")",
+        ),
+    ];
+
+    fn index() -> DocIndex {
+        let mut i = DocIndex::default();
+        i.add(DOCS);
+        i
+    }
+
+    #[test]
+    fn params_come_from_the_usage() {
+        let i = index();
+        let int = i.get("random.int").unwrap();
+        assert_eq!(int.params(), ["min", "max"]);
+        assert_eq!(int.param(2), Some("max"));
+        assert_eq!(int.param(3), None);
+        let print = i.get("print").unwrap();
+        assert_eq!(print.param(1), Some("value"));
+        assert_eq!(print.param(7), Some("value"));
+        assert!(i.get("random").unwrap().params().is_empty());
+    }
+
+    #[test]
+    fn module_hints_list_the_variants() {
+        let i = index();
+        assert_eq!(
+            i.hints("random"),
+            [
+                "usage:",
+                "  random.int(min, max)  # whole number from min to max",
+                "  random.float()        # number from 0 to 1",
+                "example: var n = random.int(100, 400)",
+            ]
+        );
+        assert_eq!(
+            i.hints("random.int"),
+            [
+                "usage: random.int(min, max)",
+                "example: var n = random.int(1, 6)"
+            ]
+        );
+        let members: Vec<&str> = i.members("random").iter().map(|d| d.name).collect();
+        assert_eq!(members, ["random.float", "random.int"]);
+    }
+
+    #[test]
+    fn close_matches_use_distance_and_aliases() {
+        let names = ["jump", "move", "alpha", "isTouching"];
+        assert_eq!(close_matches("jmup", names, |_| false), ["jump"]);
+        assert_eq!(close_matches("opacity", names, |c| c == "alpha"), ["alpha"]);
+        assert!(close_matches("zzzzzz", names, |_| false).is_empty());
+        assert_eq!(quoted_list(&["a", "b", "c"]), "'a', 'b' or 'c'");
+    }
+}

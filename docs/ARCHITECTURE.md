@@ -118,11 +118,11 @@ This replaces the planned layout in `CLAUDE.md` (that section is updated to matc
 
 | Crate | Owns | Must not contain |
 |-------|------|------------------|
-| `murka-lang` | Everything about MurkaPL: tokens, AST, compiler, bytecode, VM, GC, diagnostics, core library (`print`, `math`, strings, lists, maps), native interface types. Generic over the host type. | Any engine concept (nodes, files on disk, GL). Source loading goes through a `SourceLoader` trait. |
+| `murka-lang` | Everything about MurkaPL: tokens, AST, compiler, bytecode, VM, GC, diagnostics, core library (`print`, `math`, strings, lists, maps), native interface types, the API docs index (`docs.rs`: `Doc`/`DocIndex`, the core library's tables; used by error hints and later the editor's autocomplete, `murkapl.md` §22.1). Generic over the host type. | Any engine concept (nodes, files on disk, GL). Source loading goes through a `SourceLoader` trait. |
 | `murka-box2d-sys` | Box2D C sources, `build.rs` (cc), raw `extern "C"` bindings. | Any safe API or engine types. |
 | `murka-physics` | Safe Box2D API: `PhysicsWorld`, body/shape handles, unit conversion, event collection, debug-draw callbacks into plain data. | Scene tree or script knowledge. |
 | `murka-audio` | Decoders, `Sound` / `Music` data, `Mixer` (pure function of commands → samples), lock-free command and event queues, music streaming worker thread. | Device output (AAudio, ALSA). Backends live in platform crates and call `Mixer::render`. |
-| `murka-core` | `Engine` (game loop), `SceneTree`, node kinds, class registry, `.mscn` and value syntax (parse/write), project manifest, `Vfs` trait + `DirVfs`, resource manager (PNG/JPEG decoding, fonts and glyph atlas via fontdue, texture metadata), input model, save store, MurkaPL bindings, `DrawList` production. | GL calls, windowing, JNI, device audio. |
+| `murka-core` | `Engine` (game loop), `SceneTree`, node kinds, class registry, `.mscn` and value syntax (parse/write), project manifest, `Vfs` trait + `DirVfs`, resource manager (PNG/JPEG decoding, fonts and glyph atlas via fontdue, texture metadata), input model, save store, MurkaPL bindings and the engine API docs table (`script/docs.rs`), `DrawList` production. | GL calls, windowing, JNI, device audio. |
 | `murka-render` | `Renderer`: GL resources, shader programs, sprite batcher, texture upload from `murka-core`'s texture store, context-loss recovery. | Game logic. It only consumes a `DrawList`. |
 | `murka-runtime` | `Player`: creates the `Engine` from a project (VFS + manifest), owns the `Renderer`, frame timing, pause/resume, surface lifecycle, error overlay policy; the `Platform` trait that hosts implement (log sink, quit request, save directory, display metrics). | Platform APIs (no JNI, no winit). |
 | `murka-android` | `cdylib` named `murka`: JNI functions for the player and the editor, AAudio output backend, `ApkAssetVfs` (AAssetManager), GL function loader, logcat output, panic → Java exception conversion. | Engine logic (it only adapts). |
@@ -996,6 +996,10 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
 | 32-bit runtime | Test binaries for `armv7-linux-androideabi` built with `cargo ndk` and run on a device or emulator through `adb shell` (when a device is available): at least `murka-lang` and `murka-physics` suites. | |
 | Android | Manual smoke checklist per milestone (start, rotate, pause/resume, context loss, back, audio after headphone change), later instrumentation tests by the android-expert. | `android/` |
 
+Error messages are tested as full rendered snapshots (`murka-lang/tests/m85_hints.rs`,
+`murka-core/tests/m85_hints.rs`); the same files assert that every registered native has API
+docs (`Vm::undocumented()` is empty).
+
 Tests must be deterministic: fixed `dt`, seeded random, no real sleeps, no network.
 
 ---
@@ -1103,6 +1107,7 @@ has a concrete demo or test.
 | M6 | **Desktop window and objects** (done): winit/glutin, `murka-render` (batcher, textures, premultiplied alpha), `GameObject` drawing (shapes, textures, alpha, color, rounding, `fixed`), `camera` module, stretch modes, per-frame `draw()` with `draw.*`, `screen.*`; `murka run --screenshot` for tests without a display. | `murka run examples/hello` shows objects moved by a script, in GL 3.3 and `--gles`. |
 | M7 | **Android bring-up** (built; device checks pending): `murka-android`, Gradle `player-core` + `player`, GLSurfaceView, `ApkAssetVfs`, GL loader, lifecycle, context loss, logcat, `device.*`/`hardware.*`/`screen.dpi`, `game.fpsLimit`. | The same example runs on arm64-v8a and armeabi-v7a devices; survives pause/resume and rotation. |
 | M8 | **Input** (built; device checks pending): touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `touch` module, `pressed`/`hold`/`released` handlers, `input(event)`, `murka run --input`. | Two-button example on device; headless tests with injected touches. |
+| M8.5 | **Beginner error hints** (done): API docs for every native (`usage`, summary, example, notes), `usage:`/`example:`/`note:` lines under compile and runtime errors, compile-time arity/module/member checks, `xy.smooth`. | Snapshot tests of rendered messages; doc coverage test. |
 | M9 | **Text**: fontdue, glyph atlas, `Text` objects, `load.font`, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
 | M10 | **Physics**: `murka-box2d-sys` on all three targets, `murka-physics`, body types on `GameObject`, automatic rectangle shapes (circles for `create.Circle`), rounding, gravity percent, `jump`, `move` with collisions, `isTouching`, `isGrounded`/`groundCheck`, `collision` handlers, fixed-step sync, debug draw. (Exact texture outlines: right after v1, decision E10.) | Platformer example (jump on platforms) on device (both ABIs); headless physics tests. |
 | M11 | **Audio**: decoders, mixer, music streaming, cpal and AAudio backends, `load.audio`, `audio` module, named sounds. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |

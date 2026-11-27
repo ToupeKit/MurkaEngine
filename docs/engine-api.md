@@ -323,10 +323,13 @@ another object uses the same picture.
 | `rounding` | 0 or more pixels | |
 
 Your rule: "error in the editor, in the game return 0 for negative values and 100 for 101 and
-above". Proposal: the **code editor** marks a value that is out of range when it is written as a
-number in the code (`NameObj.alpha = 150` is a compile error). While the game **runs** (editor runs
-and exported games alike), values are **clamped**: `alpha -= 10` at 5 gives 0, `alpha += 70` at 60
-gives 100. This way a fade-out loop never crashes. [compile check M5, clamping M6]
+above". The **code editor** marks a value that is out of range when it is written as a number in
+the code (`NameObj.alpha = 150` is a compile error). While the game **runs**, a value computed out
+of range is a **run-time error in the editor and in desktop runs** (`murka run`, which stop at the
+first error: "alpha must be 0 to 100, got 500", with the usage), and it is **clamped in an
+exported game** (which goes on after errors): `alpha -= 10` at 5 gives 0, `alpha += 70` at 60
+gives 100, so a shipped game never crashes on it. [compile check M5, clamping M6, errors in the
+editor M8.5]
 
 ### 4.4 Colors
 
@@ -335,7 +338,7 @@ NameText.color = 255, 255, 255            # RGB
 NameText.color = 255, 0, 0, 50            # RGBA, alpha 0-100
 TextKrutoy.color = "#32a836"              # HEX, in quotes
 draw.rect(100, 100, 200, 30, RGBA(0, 255, 0, 100))
-Text.color.r += 100                       # clamped to 255
+Text.color.r += 100                       # error in the editor, clamped to 255 in a game
 ```
 
 **Changed:** `#32a836` must be written in quotes, `"#32a836"`, because `#` starts a comment in
@@ -1347,6 +1350,57 @@ are marked **open**):
   the whole screen, cutouts included. **Open:** `screen.safeArea` or similar.
 - **Tests and `murka run --input FILE`** (`ARCHITECTURE.md` §14) inject fingers in screen
   coordinates; `Game::press`/`tap` by name still work.
+
+## 22.4 Implementation notes (M8.5: errors show usage)
+
+- **Errors show how to write it.** Every engine module, module function, object property and
+  method and handler event is documented in `murka-core` `script/docs.rs` (usage, a short
+  description, one example, optional notes and aliases); errors print a `usage:` line (or the
+  module's main members), an `example:` and notes (`murkapl.md` §22.1):
+
+  ```
+  main.murka:17:1: error: create.Text() takes 6 arguments but 8 were given
+    usage: create.Text(name, x, y, scale, color, text)
+    example: create.Text("Score", 0, 300, 1, RGB(255, 255, 255), "Score: 0")
+    note: a color is one value: RGB(255, 255, 255), RGBA(255, 0, 0, 50) or "#ffffff"
+  ```
+- Wrong arguments name the argument: "argument 5 (color) of create.Text() must be a color, got
+  int"; unknown properties suggest the right one also for common other words ("GameObject has no
+  property 'opacity' (did you mean 'alpha'?)").
+- Argument counts of engine module functions, unknown members of the modules whose members are
+  all known (`camera`, `game`, `draw`, ...) and calls of a module (`create("A")`) are compile
+  errors, so `murka check` finds them.
+- **`xy.smooth = x, y, seconds`** works (§8): it runs as two smooth changes of `x` and `y`, so a
+  later `x.smooth` replaces only the x part. `camera.offset.smooth = x, y, seconds` and
+  `size.smooth = w, h, seconds` already worked; their number literals are range-checked (L15).
+- **`color.smooth`** takes a color value as the target, like `color =` does:
+  `A.color.smooth = RGB(255, 0, 0), 0.5`, `A.color.smooth = "#ff0000", 1`, or 3 or 4 numbers
+  (`255, 0, 0, 0.5` keeps the alpha). A property that cannot change smoothly says so before
+  its values are looked at ("'name' cannot change smoothly", with the list of those that
+  can); a wrong new value or time names the property and shows the usage.
+- **Out-of-range values at run time** (§4.3): with `GameConfig::stop_on_error` (the editor,
+  `murka run`, `murka run --headless` without `--continue-on-error`) a script that sets a ranged
+  property (`alpha`, `size`, `rounding`, `color` and its channels, `RGB()`/`RGBA()`, the
+  targets of a smooth change, `game.timeScale`, `camera.zoom`, ...) out of its range gets a
+  run-time error with the usage; an exported game (continue on error) clamps silently.
+  Values written by the engine itself (smooth changes in progress, `.mscn` files) are
+  always clamped.
+- **More usage hints**: wrong values of `camera.*` and `game.*` properties ("camera.zoom needs
+  a number, found string" + usage), `A.color = "red"` (the forms a color can have; colors
+  have no names), pairs ("'xy' needs two numbers, got 3 values", never "found list" for
+  `A.xy = 1, 2, 3`), `create.class("P", 0, 0)` ("create.class is not a function: the class
+  name goes after the dot", example `create.class.P("P", 0, 0)`). The internal helper
+  classes are named as scripts write them (`create.shape has no method 'Triangle'`, with
+  its members); an unknown member of a class with up to 3 documented members lists them.
+- **Engine callbacks with wrong parameters** are compile errors with the right header
+  (`murkapl.md` §22.1); `back()` keeps its handler check.
+- **Why something is nil**: `find.object("Nope").x = 5` → "find.object found no object named
+  'Nope', so it gave nil ..."; `touch[0].x` without a finger → "touch[0] is nil: no finger is
+  down; check touch.count first"; `event.touch.x` in a key event → "event.touch is nil: this
+  event (a 'key' event) has no finger ...".
+- **Docs**: `math.min`/`math.max` take several numbers or one list (`math.max(scores)`);
+  `draw.*` examples are shown inside `func draw()`; the `Camera.*` examples use the `camera`
+  module (a `Camera` object only exists in a scene file).
 
 ## 23. Rejected alternatives
 

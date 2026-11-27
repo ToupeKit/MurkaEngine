@@ -1055,7 +1055,7 @@ Always available, can be shadowed by module or local names:
 `range(...)`, `assert(cond, msg)`, `wait(seconds = 0)` (§21.4), `Error`, and the core library modules `math` (with `pi`,
 `sqrt`, `sin`, `floor`, `clamp`, `lerp`, ...), `string` helpers, and `random` (seedable).
 
-`math.min`/`math.max` return the first of equal arguments and NaN if any argument is NaN; `math.clamp` returns NaN for a NaN value and raises `clamp bounds must not be nan` for a NaN bound. `len(range(...))` raises `range is too long` if the count does not fit in an int (iteration still works).
+`math.min`/`math.max` take several numbers or one list of numbers (`math.max(scores)`; an empty list is an error), return the first of equal arguments and NaN if any argument is NaN; `math.clamp` returns NaN for a NaN value and raises `clamp bounds must not be nan` for a NaN bound. `len(range(...))` raises `range is too long` if the count does not fit in an int (iteration still works).
 
 `input(prompt)` is console input: it prints the prompt (no newline), reads one line from the
 host's input source and returns it without the line ending, or `nil` at the end of the input or
@@ -1482,6 +1482,109 @@ a limit: 50 errors per file, then one final `too many errors; stopping` error (t
 parser share one cap; the compiler runs only if parsing succeeded and has its own). A runtime
 error trace shown as text elides the middle of a long trace (the first 10 and last 10 frames are
 kept, with `... N more frames ...` between); the structured `ScriptError.trace` keeps every frame.
+
+### 22.1 Hints for beginners (M8.5)
+
+Errors teach the API. Under the snippet a diagnostic (`Diagnostic::hints`) or an uncaught runtime
+error (`ScriptError::hints`) may show up to 6 hint lines, indented by two spaces:
+
+```
+main.murka:1:7: error: 'random' is a module, not a function
+    1 | print(random(100, 400))
+      |       ^^^^^^
+  usage:
+    random.int(min, max)  # whole number from min to max
+    random.float()        # number from 0 to 1
+    random.choice(list)   # random item of a list
+  example: var n = random.int(100, 400)
+```
+
+- **One source of truth: the API docs** (`murka_lang::docs`). Every native function, module,
+  module member, built-in method, engine class method and property and handler event has a
+  `Doc { name, kind, usage, summary, example, variants, notes, aliases, split }`, keyed by the
+  qualified name (`print`, `math.round`, `list.push`, `string.upper`, `create.Text`,
+  `GameObject.alpha`, `Texture.scale`, `handler.pressed`). The tables are `static` arrays next
+  to the registration code (`stdlib.rs`, `corelib.rs`, `methods.rs`; `murka-core`
+  `script/docs.rs`) and are added with `Vm::add_docs`; `HostInfo::docs` holds the index, so the
+  compiler and the VM use the same data (and the editor can, for autocomplete). Parameter names
+  come from the usage (`argument 5 (color)`). `param.<name>` entries (`DocKind::Param`) explain
+  how to write a kind of argument (a color). A test per crate asserts `Vm::undocumented()` is
+  empty, so a new native cannot forget its doc.
+- **Compile time** (the compiler knows the prelude, `HostInfo::functions` and
+  `HostInfo::builtin_modules`, filled by `Vm::set_prelude`): wrong argument counts of calls that
+  surely mean a built-in (`len()`, `math.min()`, `create.Text(...)` with 8 values, `scene.switch`
+  alone), calling a module (`random(1, 6)`), unknown members of built-in modules and of engine
+  modules without dynamic members (`math.rond`, `camera.zom`; `create.X` stays a run-time check),
+  undefined names that are module members or their aliases (`round` → `math.round`, `randint` →
+  `random.int`) or close to a documented built-in (`rgb` → `RGB`), smooth changes without the
+  time, unknown or wrong handler forms (the event's usage), code in a class body (a `func
+  ready()` example), a missing `then`/`do`/`end` (an example) and `=` in a condition ("use
+  '==' to compare"). These were run-time errors before M8.5.
+- **Run time**: native arity errors and argument errors (natives return
+  `RuntimeError::bad_argument(n, expected, got)` or mark errors `with_usage()`; the VM names the
+  parameter and adds the usage: "argument 5 (color) of create.Text() must be a color, got int"),
+  script function arity errors (`usage: f(a, b = ...)`), calling a module or a non-function,
+  unknown members of objects, classes, modules and built-in values (up to three close matches
+  by edit distance or alias, `opacity` → `alpha`, with their usage), wrong engine property
+  values and wrong smooth value counts.
+- When too many arguments are given to a function with a parameter whose `param.*` doc is
+  `split` (a color written as three numbers), its note is shown.
+- **Common mistakes** (`DocKind::Mistake`, entries `mistake.<scope>.<word>` in the same doc
+  tables; the scope is `name` for an undefined bare name, `list` / `string` / `map`, a module
+  such as `math`, or an engine class such as `GameObject`, also inherited): the error says
+  what to write instead of a "did you mean" guess, with the right usage and an example:
+  `True`/`False`/`None`/`null`/`undefined` → `true`/`false`/`nil`, `toString(5)` /
+  `tostring` / `to_string` → `str(5)`, `x.length` / `x.size()` / `x.len()` → `len(x)`,
+  `s.contains("a")` → `"a" in s` or `s.find("a")`, `math.pow` → `a ** b` (`^` is xor),
+  `A.destroy()` → `destroy.object("A")`, `A.hide` → `A.alpha = 0`.
+- **Edit-distance guesses** count a swap of two neighbors as one edit and need a close
+  match: distance 0 for names of up to 2 characters, 1 up to 4, 2 otherwise (a case-only
+  difference always counts). `Nope` suggests nothing (not `type`), `size` not `slice`, `pow`
+  not `cos`. Aliases of prelude functions count too (`rgb` → `'RGB'`).
+- **Habits from other languages** are errors that name the MurkaPL way, and the parser
+  then reads the code as if it was written that way, so the rest of the file gives no
+  follow-up errors: `~=`, `!==` → `!=`; `===` → `==`; `..` → `+` or an f-string; `x++` /
+  `x--` at the end of a statement → `x += 1` / `x -= 1`; `//` at the start of a line or
+  after `then`/`do`/`else`/`end`/`:`/`;` (where nothing can be divided) → a `#` comment;
+  `def`/`function`/`fn`/`fun`/`sub`/`void name(...)` and `local function` → `func`;
+  `let`/`local`/`my`/`dim`/`auto name` → `var`, `int`/`float`/`string`/`bool name` → `var
+  name: type`; `class P(Base)` / `class P : Base` / `class P < Base` → `class P extends
+  Base`; `else if` → `elif` (an extra `end` in the column of the `if`, from the nested
+  form, is taken as its end); `elseif`/`elsif` inside an `if` → `elif`; `:` after a
+  condition → `then`/`do`; `else:` and `def f():` lose their `:`. A stray `else`/`elif`
+  after the `end` explains where they belong.
+- **Cascades**: after an unterminated string or f-string `{` (the lexer's "fatal"
+  errors) the parser's errors after it and its block-structure errors are dropped; a
+  parser error later on the line of any lexer error is dropped too; errors about the
+  block structure (a missing `end`, a stray `end`, `else`, ...) are listed after the
+  other errors, since they are usually caused by them. Inside an f-string expression that
+  never ends, only the missing `}` is reported.
+- **Engine callbacks with wrong parameters** (`HostInfo::callback_params`: `ready()`,
+  `update(dt)`, `physicsUpdate(dt)`, `draw()`, `input(event)`; top-level functions and class
+  methods) are compile errors at the header: "update takes one parameter: func
+  update(dt)", "draw takes no parameters: func draw()". Default values may cover the
+  difference.
+- **A function used as a value** where a value is expected: a built-in function (by path,
+  `random.float`, `math.floor`, `range`, when the name surely means the built-in) as a
+  condition (also under `not`/`and`/`or`), an operand of an operator or the list of a
+  `for` loop is a compile **warning** "random.float is a function; did you mean
+  random.float()?" (not an error: a variable that may hold a function is a normal
+  condition). At run time "cannot add func and int", comparisons with a function and
+  "cannot iterate over func" get a note about the missing `()`.
+- **Why a value is nil**: a native that returns `nil` may call `Vm::explain_nil(message)`;
+  when the very next instruction fails on that `nil` (a field read or write), the error is
+  the explanation: "find.object found no object named 'Nope', so it gave nil ...",
+  "touch[0] is nil: no finger is down; check touch.count first". Engine properties use
+  `NativeHooks::nil_hint` as before ("event.touch is nil: this event (a 'key' event) has no
+  finger ...").
+- **Multi-line examples**: a doc example with line breaks is shown as `example:` and the
+  indented lines (the `draw.*` examples are inside `func draw()`).
+- **No hint spam**: per file only the first 3 errors keep their hints, and the same hint block is
+  not repeated. Hints are never part of the `Error` object's `message` (a script that catches the
+  error sees only the message); they travel in the error's origin.
+- **No cost on the hot path**: docs are looked up only while an error is built (cold
+  `#[inline(never)]` functions); `RuntimeError` keeps hints and argument details in one boxed
+  field, so the error type that travels through nested native calls stays small.
 
 ## 23. Standard library placement
 

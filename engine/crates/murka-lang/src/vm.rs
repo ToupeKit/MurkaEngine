@@ -48,17 +48,18 @@ use crate::bytecode::{
 };
 use crate::compiler::{compile, lock_error};
 use crate::diagnostic::{Diagnostic, MurkaError, ScriptError, TraceEntry};
+use crate::docs::{Doc, DocIndex};
 use crate::heap::{
-    BoundMethod, BoundTarget, BuiltinModule, ClassKind, ClassObj, Closure, FieldDesc, GcConfig,
-    Heap, HeapStats, InstanceObj, IterObj, IterState, Member, ModuleState, NativeClassId, NativeId,
-    NativeLink, Object, Upvalue,
+    BoundMethod, BoundTarget, BuiltinModule, ClassKind, ClassObj, Closure, ErrorOrigin, FieldDesc,
+    GcConfig, Heap, HeapStats, InstanceObj, IterObj, IterState, Member, ModuleState, NativeClassId,
+    NativeId, NativeLink, Object, Upvalue,
 };
 use crate::io::{InputSource, OutputSink, SourceLoader, StdoutSink};
 use crate::map::MapObj;
 use crate::ops::{self, ArithOp, CompareOp, MAX_STRING_BYTES};
 use crate::parser::parse;
 use crate::project::{FileIndex, ProjectIndex};
-use crate::resolver::{CompileEnv, HostInfo};
+use crate::resolver::{Arity, CompileEnv, HostInfo};
 use crate::source::SourceMap;
 use crate::value::{GcRef, Value, format_float};
 
@@ -75,6 +76,20 @@ pub struct RuntimeError {
     pub(crate) catchable: bool,
     /// Not an error: the native asks to suspend the running fiber ([`Vm::suspend`]).
     pub(crate) suspend: Option<WaitRequest>,
+    /// Hints and argument details, boxed: errors travel through every level of nested
+    /// native calls, so the common case stays small (Rust stack on 1 MiB threads).
+    pub(crate) extra: Option<Box<ErrorExtra>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ErrorExtra {
+    /// Lines shown under the error (`usage: ...`, `example: ...`, `note: ...`), not part of
+    /// the `Error` object's message (`docs/murkapl.md` §22.1).
+    pub(crate) hints: Vec<String>,
+    /// The arguments were wrong: the VM adds the called function's usage and example.
+    pub(crate) usage: bool,
+    /// A wrong argument: (number from 1, what was expected, the type that was given).
+    pub(crate) argument: Option<(usize, String, String)>,
 }
 
 impl RuntimeError {
@@ -85,7 +100,52 @@ impl RuntimeError {
             error_value: None,
             catchable: true,
             suspend: None,
+            extra: None,
         }
+    }
+
+    fn extra_mut(&mut self) -> &mut ErrorExtra {
+        self.extra.get_or_insert_with(Box::default)
+    }
+
+    /// Argument `n` (counted from 1; the receiver of a method does not count) is not what
+    /// the function takes. The VM names the parameter from the function's docs and adds its
+    /// usage: "argument 5 (color) of create.Text() must be a color, got int".
+    pub fn bad_argument(n: usize, expected: &str, got: &str) -> Self {
+        let mut e = RuntimeError::new(format!("argument {n} must be {expected}, got {got}"));
+        let extra = e.extra_mut();
+        extra.argument = Some((n, expected.to_owned(), got.to_owned()));
+        extra.usage = true;
+        e
+    }
+
+    /// Marks an error about the call's arguments: the VM adds the called function's usage
+    /// and example under it.
+    pub fn with_usage(mut self) -> Self {
+        self.extra_mut().usage = true;
+        self
+    }
+
+    /// Adds hint lines (`note: ...`), shown under the error but not part of the `Error`
+    /// object's message.
+    pub fn with_hints(mut self, hints: impl IntoIterator<Item = String>) -> Self {
+        self.extra_mut().hints.extend(hints);
+        self
+    }
+
+    /// The hint lines (see [`RuntimeError::with_hints`]).
+    pub fn hints(&self) -> &[String] {
+        self.extra.as_ref().map_or(&[], |e| &e.hints)
+    }
+
+    fn wants_usage(&self) -> bool {
+        self.extra.as_ref().is_some_and(|e| e.usage)
+    }
+
+    /// The message with the hint lines for the VM's internal transport ([`join_hints`]).
+    fn joined_message(self) -> (String, Vec<TraceEntry>) {
+        let hints = self.extra.map(|e| e.hints).unwrap_or_default();
+        (join_hints(self.message, &hints), self.trace)
     }
 }
 
@@ -93,13 +153,40 @@ impl RuntimeError {
 /// its trace and whether it can be caught.
 impl From<ScriptError> for RuntimeError {
     fn from(e: ScriptError) -> Self {
-        RuntimeError {
+        let mut out = RuntimeError {
             message: e.message,
             trace: e.trace,
             error_value: Some(e.error_value).filter(|v| !v.is_nil()),
             catchable: e.catchable,
             suspend: None,
+            extra: None,
+        };
+        if !e.hints.is_empty() {
+            out = out.with_hints(e.hints);
         }
+        out
+    }
+}
+
+/// VM error messages carry their hint lines after the first line break until the `Error`
+/// object is made ([`split_hints`]); VM messages never contain line breaks otherwise.
+pub(crate) fn join_hints(message: String, hints: &[String]) -> String {
+    if hints.is_empty() {
+        return message;
+    }
+    let mut out = message.replace('\n', " ");
+    for h in hints {
+        out.push('\n');
+        out.push_str(h);
+    }
+    out
+}
+
+/// The message and the hint lines of a VM error message (see [`join_hints`]).
+pub(crate) fn split_hints(message: String) -> (String, Vec<String>) {
+    match message.split_once('\n') {
+        None => (message, Vec::new()),
+        Some((head, rest)) => (head.to_owned(), rest.lines().map(str::to_owned).collect()),
     }
 }
 
@@ -132,13 +219,13 @@ impl From<RuntimeError> for Raise {
             // engine hook (a getter, an operator, ...) returning the request gets an error.
             Raise::Message("cannot wait here: only a function call can wait".to_owned())
         } else if !e.catchable {
-            Raise::Uncatchable(Box::new((e.message, e.trace)))
+            Raise::Uncatchable(Box::new(e.joined_message()))
         } else if let Some(v) = e.error_value {
             Raise::Value(v)
         } else if e.trace.is_empty() {
-            Raise::Message(e.message)
+            Raise::Message(e.joined_message().0)
         } else {
-            Raise::Traced(Box::new((e.message, e.trace)))
+            Raise::Traced(Box::new(e.joined_message()))
         }
     }
 }
@@ -247,15 +334,27 @@ enum FrameKind {
     FieldInit,
 }
 
-/// An engine property that just read as `nil` ([`NativeHooks::nil_hint`]), with the frame
-/// position of the `GetField` that read it.
+/// A `nil` that was just produced, with an explanation, and the frame position of the
+/// instruction that produced it: an engine property that read as `nil`
+/// ([`NativeHooks::nil_hint`]) or a native that returned `nil` ([`Vm::explain_nil`]).
 struct NilMember {
-    class: NativeClassId,
-    handle: crate::heap::NativeHandle,
-    name: String,
+    reason: NilReason,
     fiber: u32,
     depth: usize,
+    /// The function running (its address, only compared) and the position in it.
+    code: usize,
     ip: usize,
+}
+
+enum NilReason {
+    /// Engine property `name` of an object (the class's hook explains it).
+    Member {
+        class: NativeClassId,
+        handle: crate::heap::NativeHandle,
+        name: String,
+    },
+    /// A native's `nil` result: the explanation is made from the detail when needed.
+    Explain(fn(&str) -> String, String),
 }
 
 struct CallFrame {
@@ -489,6 +588,10 @@ impl<H> Vm<H> {
             vm.permanent.push(Value::Obj(s));
         }
         crate::stdlib::register_core(&mut vm);
+        vm.add_docs(crate::stdlib::DOCS);
+        vm.add_docs(crate::corelib::DOCS);
+        vm.add_docs(crate::methods::DOCS);
+        vm.add_docs(crate::stdlib::MISTAKES);
         vm.install_core_classes();
         vm
     }
@@ -667,8 +770,11 @@ impl<H> Vm<H> {
         })))
     }
 
-    /// Defines or replaces a prelude value.
+    /// Defines or replaces a prelude value. The compiler learns the argument counts of a
+    /// native function and of the members of a built-in module or an engine module
+    /// ([`HostInfo::functions`]).
     pub fn set_prelude(&mut self, name: &str, value: Value) {
+        self.note_prelude_calls(name, value);
         if let Some(&i) = self.prelude_index.get(name) {
             self.prelude_values[i as usize] = value;
             return;
@@ -677,6 +783,165 @@ impl<H> Vm<H> {
         self.prelude_index.insert(name.to_owned(), i);
         self.prelude_names.push(name.to_owned());
         self.prelude_values.push(value);
+    }
+
+    /// Updates [`HostInfo::functions`] and [`HostInfo::builtin_modules`] for prelude `name`.
+    fn note_prelude_calls(&mut self, name: &str, value: Value) {
+        let arity = |vm: &Self, v: Value| match v.as_obj().map(|r| vm.heap.get(r)) {
+            Some(Object::Native(id)) => vm.natives.get(id.0 as usize).map(|e| Arity {
+                min: e.min_args,
+                max: e.max_args,
+            }),
+            _ => None,
+        };
+        let mut calls: Vec<(String, Arity)> = Vec::new();
+        let mut members: Option<Vec<String>> = None;
+        match value.as_obj().map(|r| self.heap.get(r)) {
+            Some(Object::Native(_)) => {
+                calls.extend(arity(self, value).map(|a| (name.to_owned(), a)))
+            }
+            Some(Object::BuiltinModule(m)) => {
+                let mut names: Vec<String> = m.members.keys().cloned().collect();
+                names.sort();
+                for member in &names {
+                    if let Some(a) = m.members.get(member).and_then(|&v| arity(self, v)) {
+                        calls.push((format!("{name}.{member}"), a));
+                    }
+                }
+                members = Some(names);
+            }
+            Some(Object::Host(h)) => {
+                let methods = self
+                    .native_classes
+                    .get(h.native.0 as usize)
+                    .filter(|e| e.is_module())
+                    .and_then(|e| self.heap.class(e.class_obj()))
+                    .map(|c| {
+                        c.methods
+                            .iter()
+                            .map(|(&k, m)| (k, m.value))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                for (key, method) in methods {
+                    if let (Some(member), Some(a)) =
+                        (self.as_str(Value::Obj(key)), arity(self, method))
+                    {
+                        calls.push((format!("{name}.{member}"), a));
+                    }
+                }
+            }
+            _ => {}
+        }
+        let info = Rc::make_mut(&mut self.host_info);
+        let prefix = format!("{name}.");
+        info.functions
+            .retain(|k, _| k != name && !k.starts_with(&prefix));
+        info.functions.extend(calls);
+        match members {
+            Some(m) => {
+                info.builtin_modules.insert(name.to_owned(), m);
+            }
+            None => {
+                info.builtin_modules.remove(name);
+            }
+        }
+    }
+
+    /// Adds API documentation (see [`crate::docs`]); entries replace earlier ones of the
+    /// same name.
+    pub fn add_docs(&mut self, docs: &'static [Doc]) {
+        Rc::make_mut(&mut self.host_info).docs.add(docs);
+    }
+
+    /// The API documentation of everything registered so far.
+    pub fn docs(&self) -> &DocIndex {
+        &self.host_info.docs
+    }
+
+    /// The registered natives, module members, methods and engine properties that have no
+    /// documentation (a test of each crate asserts that this is empty).
+    pub fn undocumented(&self) -> Vec<String> {
+        let docs = &self.host_info.docs;
+        let mut missing = Vec::new();
+        for (name, &value) in self.prelude_names.iter().zip(&self.prelude_values) {
+            match value.as_obj().map(|r| self.heap.get(r)) {
+                Some(Object::Native(_)) => missing.push(name.clone()),
+                Some(Object::BuiltinModule(m)) => {
+                    missing.push(name.clone());
+                    missing.extend(m.members.keys().map(|k| format!("{name}.{k}")));
+                }
+                _ => {}
+            }
+        }
+        missing.extend(
+            self.method_names
+                .iter()
+                .map(|(owner, m)| format!("{}.{m}", owner.name())),
+        );
+        for info in self.host_info.native_classes.values() {
+            if info.module {
+                missing.push(info.name.clone());
+            }
+            for member in info
+                .properties
+                .iter()
+                .map(|(p, _)| p)
+                .chain(&info.methods)
+                .chain(&info.constants)
+            {
+                if self.member_doc(&info.name, member).is_none() {
+                    missing.push(format!("{}.{member}", info.name));
+                }
+            }
+        }
+        missing.retain(|n| docs.get(n).is_none());
+        missing.sort();
+        missing.dedup();
+        missing
+    }
+
+    /// The documented mistake `member` of engine class `class` or of a parent
+    /// ([`crate::docs::DocKind::Mistake`]).
+    pub(crate) fn mistake_doc(&self, class: &str, member: &str) -> Option<&'static Doc> {
+        let mut class = Some(class);
+        let mut steps = 0;
+        while let Some(c) = class {
+            if let Some(d) = self.host_info.docs.mistake(c, member) {
+                return Some(d);
+            }
+            steps += 1;
+            if steps > 64 {
+                break;
+            }
+            class = self
+                .host_info
+                .native_classes
+                .get(c)
+                .and_then(|i| i.parent.as_deref());
+        }
+        None
+    }
+
+    /// The doc of `member` of engine class (or module) `class`, also inherited.
+    pub(crate) fn member_doc(&self, class: &str, member: &str) -> Option<&'static Doc> {
+        let mut class = Some(class);
+        let mut steps = 0;
+        while let Some(c) = class {
+            if let Some(d) = self.host_info.docs.get(&format!("{c}.{member}")) {
+                return Some(d);
+            }
+            steps += 1;
+            if steps > 64 {
+                break;
+            }
+            class = self
+                .host_info
+                .native_classes
+                .get(c)
+                .and_then(|i| i.parent.as_deref());
+        }
+        None
     }
 
     // ---- values -----------------------------------------------------------------------------
@@ -1030,6 +1295,7 @@ impl<H> Vm<H> {
                 ),
                 trace: Vec::new(),
                 catchable: true,
+                hints: Vec::new(),
             });
         }
         // The deadline covers one top-level call, including the natives it calls (§21.6).
@@ -1104,12 +1370,16 @@ impl<H> Vm<H> {
     ) -> ScriptError {
         let error = match self.error_object(raise) {
             Ok(value) => self.script_error(value),
-            Err((message, trace)) => ScriptError {
-                error_value: Value::Nil,
-                message,
-                trace,
-                catchable: false,
-            },
+            Err((message, trace)) => {
+                let (message, hints) = split_hints(message);
+                ScriptError {
+                    error_value: Value::Nil,
+                    message,
+                    trace,
+                    catchable: false,
+                    hints,
+                }
+            }
         };
         let failed = self.failed_constructions(depth);
         self.fiber.frames.truncate(depth);
@@ -1124,7 +1394,7 @@ impl<H> Vm<H> {
         let base = self.fiber.stack.len() - argc - 1;
         let callee = self.fiber.stack[base];
         let Value::Obj(r) = callee else {
-            return Err(format!("cannot call {}", self.type_name(callee)).into());
+            return Err(self.not_callable(callee).into());
         };
         match self.heap.get(r) {
             Object::Closure(_) => {
@@ -1147,9 +1417,9 @@ impl<H> Vm<H> {
             Object::Class(_) => self.construct(host, r, base, argc),
             Object::Host(_) => match self.native_ref(callee) {
                 Some(target) => self.call_host_object(host, target, base, argc),
-                None => Err(format!("cannot call {}", self.type_name(callee)).into()),
+                None => Err(self.not_callable(callee).into()),
             },
-            _ => Err(format!("cannot call {}", self.type_name(callee)).into()),
+            _ => Err(self.not_callable(callee).into()),
         }
     }
 
@@ -1170,8 +1440,42 @@ impl<H> Vm<H> {
                 let id = *id;
                 self.call_native(host, id, base, argc)
             }
-            _ => Err(format!("cannot call {}", self.type_name(method)).into()),
+            _ => Err(self.not_callable(method).into()),
         }
+    }
+
+    /// "cannot call int", or "'random' is a module, not a function" with the module's main
+    /// members.
+    #[inline(never)]
+    fn not_callable(&self, callee: Value) -> String {
+        let module = match callee.as_obj().map(|r| self.heap.get(r)) {
+            Some(Object::BuiltinModule(m)) => Some(m.name.clone()),
+            Some(Object::Host(h)) if self.is_module_class(h.native) => {
+                self.native_class_name(h.native).map(str::to_owned)
+            }
+            _ => None,
+        };
+        match module {
+            Some(name) => {
+                let hints = self.module_hints(&name);
+                join_hints(format!("'{name}' is a module, not a function"), &hints)
+            }
+            None => join_hints(
+                format!("cannot call {}", self.type_name(callee)),
+                &["note: only functions, methods and classes can be called with (...)".to_owned()],
+            ),
+        }
+    }
+
+    /// The usage of module `name`: its doc, or its first documented members.
+    pub(crate) fn module_hints(&self, name: &str) -> Vec<String> {
+        let docs = &self.host_info.docs;
+        if let Some(doc) = docs.get(name) {
+            return crate::docs::usage_hints(docs, doc);
+        }
+        let members = docs.members(name);
+        let shown: Vec<&Doc> = members.iter().take(3).copied().collect();
+        crate::docs::suggestion_hints(&shown)
     }
 
     /// Pushes a frame for closure `closure` whose slot 0 is stack index `base`.
@@ -1187,12 +1491,14 @@ impl<H> Vm<H> {
         };
         let proto = c.proto.clone();
         let module = c.module;
-        check_arity(
+        if let Err(message) = check_arity(
             &proto.name,
             argc,
             proto.required.into(),
             Some(proto.arity.into()),
-        )?;
+        ) {
+            return Err(join_hints(message, &[script_usage(&proto)]).into());
+        }
         if self.fiber.frames.len() >= self.config.max_call_depth {
             return Err(self.stack_overflow());
         }
@@ -1357,16 +1663,19 @@ impl<H> Vm<H> {
         };
         let func = entry.func;
         let native_class = entry.native_class;
-        check_arity(
+        let method = entry.method;
+        if let Err(message) = check_arity(
             &entry.name,
             argc,
             entry.min_args.into(),
             entry.max_args.map(usize::from),
-        )?;
+        ) {
+            return Err(self.native_arity_error(id, message, argc).into());
+        }
         if native_class.is_some() {
             self.check_receiver_alive(host, base)?;
         }
-        let first = if entry.method { base } else { base + 1 };
+        let first = if method { base } else { base + 1 };
         // The arguments stay on the stack (rooted) while the native runs.
         let args: Vec<Value> = self.fiber.stack[first..].to_vec();
         match func(self, host, &args) {
@@ -1375,17 +1684,76 @@ impl<H> Vm<H> {
                 self.fiber.stack.push(result);
                 Ok(CallOutcome::Done)
             }
-            Err(e) => match e.suspend {
-                // The call is complete (its value is `nil`); the fiber goes on after it
-                // when it is resumed.
-                Some(request) => {
-                    self.fiber.stack.truncate(base);
-                    self.fiber.stack.push(Value::Nil);
-                    Err(Raise::Suspend(request))
-                }
-                None => Err(e.into()),
-            },
+            Err(e) => Err(self.native_failed(id, base, e)),
         }
+    }
+
+    /// A native returned an error, or asked to suspend the fiber. Kept out of
+    /// `call_native`, whose frame is on the Rust stack once per native re-entry level.
+    #[inline(never)]
+    fn native_failed(&mut self, id: NativeId, base: usize, e: RuntimeError) -> Raise {
+        match e.suspend {
+            // The call is complete (its value is `nil`); the fiber goes on after it when it
+            // is resumed.
+            Some(request) => {
+                self.fiber.stack.truncate(base);
+                self.fiber.stack.push(Value::Nil);
+                Raise::Suspend(request)
+            }
+            None if e.wants_usage() => self.native_usage_error(id, e).into(),
+            None => e.into(),
+        }
+    }
+
+    /// The documentation of native `id` (by its qualified name).
+    fn native_doc(&self, id: NativeId) -> Option<&'static Doc> {
+        let entry = self.natives.get(id.0 as usize)?;
+        self.host_info.docs.get(&entry.name)
+    }
+
+    /// "f() takes 2 arguments but 3 were given" with the usage of `f`.
+    #[inline(never)]
+    fn native_arity_error(&self, id: NativeId, message: String, argc: usize) -> String {
+        let Some(doc) = self.native_doc(id) else {
+            return message;
+        };
+        let too_many = self
+            .natives
+            .get(id.0 as usize)
+            .and_then(|e| e.max_args)
+            .is_some_and(|max| argc > usize::from(max));
+        let hints = crate::docs::call_hints(&self.host_info.docs, doc, too_many, None);
+        join_hints(message, &hints)
+    }
+
+    /// A native's error about its arguments, with the parameter's name and the usage.
+    #[inline(never)]
+    fn native_usage_error(&self, id: NativeId, mut e: RuntimeError) -> RuntimeError {
+        let name = self
+            .natives
+            .get(id.0 as usize)
+            .map_or("?", |entry| entry.name.as_str());
+        let doc = self.native_doc(id);
+        let mut extra = e.extra.take().map(|b| *b).unwrap_or_default();
+        let mut bad_param = None;
+        if let Some((n, expected, got)) = extra.argument.take() {
+            let param = doc.and_then(|d| d.param(n));
+            bad_param = param;
+            e.message = match param {
+                Some(p) => format!("argument {n} ({p}) of {name}() must be {expected}, got {got}"),
+                None => format!("argument {n} of {name}() must be {expected}, got {got}"),
+            };
+        }
+        let mut hints = match doc {
+            Some(doc) => crate::docs::call_hints(&self.host_info.docs, doc, false, bad_param),
+            None => Vec::new(),
+        };
+        hints.append(&mut extra.hints);
+        hints.truncate(crate::docs::MAX_HINT_LINES);
+        if !hints.is_empty() {
+            e = e.with_hints(hints);
+        }
+        e
     }
 
     /// The `is_alive` check for the receiver of an engine method in stack slot `base`.
@@ -1416,11 +1784,13 @@ impl<H> Vm<H> {
                 let failed = self.failed_constructions(entry_depth);
                 self.unwind_to(entry_depth);
                 self.construction_failed(host, failed, Value::Nil);
+                let (message, hints) = split_hints(message);
                 return Err(ScriptError {
                     error_value: Value::Nil,
                     message,
                     trace,
                     catchable: false,
+                    hints,
                 });
             }
         };
@@ -1484,17 +1854,22 @@ impl<H> Vm<H> {
                 };
                 Err((message, trace))
             }
-            Raise::Message(message) => Ok(self.new_error(message, Value::Nil, None)),
+            Raise::Message(message) => {
+                let (message, hints) = split_hints(message);
+                Ok(self.new_error(message, Value::Nil, None, hints))
+            }
             // `Vm::suspend` refuses outside the outermost loop of a resumed fiber, so this
             // never happens.
             Raise::Suspend(_) => Ok(self.new_error(
                 "internal error: a suspension outside a fiber".to_owned(),
                 Value::Nil,
                 None,
+                Vec::new(),
             )),
             Raise::Traced(b) => {
                 let (message, trace) = *b;
-                Ok(self.new_error(message, Value::Nil, Some(trace)))
+                let (message, hints) = split_hints(message);
+                Ok(self.new_error(message, Value::Nil, Some(trace), hints))
             }
             Raise::Value(v) if self.is_error(v) => {
                 self.ensure_origin(v);
@@ -1503,7 +1878,7 @@ impl<H> Vm<H> {
             // Any other value is wrapped: Error(message = str(value), value = value).
             Raise::Value(v) => {
                 let message = self.display(v);
-                Ok(self.new_error(message, v, None))
+                Ok(self.new_error(message, v, None, Vec::new()))
             }
         }
     }
@@ -1519,6 +1894,7 @@ impl<H> Vm<H> {
         message: String,
         value: Value,
         trace: Option<Vec<TraceEntry>>,
+        hints: Vec<String>,
     ) -> Value {
         let trace = trace.unwrap_or_else(|| self.full_trace());
         let list = self.trace_list(&trace);
@@ -1534,7 +1910,7 @@ impl<H> Vm<H> {
             class,
             fields,
             native: None,
-            origin: Some(Box::new(trace)),
+            origin: Some(Box::new(ErrorOrigin { trace, hints })),
         })))
     }
 
@@ -1557,7 +1933,10 @@ impl<H> Vm<H> {
             if let Some(list) = list {
                 inst.fields[ERROR_TRACE] = list;
             }
-            inst.origin = Some(Box::new(trace));
+            inst.origin = Some(Box::new(ErrorOrigin {
+                trace,
+                hints: Vec::new(),
+            }));
         }
     }
 
@@ -1597,7 +1976,7 @@ impl<H> Vm<H> {
 
     /// The uncaught form of an `Error` object.
     fn script_error(&self, error: Value) -> ScriptError {
-        let trace = error
+        let origin = error
             .as_obj()
             .and_then(|r| self.heap.instance(r))
             .and_then(|i| i.origin.as_deref().cloned())
@@ -1605,8 +1984,9 @@ impl<H> Vm<H> {
         ScriptError {
             error_value: error,
             message: self.error_message(error),
-            trace,
+            trace: origin.trace,
             catchable: true,
+            hints: origin.hints,
         }
     }
 
@@ -2431,7 +2811,9 @@ impl<H> Vm<H> {
         Lookup::Missing
     }
 
-    /// "Player has no field or method 'x' (did you mean 'y'?)".
+    /// "Player has no field or method 'x' (did you mean 'y'?)", with the usage of the
+    /// close matches when they are documented engine members.
+    #[inline(never)]
     fn missing_member(&self, class: GcRef, name: Value, what: &str, fields_only: bool) -> String {
         let name = self.as_str(name).unwrap_or("?");
         let Some(c) = self.heap.class(class) else {
@@ -2453,13 +2835,53 @@ impl<H> Vm<H> {
         if let Some(native) = c.native_base {
             candidates.extend(self.native_property_names(native));
         }
-        let hint = crate::resolver::suggest(name, candidates)
+        candidates.sort_unstable();
+        candidates.dedup();
+        let native = c.native_base.and_then(|n| self.native_class_name(n));
+        let (hint, hints) = self.member_suggestions(native, name, candidates);
+        let message = if c.kind == ClassKind::Module {
+            format!("module '{}' has no member '{name}'{hint}", c.name)
+        } else {
+            format!("{} has no {what} '{name}'{hint}", c.name)
+        };
+        join_hints(message, &hints)
+    }
+
+    /// " (did you mean 'y'?)" and the usage lines of up to three close candidates (also
+    /// those whose doc lists `name` as an alias: `opacity` → `alpha`). `native` is the
+    /// engine class whose member docs apply (inherited ones too).
+    pub(crate) fn member_suggestions(
+        &self,
+        native: Option<&str>,
+        name: &str,
+        candidates: Vec<&str>,
+    ) -> (String, Vec<String>) {
+        if let Some(doc) = native.and_then(|n| self.mistake_doc(n, name)) {
+            // `A.destroy()` → `destroy.object("A")`.
+            return (
+                format!(" ({})", doc.summary),
+                crate::docs::mistake_hints(doc),
+            );
+        }
+        let doc_of = |m: &str| native.and_then(|n| self.member_doc(n, m));
+        let close = crate::docs::close_matches(name, candidates.iter().copied(), |c| {
+            doc_of(c).is_some_and(|d| d.aliases.contains(&name))
+        });
+        let hint = close
+            .first()
             .map(|s| format!(" (did you mean '{s}'?)"))
             .unwrap_or_default();
-        if c.kind == ClassKind::Module {
-            return format!("module '{}' has no member '{name}'{hint}", c.name);
+        let mut docs: Vec<&Doc> = close.iter().filter_map(|c| doc_of(c)).collect();
+        if docs.is_empty() {
+            // A class with only a few members (`create.shape`): show them all.
+            let all = native
+                .map(|n| self.host_info.docs.members(n))
+                .unwrap_or_default();
+            if all.len() <= 3 {
+                docs = all;
+            }
         }
-        format!("{} has no {what} '{name}'{hint}", c.name)
+        (hint, crate::docs::suggestion_hints(&docs))
     }
 
     /// The name of a class (`type()` of its instances).
@@ -2651,8 +3073,52 @@ impl<H> Vm<H> {
         self.methods.get(&(owner, name)).copied()
     }
 
-    /// "... (did you mean 'x'?)" for a misspelled method name.
-    fn method_suggestion(&self, owner: MethodOwner, name: &str) -> String {
+    /// " (did you mean 'x'?)" and usage lines for a missing member of built-in module
+    /// `module` (`math.rond`), or of the built-in methods of `module` (`list`, `string`).
+    pub(crate) fn builtin_member_suggestions(
+        &self,
+        module: &str,
+        name: &str,
+    ) -> (String, Vec<String>) {
+        let docs = &self.host_info.docs;
+        if let Some(doc) = docs.mistake(module, name) {
+            // `x.length` → `len(x)`, `math.pow` → `a ** b`.
+            return (
+                format!(" ({})", doc.summary),
+                crate::docs::mistake_hints(doc),
+            );
+        }
+        let members = docs.members(module);
+        let mut candidates: Vec<&str> = members.iter().map(|d| d.member()).collect();
+        if let Some(Object::BuiltinModule(m)) = self
+            .prelude_index
+            .get(module)
+            .and_then(|&i| self.prelude_values[i as usize].as_obj())
+            .map(|r| self.heap.get(r))
+        {
+            candidates.extend(m.members.keys().map(String::as_str));
+            candidates.sort_unstable();
+            candidates.dedup();
+        }
+        let close = crate::docs::close_matches(name, candidates.iter().copied(), |c| {
+            docs.get(&format!("{module}.{c}"))
+                .is_some_and(|d| d.aliases.contains(&name))
+        });
+        let hint = close
+            .first()
+            .map(|s| format!(" (did you mean '{s}'?)"))
+            .unwrap_or_default();
+        let found: Vec<&Doc> = close
+            .iter()
+            .filter_map(|c| docs.get(&format!("{module}.{c}")))
+            .collect();
+        (hint, crate::docs::suggestion_hints(&found))
+    }
+
+    /// "list has no method 'psuh' (did you mean 'push'?)" with the usage of the close
+    /// matches.
+    #[inline(never)]
+    fn missing_builtin_method(&self, owner: MethodOwner, name: &str) -> String {
         // The names before the camelCase renames (engine-api.md §20 L13) always get a hint.
         let renamed = match name {
             "remove_at" => Some("removeAt"),
@@ -2661,20 +3127,18 @@ impl<H> Vm<H> {
             "ends_with" => Some("endsWith"),
             _ => None,
         };
+        let owner_name = owner.name();
         if let Some(new) =
             renamed.filter(|n| self.method_names.iter().any(|(o, m)| *o == owner && m == n))
         {
-            return format!(" (did you mean '{new}'?)");
+            let hints = self.host_info.docs.hints(&format!("{owner_name}.{new}"));
+            return join_hints(
+                format!("{owner_name} has no method '{name}' (did you mean '{new}'?)"),
+                &hints,
+            );
         }
-        let candidates = self
-            .method_names
-            .iter()
-            .filter(|(o, _)| *o == owner)
-            .map(|(_, n)| n.as_str());
-        match crate::resolver::suggest(name, candidates) {
-            Some(s) => format!(" (did you mean '{s}'?)"),
-            None => String::new(),
-        }
+        let (hint, hints) = self.builtin_member_suggestions(owner_name, name);
+        join_hints(format!("{owner_name} has no method '{name}'{hint}"), &hints)
     }
 
     /// The name of the variable read just before the current instruction, for hints such as
@@ -2789,12 +3253,7 @@ impl<H> Vm<H> {
             if owner == MethodOwner::Map {
                 return Err(self.map_field_error(module, &name_text).into());
             }
-            return Err(format!(
-                "{} has no method '{name_text}'{}",
-                owner.name(),
-                self.method_suggestion(owner, &name_text)
-            )
-            .into());
+            return Err(self.missing_builtin_method(owner, &name_text).into());
         }
         Ok(self.module_member(object, &name_text)?)
     }
@@ -2827,10 +3286,11 @@ impl<H> Vm<H> {
             return match m.members.get(name) {
                 Some(&v) => Ok(v),
                 None => {
-                    let hint = crate::resolver::suggest(name, m.members.keys().map(String::as_str))
-                        .map(|s| format!(" (did you mean '{s}'?)"))
-                        .unwrap_or_default();
-                    Err(format!("module '{}' has no member '{name}'{hint}", m.name))
+                    let (hint, hints) = self.builtin_member_suggestions(&m.name, name);
+                    Err(join_hints(
+                        format!("module '{}' has no member '{name}'{hint}", m.name),
+                        &hints,
+                    ))
                 }
             };
         }
@@ -3051,12 +3511,7 @@ impl<H> Vm<H> {
                 return self.call_native(host, method, base, argc);
             }
             let name_text = self.as_str(name).unwrap_or("?");
-            return Err(format!(
-                "{} has no method '{name_text}'{}",
-                owner.name(),
-                self.method_suggestion(owner, name_text)
-            )
-            .into());
+            return Err(self.missing_builtin_method(owner, name_text).into());
         }
         let name_text = self.as_str(name).unwrap_or("?").to_owned();
         let is_module = matches!(
@@ -3064,7 +3519,15 @@ impl<H> Vm<H> {
             Some(Object::BuiltinModule(_))
         );
         if !is_module {
-            return Err(format!("{} has no method '{name_text}'", self.type_name(receiver)).into());
+            let e = format!("{} has no method '{name_text}'", self.type_name(receiver));
+            if receiver.is_nil() {
+                // `find.object("Nope").move(1, 2)`: why is it nil?
+                let noted = self.nil_member.take();
+                if let Some(why) = self.nil_hint(host, noted) {
+                    return Err(why.into());
+                }
+            }
+            return Err(e.into());
         }
         let member = self.module_member(receiver, &name_text)?;
         self.fiber.stack[base] = member;
@@ -3262,9 +3725,20 @@ impl<H> Vm<H> {
                 index: 0,
             },
             _ => {
-                return Err(format!(
+                let message = format!(
                     "cannot iterate over {} (expected a list, map, range or string)",
                     self.type_name(iterable)
+                );
+                if self.type_name(iterable) != "func" {
+                    return Err(message);
+                }
+                // `for i in range do`, `for k in m.keys do`.
+                return Err(join_hints(
+                    message,
+                    &[
+                        "note: this is a function: did you forget the parentheses?".to_owned(),
+                        "example: for i in range(10) do print(i) end".to_owned(),
+                    ],
                 ));
             }
         };
@@ -3448,8 +3922,35 @@ fn clock_seed() -> u64 {
         .map_or(0x9e37_79b9_7f4a_7c15, |d| d.as_nanos() as u64)
 }
 
+/// `usage: f(a, b = ...)` for a script function.
+#[inline(never)]
+fn script_usage(proto: &crate::bytecode::FunctionProto) -> String {
+    let arity = usize::from(proto.arity);
+    let required = usize::from(proto.required);
+    let params: Vec<String> = proto
+        .local_names
+        .iter()
+        .skip(1)
+        .take(arity)
+        .enumerate()
+        .map(|(i, p)| {
+            if i < required {
+                p.clone()
+            } else {
+                format!("{p} = ...")
+            }
+        })
+        .collect();
+    format!("usage: {}({})", proto.name, params.join(", "))
+}
+
 /// Checks an argument count against a function's parameters.
-fn check_arity(name: &str, argc: usize, min: usize, max: Option<usize>) -> Result<(), String> {
+pub(crate) fn check_arity(
+    name: &str,
+    argc: usize,
+    min: usize,
+    max: Option<usize>,
+) -> Result<(), String> {
     let ok = argc >= min && max.is_none_or(|max| argc <= max);
     if ok {
         return Ok(());

@@ -278,10 +278,33 @@ fn string_arith(heap: &mut Heap, op: ArithOp, a: Value, b: Value) -> Result<Valu
         }
     }
     let (ta, tb) = (type_name(heap, a), type_name(heap, b));
-    Err(match op {
-        ArithOp::Add => format!("cannot add {ta} and {tb}"),
-        _ => format!("cannot apply '{}' to {ta} and {tb}", op.symbol()),
-    })
+    Err(with_call_note(
+        match op {
+            ArithOp::Add => format!("cannot add {ta} and {tb}"),
+            _ => format!("cannot apply '{}' to {ta} and {tb}", op.symbol()),
+        },
+        heap,
+        &[a, b],
+    ))
+}
+
+/// An operator error with a function as an operand: the function was probably meant to
+/// be called (`math.floor + 1`, `"a" + str`). The note is a hint line
+/// ([`crate::vm::join_hints`]), never part of the `Error` object's message.
+#[cold]
+#[inline(never)]
+fn with_call_note(message: String, heap: &Heap, values: &[Value]) -> String {
+    if !values.iter().any(|&v| type_name(heap, v) == "func") {
+        return message;
+    }
+    crate::vm::join_hints(
+        message,
+        &[
+            "note: a function is used as a value here: did you forget the () to call it, \
+           like random.float() or str(score)?"
+                .to_owned(),
+        ],
+    )
 }
 
 /// Unary minus.
@@ -393,11 +416,15 @@ pub fn compare(heap: &Heap, op: CompareOp, a: Value, b: Value) -> Result<bool, S
             // UTF-8 byte order is code point order.
             (Some(s), Some(t)) => Some(s.as_str().cmp(t.as_str())),
             _ => {
-                return Err(format!(
-                    "cannot compare {} and {} with '{}'",
-                    type_name(heap, a),
-                    type_name(heap, b),
-                    op.symbol()
+                return Err(with_call_note(
+                    format!(
+                        "cannot compare {} and {} with '{}'",
+                        type_name(heap, a),
+                        type_name(heap, b),
+                        op.symbol()
+                    ),
+                    heap,
+                    &[a, b],
                 ));
             }
         },

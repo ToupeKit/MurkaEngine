@@ -9,25 +9,66 @@
 //! body of a function literal passed as an argument) pushes "newlines matter" again.
 
 use crate::ast::*;
-use crate::diagnostic::{Diagnostic, MAX_ERRORS, limit_errors};
-use crate::lexer::tokenize_checked;
+use crate::diagnostic::{Diagnostic, MAX_ERRORS, cap_errors};
+use crate::lexer::tokenize_full;
 use crate::source::{SourceId, Span};
 use crate::token::{FStringPiece, Token, TokenKind, keyword_text};
 
-/// Parses a whole source file. Returns all lexer and parser errors, sorted by position.
+/// Parses a whole source file. Returns all lexer and parser errors, sorted by position,
+/// except that errors about the block structure (a missing or stray `end`) come after the
+/// others: they are usually caused by an earlier mistake (`docs/murkapl.md` §22.1).
 pub fn parse(source: SourceId, text: &str) -> Result<Module, Vec<Diagnostic>> {
-    let (tokens, mut diagnostics, lexer_aborted) = tokenize_checked(source, text);
-    let mut parser = Parser::new(source, tokens);
-    parser.aborted = lexer_aborted;
+    let lexed = tokenize_full(source, text);
+    let mut diagnostics = lexed.diagnostics;
+    let mut parser = Parser::new(source, lexed.tokens);
+    parser.aborted = lexed.aborted;
     let body = parser.parse_module_body();
-    diagnostics.append(&mut parser.diagnostics);
-    if diagnostics.is_empty() {
-        Ok(Module { source, body })
-    } else {
-        limit_errors(&mut diagnostics);
-        Err(diagnostics)
+    let lexer_errors: Vec<(u32, u32)> = diagnostics
+        .iter()
+        .map(|d| (d.loc.line, d.loc.col))
+        .collect();
+    let cascades = std::mem::take(&mut parser.cascades);
+    let mut ordered: Vec<(bool, Diagnostic)> = diagnostics.drain(..).map(|d| (false, d)).collect();
+    for (i, d) in parser.diagnostics.drain(..).enumerate() {
+        let at = (d.loc.line, d.loc.col);
+        let cascade = cascades.contains(&i);
+        // After an unterminated string the tokens are broken: the parser's complaints
+        // about the rest are follow-ups. So are its complaints later on the line of a
+        // lexer error (`x++ y`, `a ~ b`).
+        let after_fatal = lexed.fatal.is_some_and(|f| at >= f || cascade);
+        let after_lexer_error = lexer_errors
+            .iter()
+            .any(|&(line, col)| line == at.0 && col <= at.1);
+        if !after_fatal && !after_lexer_error {
+            ordered.push((cascade, d));
+        }
     }
+    if ordered.is_empty() {
+        return Ok(Module { source, body });
+    }
+    ordered.sort_by_key(|(cascade, d)| (*cascade, d.loc.line, d.loc.col));
+    let mut diagnostics: Vec<Diagnostic> = ordered.into_iter().map(|(_, d)| d).collect();
+    cap_errors(&mut diagnostics);
+    Err(diagnostics)
 }
+
+/// Words other languages use to declare a variable (`let x = 5`, `int x = 5`).
+const VARIABLE_WORDS: &[&str] = &[
+    "let", "local", "my", "dim", "auto", "int", "float", "double", "string", "bool", "boolean",
+    "char", "long",
+];
+
+/// Words other languages use to declare a function (`def f():`, `function f()`).
+const FUNCTION_WORDS: &[&str] = &[
+    "def",
+    "function",
+    "fn",
+    "fun",
+    "sub",
+    "proc",
+    "procedure",
+    "void",
+];
 
 /// Marker: the error was already recorded as a diagnostic.
 struct ParseError;
@@ -48,6 +89,10 @@ struct Parser {
     aborted: bool,
     prev_span: Span,
     diagnostics: Vec<Diagnostic>,
+    /// Indices of the diagnostics about the block structure (shown after the others).
+    cascades: Vec<usize>,
+    /// How many `if` statements we are in (`elseif` is then a misspelled `elif`).
+    in_if: u32,
 }
 
 /// Tokens that end a block.
@@ -82,6 +127,8 @@ impl Parser {
             aborted: false,
             prev_span: Span::new(1, 1, 1, 1),
             diagnostics: Vec::new(),
+            cascades: Vec::new(),
+            in_if: 0,
         }
     }
 
@@ -148,11 +195,36 @@ impl Parser {
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) -> ParseError {
+        self.error_hints(span, message, Vec::new())
+    }
+
+    /// An error with hint lines for beginners (`example: ...`).
+    fn error_hints(
+        &mut self,
+        span: Span,
+        message: impl Into<String>,
+        hints: Vec<String>,
+    ) -> ParseError {
         if self.diagnostics.len() <= MAX_ERRORS && !self.aborted {
             self.diagnostics
-                .push(Diagnostic::error(self.source, span, message));
+                .push(Diagnostic::error(self.source, span, message).with_hints(hints));
         }
         ParseError
+    }
+
+    /// An error about the block structure: likely a follow-up of another error, so it is
+    /// shown after the others.
+    fn cascade_error(&mut self, span: Span, message: impl Into<String>, hints: Vec<String>) {
+        let before = self.diagnostics.len();
+        self.error_hints(span, message, hints);
+        if self.diagnostics.len() > before {
+            self.cascades.push(before);
+        }
+    }
+
+    /// Is there an error on `line` already (a follow-up on the same line adds nothing)?
+    fn error_on_line(&self, line: u32) -> bool {
+        self.diagnostics.iter().any(|d| d.loc.line == line)
     }
 
     fn too_many_errors(&self) -> bool {
@@ -241,10 +313,12 @@ impl Parser {
                 break;
             }
             // A stray `end`, `else`, ... at the top level.
+            let hints = self.stray_hints();
             let token = self.advance();
-            self.error(
+            self.cascade_error(
                 token.span,
                 format!("unexpected {} (nothing to close here)", token.kind),
+                hints,
             );
         }
         body
@@ -259,6 +333,9 @@ impl Parser {
                     p.advance();
                 }
                 if p.too_many_errors() || is_block_end(p.peek()) {
+                    break;
+                }
+                if p.at_misspelled_elif() {
                     break;
                 }
                 let depth = p.newline_modes.len();
@@ -283,6 +360,28 @@ impl Parser {
             }
             stmts
         })
+    }
+
+    /// `elseif` / `elsif` (Lua, Ruby, Perl) inside an `if`: reported, and read as `elif`.
+    fn at_misspelled_elif(&mut self) -> bool {
+        if self.in_if == 0 {
+            return false;
+        }
+        let TokenKind::Ident(word) = self.peek() else {
+            return false;
+        };
+        if !matches!(word.as_str(), "elseif" | "elsif" | "elseIf" | "elif_") {
+            return false;
+        }
+        let word = word.clone();
+        let span = self.peek_span();
+        self.error_hints(
+            span,
+            format!("use 'elif' instead of '{word}'"),
+            vec!["example: elif score > 5 then".to_owned()],
+        );
+        self.tokens[self.pos].kind = TokenKind::Elif;
+        true
     }
 
     /// Skips to the start of the next statement.
@@ -323,11 +422,36 @@ impl Parser {
             if terminators.contains(&kind) || kind == TokenKind::Eof || self.too_many_errors() {
                 break;
             }
+            let hints = self.stray_hints();
             let span = self.advance().span;
-            self.error(span, format!("unexpected {kind} inside '{opener}'"));
+            self.cascade_error(span, format!("unexpected {kind} inside '{opener}'"), hints);
         }
         self.nesting -= 1;
         body
+    }
+
+    /// Hints for a stray block keyword at the current token: `elif` and `else` belong to
+    /// an `if`, before its `end`.
+    fn stray_hints(&mut self) -> Vec<String> {
+        let kind = self.peek().clone();
+        if !matches!(kind, TokenKind::Else | TokenKind::Elif) {
+            return Vec::new();
+        }
+        let mut hints = Vec::new();
+        if kind == TokenKind::Else && self.peek_second() == &TokenKind::If {
+            hints.push("note: use 'elif' instead of 'else if'".to_owned());
+        }
+        hints.push("note: 'elif' and 'else' belong to an 'if' and come before its 'end'".into());
+        hints.extend(
+            [
+                "example:",
+                "  if score > 10 then print(\"win\")",
+                "  elif score > 5 then print(\"almost\")",
+                "  end",
+            ]
+            .map(str::to_owned),
+        );
+        hints
     }
 
     /// Consumes the `end` of a construct, or reports that it is missing.
@@ -339,7 +463,8 @@ impl Parser {
             "this '{opener}' has no matching 'end' (found {} instead)",
             self.peek().clone()
         );
-        Err(self.error(opener_span, message))
+        self.cascade_error(opener_span, message, end_example(opener));
+        Err(ParseError)
     }
 
     fn parse_statement(&mut self) -> PResult<Stmt> {
@@ -383,12 +508,80 @@ impl Parser {
                 self.advance();
                 StmtKind::Throw(self.parse_expr()?)
             }
+            TokenKind::Ident(word) if self.at_declaration_habit(&word) => {
+                self.parse_declaration_habit(start, &word)?
+            }
             _ => self.parse_expr_or_assignment()?,
         };
         Ok(Stmt {
             kind,
             span: start.to(self.prev_span),
         })
+    }
+
+    /// `def f()`, `function f()`, `let x = 1`, `int x = 1`: a declaration written the way
+    /// another language does it.
+    fn at_declaration_habit(&mut self, word: &str) -> bool {
+        let second_is_name = matches!(self.peek_second(), TokenKind::Ident(_));
+        (FUNCTION_WORDS.contains(&word) || VARIABLE_WORDS.contains(&word))
+            && (second_is_name || self.peek_second() == &TokenKind::Func)
+    }
+
+    /// Reports the habit with the MurkaPL way and parses the declaration as if it was
+    /// written that way, so its `end` and the rest of the file make no follow-up errors.
+    #[inline(never)]
+    fn parse_declaration_habit(&mut self, start: Span, word: &str) -> PResult<StmtKind> {
+        let span = self.peek_span();
+        // `local function f()` (Lua) is a function.
+        let second_is_function = match self.peek_second() {
+            TokenKind::Func => true,
+            TokenKind::Ident(w) => FUNCTION_WORDS.contains(&w.as_str()),
+            _ => false,
+        };
+        if FUNCTION_WORDS.contains(&word) || second_is_function {
+            let word = if second_is_function {
+                "local function"
+            } else {
+                word
+            };
+            self.error_hints(
+                span,
+                format!("MurkaPL declares functions with 'func', not '{word}'"),
+                vec![
+                    "example:".to_owned(),
+                    "  func jump(height)".to_owned(),
+                    "      y += height".to_owned(),
+                    "  end".to_owned(),
+                ],
+            );
+            if second_is_function {
+                self.advance();
+            }
+            return self.parse_func_declaration(start);
+        }
+        let typed = !matches!(word, "let" | "local" | "my" | "dim" | "auto");
+        let (message, example) = if typed {
+            let ty = match word {
+                "float" | "double" => "float",
+                "string" | "char" => "string",
+                "bool" | "boolean" => "bool",
+                _ => "int",
+            };
+            (
+                format!(
+                    "MurkaPL declares variables with 'var': write var name: {ty} = value \
+                     (or just var name = value)"
+                ),
+                format!("example: var lives: {ty} = 3"),
+            )
+        } else {
+            (
+                format!("MurkaPL declares variables with 'var', not '{word}'"),
+                "example: var lives = 3".to_owned(),
+            )
+        };
+        self.error_hints(span, message, vec![example]);
+        self.parse_var()
     }
 
     #[inline(never)]
@@ -608,7 +801,38 @@ impl Parser {
         }
         if !self.eat(keyword) {
             let found = self.peek().clone();
-            self.error_here(format!("expected {keyword} after {what}, found {found}"));
+            let span = self.peek_span();
+            if found == TokenKind::Colon {
+                // `if x == 1:` (Python): reported, then read as `then` so the body parses.
+                self.advance();
+                let mut hints = vec!["example:".to_owned()];
+                hints.extend(
+                    end_example(block_of(what))
+                        .into_iter()
+                        .skip(1)
+                        .collect::<Vec<_>>(),
+                );
+                self.error_hints(
+                    span,
+                    format!("use {keyword} instead of ':' after {what}; the block ends with 'end'"),
+                    hints,
+                );
+                return cond;
+            }
+            if found == TokenKind::Assign {
+                // `if lives = 0 then`: `=` stores, `==` compares.
+                self.error_hints(
+                    span,
+                    format!("'=' stores a value; use '==' to compare in {what}"),
+                    vec![format!("example: {}", header_example(what, true))],
+                );
+            } else {
+                self.error_hints(
+                    span,
+                    format!("expected {keyword} after {what}, found {found}"),
+                    vec![format!("example: {}", header_example(what, false))],
+                );
+            }
             self.recover_to(std::slice::from_ref(keyword));
             self.eat(keyword);
             return Err(ParseError);
@@ -618,9 +842,17 @@ impl Parser {
 
     #[inline(never)]
     fn parse_if(&mut self, start: Span) -> PResult<StmtKind> {
+        self.in_if += 1;
+        let result = self.parse_if_inner(start);
+        self.in_if -= 1;
+        result
+    }
+
+    fn parse_if_inner(&mut self, start: Span) -> PResult<StmtKind> {
         self.advance();
         let mut branches = Vec::new();
         let mut failed = false;
+        let mut else_ifs = 0;
         let cond = self.parse_header_expr(&TokenKind::Then, "the 'if' condition");
         let body = self.parse_body("if", &[TokenKind::Elif, TokenKind::Else, TokenKind::End]);
         match cond {
@@ -629,7 +861,20 @@ impl Parser {
         }
         let mut else_body = None;
         loop {
-            if self.eat(&TokenKind::Elif) {
+            let else_if = self.check(&TokenKind::Else) && self.peek_second() == &TokenKind::If;
+            if else_if {
+                // `else if` (C, JavaScript): reported, then read as `elif`.
+                let else_span = self.advance().span;
+                let span = else_span.to(self.peek_span());
+                self.advance();
+                self.error_hints(
+                    span,
+                    "use 'elif' instead of 'else if'",
+                    vec!["example: elif score > 5 then".to_owned()],
+                );
+                else_ifs += 1;
+            }
+            if else_if || self.eat(&TokenKind::Elif) {
                 let cond = self.parse_header_expr(&TokenKind::Then, "the 'elif' condition");
                 let body =
                     self.parse_body("elif", &[TokenKind::Elif, TokenKind::Else, TokenKind::End]);
@@ -637,12 +882,13 @@ impl Parser {
                     Ok(c) => branches.push((c, body)),
                     Err(_) => failed = true,
                 }
-            } else if self.check(&TokenKind::Else) {
-                let else_span = self.advance().span;
-                if self.check(&TokenKind::If) {
-                    let span = else_span.to(self.peek_span());
-                    self.error(span, "use 'elif' instead of 'else if'");
-                    failed = true;
+            } else if self.eat(&TokenKind::Else) {
+                if self.check(&TokenKind::Colon) {
+                    // `else:` (Python).
+                    let span = self.advance().span;
+                    if !self.error_on_line(span.line) {
+                        self.error(span, "no ':' after 'else': the block ends with 'end'");
+                    }
                 }
                 else_body = Some(self.parse_body("else", &[TokenKind::End]));
                 break;
@@ -651,6 +897,21 @@ impl Parser {
             }
         }
         self.expect_end("if", start)?;
+        // `else if ... end end` (an `if` nested in the `else`): the extra `end`s line up
+        // with this `if`; they belong to the `else if`s already reported.
+        for _ in 0..else_ifs {
+            let mut i = self.pos;
+            while self.tokens[i].kind == TokenKind::Newline {
+                i += 1;
+            }
+            let next = &self.tokens[i];
+            if next.kind == TokenKind::End && next.span.col == start.col {
+                self.pos = i + 1;
+                self.prev_span = self.tokens[i].span;
+            } else {
+                break;
+            }
+        }
         if failed {
             return Err(ParseError);
         }
@@ -782,6 +1043,34 @@ impl Parser {
         let name = self.expect_ident("after 'class'")?;
         let extends = if self.eat(&TokenKind::Extends) {
             Some(self.parse_type()?)
+        } else if matches!(
+            self.peek(),
+            TokenKind::LParen | TokenKind::Colon | TokenKind::Lt
+        ) && matches!(self.peek_second(), TokenKind::Ident(_))
+        {
+            // `class P(Base)` (Python), `class P : Base` (C++, Kotlin), `class P < Base`
+            // (Ruby): reported, then read as `extends`.
+            let open = self.advance();
+            let parent = self.parse_type()?;
+            let span = open.span.to(parent.span);
+            let base = parent
+                .path
+                .last()
+                .map_or("", |i| i.name.as_str())
+                .to_owned();
+            self.error_hints(
+                span,
+                format!(
+                    "a parent class is written with 'extends': class {} extends {base}",
+                    name.name
+                ),
+                vec![format!("example: class Boss extends {base}")],
+            );
+            if open.kind == TokenKind::LParen {
+                self.eat(&TokenKind::RParen);
+            }
+            self.eat(&TokenKind::Colon);
+            Some(parent)
         } else {
             None
         };
@@ -875,6 +1164,26 @@ impl Parser {
             // setting (engine-api.md §3.2).
             _ => {
                 let stmt = self.parse_statement()?;
+                // `let speed = 5` / `def jump()` in a class (reported as a habit already):
+                // a field or a method, so no second error follows.
+                let stmt = match stmt.kind {
+                    StmtKind::Var { name, ty, value } => {
+                        return Ok(ClassMember::Field {
+                            name,
+                            ty,
+                            value,
+                            span: stmt.span,
+                            form: FieldForm::Var,
+                        });
+                    }
+                    StmtKind::Func { name, func } => {
+                        return Ok(ClassMember::Method { name, func });
+                    }
+                    kind => Stmt {
+                        kind,
+                        span: stmt.span,
+                    },
+                };
                 if let StmtKind::Assign { targets, values } = stmt.kind {
                     if let ([target], false) = (targets.as_slice(), values.is_empty()) {
                         if let ExprKind::Field { object, name } = &target.kind {
@@ -897,10 +1206,18 @@ impl Parser {
                         }
                     }
                 }
-                Err(self.error(
+                Err(self.error_hints(
                     stmt.span,
                     "only fields, constants, methods and property settings are allowed in a \
                      class body: put this code into func ready()",
+                    [
+                        "example:",
+                        "  func ready()",
+                        "      print(\"I am ready\")    # code that runs once at the start",
+                        "  end",
+                    ]
+                    .map(str::to_owned)
+                    .to_vec(),
                 ))
             }
         }
@@ -936,6 +1253,16 @@ impl Parser {
                 Vec::new()
             }
         };
+        if self.check(&TokenKind::Colon) && self.peek_second() == &TokenKind::Newline {
+            // `def f():` (Python).
+            let span = self.advance().span;
+            if !self.error_on_line(span.line) {
+                self.error(
+                    span,
+                    "no ':' after the parameters: the function body ends with 'end'",
+                );
+            }
+        }
         let body = self.parse_body("func", &[TokenKind::End]);
         let end = self.expect_end("func", start)?;
         Ok(Function {
@@ -1090,10 +1417,11 @@ impl Parser {
                 span,
                 "a smooth change must be the only target of the assignment",
             )),
-            SmoothBase::Property if values.len() < 2 => Err(self.error(
+            SmoothBase::Property if values.len() < 2 => Err(self.error_hints(
                 span.to(self.prev_span),
                 "a smooth change needs the new value and the time in seconds: \
                  object.property.smooth = value, seconds",
+                crate::docs::smooth_hints(),
             )),
             SmoothBase::Property => {
                 let mut target = targets.remove(0);
@@ -1679,6 +2007,55 @@ fn logical(op: LogicalOp, lhs: Expr, rhs: Expr) -> Expr {
     }
 }
 
+/// The example under a "no matching 'end'" error.
+fn end_example(opener: &str) -> Vec<String> {
+    let lines: &[&str] = match opener {
+        "if" => &["if score > 10 then", "    print(\"win\")", "end"],
+        "while" => &["while lives > 0 do", "    wait(1)", "end"],
+        "for" => &["for i in range(3) do", "    print(i)", "end"],
+        "func" => &["func jump()", "    y += 100", "end"],
+        "class" => &["class Player", "    var speed = 200", "end"],
+        "try" => &[
+            "try",
+            "    risky()",
+            "catch e",
+            "    print(e.message)",
+            "end",
+        ],
+        _ => {
+            return vec![format!(
+                "note: every '{opener}' block ends with its own 'end'"
+            )];
+        }
+    };
+    let mut out = vec!["example:".to_owned()];
+    out.extend(lines.iter().map(|l| format!("  {l}")));
+    out
+}
+
+/// The block keyword of a header description (`the 'while' condition` → `while`).
+fn block_of(what: &str) -> &'static str {
+    if what.contains("while") {
+        "while"
+    } else if what.contains("for") {
+        "for"
+    } else {
+        "if"
+    }
+}
+
+/// A correct header for "expected 'then' after the 'if' condition".
+fn header_example(what: &str, compare: bool) -> &'static str {
+    match (what, compare) {
+        (w, true) if w.contains("while") => "while lives == 0 do",
+        (_, true) => "if lives == 0 then",
+        (w, false) if w.contains("while") => "while lives > 0 do",
+        (w, false) if w.contains("for") => "for i in range(10) do",
+        (w, false) if w.contains("elif") => "elif score > 5 then",
+        _ => "if score > 10 then",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1957,9 +2334,14 @@ print(3
                 "expected 'do' after the 'while' condition, found end of line".to_owned()
             )]
         );
+        // Both forms: `else if` read as `elif` (one `end`), or nested (two `end`s).
         assert_eq!(
             errors("if x then\nelse if y then\nend\nend"),
             vec![(2, "use 'elif' instead of 'else if'".to_owned())]
+        );
+        assert_eq!(
+            errors("if x then\n  a()\nelse if y then\n  b()\nelse\n  c()\nend\nz()"),
+            vec![(3, "use 'elif' instead of 'else if'".to_owned())]
         );
         assert_eq!(
             errors("end"),
@@ -1975,6 +2357,86 @@ print(3
         assert_eq!(
             errors("try\n f()\nend"),
             vec![(1, "'try' needs a 'catch' or a 'finally' block".to_owned())]
+        );
+    }
+
+    #[test]
+    fn habits_of_other_languages_parse_the_murka_way() {
+        // One error each, and the rest of the file parses (no follow-up errors).
+        for (text, line, message) in [
+            (
+                "function f()\n  a()\nend\nf()",
+                1,
+                "MurkaPL declares functions with 'func'",
+            ),
+            (
+                "def f(x)\n  a()\nend",
+                1,
+                "MurkaPL declares functions with 'func'",
+            ),
+            ("local function f()\nend", 1, "not 'local function'"),
+            (
+                "let x = 5\nx += 1",
+                1,
+                "MurkaPL declares variables with 'var', not 'let'",
+            ),
+            ("int x = 5", 1, "write var name: int = value"),
+            ("string s = \"a\"", 1, "write var name: string = value"),
+            ("class P(Q)\nend", 1, "class P extends Q"),
+            ("class P : Q\nend", 1, "class P extends Q"),
+            ("class P < Q\nend", 1, "class P extends Q"),
+            (
+                "if a then\nelseif b then\nend",
+                2,
+                "use 'elif' instead of 'elseif'",
+            ),
+            ("if a:\n  b()\nend", 1, "use 'then' instead of ':'"),
+            ("while a:\n  b()\nend", 1, "use 'do' instead of ':'"),
+            (
+                "for i in range(3):\n  b()\nend",
+                1,
+                "use 'do' instead of ':'",
+            ),
+            ("if a then\nelse:\n  b()\nend", 2, "no ':' after 'else'"),
+        ] {
+            let errs = errors(text);
+            assert_eq!(errs.len(), 1, "{text:?}: {errs:?}");
+            assert_eq!(errs[0].0, line, "{text:?}: {errs:?}");
+            assert!(errs[0].1.contains(message), "{text:?}: {errs:?}");
+        }
+        // In a class body too.
+        let errs = errors("class P\n  let speed = 5\n  def jump()\n  end\nend");
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        // `x` named like a habit word is still a normal name.
+        dump_ok("let = 1\nint(\"5\")\ndef = let + 1");
+    }
+
+    #[test]
+    fn block_structure_errors_come_after_their_likely_cause() {
+        let errs = errors("if a == 1:\n  b()\n");
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert!(
+            errs[0].1.starts_with("use 'then' instead of ':'"),
+            "{errs:?}"
+        );
+        assert!(errs[1].1.contains("no matching 'end'"), "{errs:?}");
+        let errs = errors("def f():\n  b()\n");
+        assert!(errs[0].1.contains("'func'"), "{errs:?}");
+        // After an unterminated string only the lexer's error is left.
+        assert_eq!(
+            errors("if x then\n  print(\"abc)\nend\n"),
+            vec![(
+                2,
+                "unterminated string (use \"\"\" for strings that span lines)".to_owned()
+            )]
+        );
+        // A stray `else` after the `end` says where it belongs.
+        let d = parse(SourceId(0), "if a then b() end\nelse if c then end\n").unwrap_err();
+        assert!(
+            d[0].hints
+                .iter()
+                .any(|h| h.contains("use 'elif' instead of 'else if'")),
+            "{d:?}"
         );
     }
 

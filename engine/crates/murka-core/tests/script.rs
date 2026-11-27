@@ -69,6 +69,20 @@ fn start(files: &[(&str, &str)]) -> (Game, BufferSink) {
     (game, out)
 }
 
+/// Like [`start`] in an exported game: errors do not stop it and out-of-range values are
+/// clamped instead of being errors (`engine-api.md` §4.3).
+fn start_exported(files: &[(&str, &str)]) -> (Game, BufferSink) {
+    let config = GameConfig {
+        stop_on_error: false,
+        ..config()
+    };
+    let (mut game, out) = open_with(files, config);
+    if let Err(e) = game.start() {
+        panic!("{}", e.render());
+    }
+    (game, out)
+}
+
 fn frames(game: &mut Game, n: usize) {
     for _ in 0..n {
         if let Err(e) = game.frame(DT) {
@@ -236,7 +250,7 @@ fn check_fixtures() {
 
 #[test]
 fn properties_parts_and_clamping() {
-    let (_, out) = start(&[(
+    let (_, out) = start_exported(&[(
         "main.murka",
         r##"
 create.Square("Box", 10, 20, 100, 50)
@@ -616,7 +630,7 @@ fn camera_module() {
 
 #[test]
 fn game_and_screen_modules() {
-    let (mut game, out) = start(&[(
+    let (mut game, out) = start_exported(&[(
         "main.murka",
         "print(screen.width, screen.height, screen.orientation)\nprint(game.gravity, game.fpsLimit, game.multitouch)\nv = -3\ngame.timeScale = v\nprint(game.timeScale)\ngame.exit()\n",
     )]);
@@ -741,11 +755,16 @@ fn range_errors_at_compile_time() {
         "{e}"
     );
     assert!(e.contains("-1 is out of range for 'game.timeScale'"), "{e}");
-    // Computed values are clamped at run time instead.
-    start(&[(
+    // Computed values are clamped at run time in an exported game, and run-time errors
+    // in the editor (engine-api.md §4.3).
+    let files = [(
         "main.murka",
         "create.Square(\"A\", 0, 0, 1, 1)\nv = 150\nA.alpha = v\n",
-    )]);
+    )];
+    start_exported(&files);
+    let (mut game, _) = open_with(&files, config());
+    let e = game.start().unwrap_err().render();
+    assert!(e.contains("alpha must be 0 to 100, got 150"), "{e}");
 }
 
 #[test]
@@ -973,7 +992,7 @@ fn rgb_and_smooth_ranges_are_checked_where_literals_are_written() {
     }
     // The time of a smooth change and computed values are not checked; a local `RGB` is
     // not the built-in.
-    let (_, out) = start(&[(
+    let (_, out) = start_exported(&[(
         "main.murka",
         "create.Square(\"A\", 0, 0, 1, 1)\nA.alpha.smooth = 50, 300\nvar v = 300\nprint(RGB(v, 0, 0))\n\
          func f(RGB)\n    return RGB(300)\nend\nprint(f(func(x) return x end))\n",

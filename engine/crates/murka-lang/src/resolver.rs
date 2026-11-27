@@ -16,8 +16,9 @@ use crate::project::ProjectIndex;
 use crate::source::{SourceId, Span};
 
 /// What the compiler knows about the host (engine-api.md §19 item 8). The VM fills
-/// `native_classes` when engine classes and modules are registered; the host sets the rest.
-/// Everything is empty by default (`murka script`), and then the language is unchanged.
+/// `native_classes`, `functions`, `builtin_modules` and the core part of `docs` itself; the
+/// host sets the rest. The host parts are empty by default (`murka script`), and then the
+/// language is unchanged.
 #[derive(Clone, Debug, Default)]
 pub struct HostInfo {
     /// Engine classes and engine modules by name.
@@ -43,6 +44,10 @@ pub struct HostInfo {
     /// `input`, ...). Such a function named like a built-in does not hide the built-in
     /// (engine-api.md §20 L16); the host still finds it with [`crate::Vm::module_var`].
     pub module_callbacks: Vec<String>,
+    /// The parameters the engine passes to its callbacks (`update` → `["dt"]`, `draw` →
+    /// none): a top-level function, or with [`CallbackParams::on_objects`] a class method,
+    /// of that name that cannot take them is a compile error with the right header.
+    pub callback_params: Vec<CallbackParams>,
     /// Allowed values of engine properties, for the compile-time check of number literals
     /// stored into them (engine-api.md §4.3, §20 L15). Keys are a property name (`alpha`), a
     /// part property (`texture.rounding`, `color.r`) or an engine module property
@@ -59,6 +64,57 @@ pub struct HostInfo {
     /// The known object names are complete (every scene and script of the project is
     /// indexed): a handler `func pressed("A")` for a name nothing defines gets a warning.
     pub object_names_complete: bool,
+    /// The argument counts of built-in functions by call path (`print`, `math.round`,
+    /// `create.Text`), for the compile-time check of calls that surely mean the built-in.
+    /// The VM fills it from the prelude ([`crate::Vm::set_prelude`]).
+    pub functions: HashMap<String, Arity>,
+    /// The members of built-in modules (`math`, `random`), filled by the VM: an unknown
+    /// member is a compile error.
+    pub builtin_modules: HashMap<String, Vec<String>>,
+    /// The API documentation of every built-in (`docs/murkapl.md` §22.1): the VM adds the
+    /// core library's, the host adds its own ([`crate::Vm::add_docs`]). Errors show usage
+    /// and examples from it.
+    pub docs: crate::docs::DocIndex,
+}
+
+/// An engine callback and the parameters the engine calls it with (see
+/// [`HostInfo::callback_params`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallbackParams {
+    pub name: String,
+    pub params: Vec<String>,
+    /// Also a method the engine calls on objects (`update` of a class), not only a scene
+    /// function (`back`).
+    pub on_objects: bool,
+}
+
+impl CallbackParams {
+    pub fn new(name: &str, params: &[&str], on_objects: bool) -> Self {
+        CallbackParams {
+            name: name.to_owned(),
+            params: params.iter().map(|p| (*p).to_owned()).collect(),
+            on_objects,
+        }
+    }
+
+    /// `func update(dt)`.
+    pub fn header(&self) -> String {
+        format!("func {}({})", self.name, self.params.join(", "))
+    }
+}
+
+/// How many arguments a built-in function takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arity {
+    pub min: u8,
+    /// `None`: any number.
+    pub max: Option<u8>,
+}
+
+impl Arity {
+    pub fn accepts(&self, n: usize) -> bool {
+        n >= usize::from(self.min) && self.max.is_none_or(|m| n <= usize::from(m))
+    }
 }
 
 /// An inclusive range of allowed numbers; `None` means no bound on that side.
@@ -102,6 +158,11 @@ impl HostInfo {
 /// The members of an engine class (or engine module) as the compiler sees them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeClassInfo {
+    /// The class has a member hook (`create.Player`, `audio.Jump`): members that are not
+    /// listed may still exist.
+    pub dynamic_members: bool,
+    /// The class has a call hook: its objects (an engine module) can be called.
+    pub callable: bool,
     pub name: String,
     pub parent: Option<String>,
     /// An engine module's singleton class (not a class scripts can use).
@@ -987,18 +1048,24 @@ impl<'e> Resolver<'e> {
     }
 }
 
+/// The largest edit distance at which a candidate still counts as a typo of `name`: none
+/// for names of up to two characters, one up to four, then two (about a third of the
+/// length or less: `Nope` is not a typo of `type`, `size` not one of `slice`, `fly` not one
+/// of `y`). A difference only in the letter case always counts.
+pub(crate) fn max_suggestion_distance(name: &str) -> usize {
+    match name.chars().count() {
+        0..=2 => 0,
+        3..=4 => 1,
+        _ => 2,
+    }
+}
+
 /// Picks the closest candidate within a small edit distance (deterministic on ties).
 pub(crate) fn suggest<'a>(
     name: &str,
     candidates: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
-    // Very short names are too similar to each other for a useful guess, except when only
-    // the letter case differs.
-    let limit = match name.chars().count() {
-        0..=2 => 0,
-        3..=5 => 2,
-        _ => 3,
-    };
+    let limit = max_suggestion_distance(name);
     let mut best: Option<(usize, &str)> = None;
     for candidate in candidates {
         if candidate == name {
@@ -1019,21 +1086,29 @@ pub(crate) fn suggest<'a>(
     best.map(|(_, c)| c.to_owned())
 }
 
-/// Levenshtein distance over characters; a case-only difference counts as one edit.
+/// Edit distance over characters (Levenshtein plus swapped neighbors, `bonsu` → `bonus`,
+/// as one edit); a case-only difference counts as one edit.
 pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
     if a.eq_ignore_ascii_case(b) {
         return 1;
     }
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
+    // Three rows: the one before the previous is needed for a swap.
+    let mut prev2: Vec<usize> = vec![0; b.len() + 1];
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut cur = vec![0; b.len() + 1];
     for i in 1..=a.len() {
         cur[0] = i;
         for j in 1..=b.len() {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            let mut d = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(prev2[j - 2] + 1);
+            }
+            cur[j] = d;
         }
+        std::mem::swap(&mut prev2, &mut prev);
         std::mem::swap(&mut prev, &mut cur);
     }
     prev[b.len()]
@@ -1203,6 +1278,13 @@ mod tests {
         assert_eq!(suggest("xyz", ["speed"]), None);
         assert_eq!(suggest("prnt", ["print", "int"]).as_deref(), Some("print"));
         assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(edit_distance("bonsu", "bonus"), 1);
+        // Too different to be a typo: no misleading guess.
+        assert_eq!(suggest("Nope", ["type"]), None);
+        assert_eq!(suggest("size", ["slice"]), None);
+        assert_eq!(suggest("pow", ["cos"]), None);
+        assert_eq!(suggest("mov", ["move"]).as_deref(), Some("move"));
+        assert_eq!(suggest("lenght", ["length"]).as_deref(), Some("length"));
         assert_eq!(import_binding_name("a/b/enemy.mpl"), "enemy");
     }
 }

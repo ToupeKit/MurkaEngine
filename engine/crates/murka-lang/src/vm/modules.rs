@@ -544,6 +544,7 @@ impl<H> Vm<H> {
                 message: format!("internal error: module '{path}' was not compiled"),
                 trace: Vec::new(),
                 catchable: true,
+                hints: Vec::new(),
             });
         };
         let module = self.new_module_obj(path, proto.clone());

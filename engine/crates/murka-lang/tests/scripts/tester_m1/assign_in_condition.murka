@@ -1,2 +1,2 @@
 x = 0
-if x = 1 then end  # expect-error: 2: expected 'then' after the 'if' condition, found '='
+if x = 1 then end  # expect-error: 2: '=' stores a value; use '==' to compare in the 'if' condition

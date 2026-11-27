@@ -38,6 +38,7 @@ pub mod bytecode;
 pub mod compiler;
 mod corelib;
 pub mod diagnostic;
+pub mod docs;
 pub mod heap;
 pub mod io;
 pub mod lexer;
@@ -58,6 +59,7 @@ pub use compiler::compile;
 pub use diagnostic::{
     Diagnostic, MurkaError, ScriptError, Severity, TraceEntry, render_diagnostics,
 };
+pub use docs::{Doc, DocIndex, DocKind};
 pub use heap::{GcConfig, HeapStats, NativeClassId, NativeHandle};
 pub use io::{
     BufferSink, InputSource, LineInput, MemoryLoader, OutputSink, SourceLoader, StdinInput,
@@ -66,8 +68,8 @@ pub use io::{
 pub use parser::parse;
 pub use project::ProjectIndex;
 pub use resolver::{
-    CompileEnv, GlobalInfo, HandlerEvent, HostInfo, NameDefiningCall, NameKind, NativeClassInfo,
-    ValueRange,
+    Arity, CallbackParams, CompileEnv, GlobalInfo, HandlerEvent, HostInfo, NameDefiningCall,
+    NameKind, NativeClassInfo, ValueRange,
 };
 pub use source::{SourceFile, SourceId, SourceLoc, SourceMap, Span};
 pub use value::{GcRef, Value};

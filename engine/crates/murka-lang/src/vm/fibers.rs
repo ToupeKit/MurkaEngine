@@ -148,6 +148,7 @@ fn host_error(message: &str) -> ScriptError {
         message: message.to_owned(),
         trace: Vec::new(),
         catchable: true,
+        hints: Vec::new(),
     }
 }
 

@@ -138,6 +138,7 @@ impl<H> Vm<H> {
                     ),
                     trace: Vec::new(),
                     catchable: true,
+                    hints: Vec::new(),
                 });
             }
         };

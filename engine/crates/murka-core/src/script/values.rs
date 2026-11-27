@@ -3,6 +3,7 @@
 
 use murka_lang::{RuntimeError, Value, Vm};
 
+use crate::classdb::Range;
 use crate::engine::World;
 use crate::tree::NodeId;
 use crate::value::{Color, DataValue};
@@ -83,14 +84,27 @@ pub(crate) fn number(vm: &Vm<World>, v: Value, what: &str) -> Result<f64, Runtim
     }
 }
 
-/// The `i`-th argument as a number (`None` when it is missing).
-pub(crate) fn arg_number(
-    vm: &Vm<World>,
-    args: &[Value],
-    i: usize,
-    what: &str,
-) -> Result<f64, RuntimeError> {
-    number(vm, args.get(i).copied().unwrap_or(Value::Nil), what)
+/// Argument `i` of an engine function as a number (for a method `args[0]` is the receiver,
+/// so `i` is also the argument's number). A wrong value names the argument and the VM adds
+/// the function's usage (`docs/murkapl.md` §22.1).
+pub(crate) fn arg_number(vm: &Vm<World>, args: &[Value], i: usize) -> Result<f64, RuntimeError> {
+    match args.get(i).copied().unwrap_or(Value::Nil) {
+        Value::Int(n) => Ok(n as f64),
+        Value::Float(f) => Ok(f),
+        other => Err(RuntimeError::bad_argument(
+            i,
+            "a number",
+            vm.type_name(other),
+        )),
+    }
+}
+
+/// Argument `i` as a text (see [`arg_number`]).
+pub(crate) fn arg_text(vm: &Vm<World>, args: &[Value], i: usize) -> Result<String, RuntimeError> {
+    let v = args.get(i).copied().unwrap_or(Value::Nil);
+    vm.as_str(v)
+        .map(str::to_owned)
+        .ok_or_else(|| RuntimeError::bad_argument(i, "a text in quotes", vm.type_name(v)))
 }
 
 pub(crate) fn text(vm: &Vm<World>, v: Value, what: &str) -> Result<String, RuntimeError> {
@@ -193,6 +207,74 @@ pub(crate) fn from_data(vm: &mut Vm<World>, d: &DataValue) -> Result<Value, Runt
             Err(e) => return Err(err(e)),
         },
     })
+}
+
+/// Out of range in a run that stops on errors (the editor, `murka run`): a number set by a
+/// script outside `range` is an error with `hints` (the property's usage), "alpha must be 0
+/// to 100, got 500". Exported games clamp it instead (`engine-api.md` §4.3). `data` is a
+/// number or a list of numbers (one range for each).
+pub(crate) fn check_range(
+    w: &World,
+    name: &str,
+    range: Option<Range>,
+    data: &DataValue,
+    hints: impl FnOnce() -> Vec<String>,
+) -> Result<(), RuntimeError> {
+    let Some(range) = range.filter(|_| w.script.strict_ranges) else {
+        return Ok(());
+    };
+    let single = [data.clone()];
+    let values: &[DataValue] = match data {
+        DataValue::List(items) => items,
+        _ => &single,
+    };
+    for v in values {
+        if let Some(n) = v.as_f64().filter(|n| !range.contains(*n)) {
+            let mut lines = hints();
+            lines.push(
+                "note: an exported game does not stop here: it uses the nearest allowed value"
+                    .to_owned(),
+            );
+            return Err(out_of_range(name, &range.describe(), n).with_hints(lines));
+        }
+    }
+    Ok(())
+}
+
+/// "alpha must be 0 to 100, got 500" (with a note that exported games clamp).
+pub(crate) fn out_of_range(name: &str, range: &str, got: f64) -> RuntimeError {
+    let got = if got.is_nan() {
+        "nan".to_owned()
+    } else if got.fract() == 0.0 && got.abs() < 1e15 {
+        format!("{}", got as i64)
+    } else {
+        format!("{got}")
+    };
+    err(format!("{name} must be {range}, got {got}"))
+}
+
+/// The channels of a color set by a script (see [`check_range`]): red, green and blue 0 to
+/// 255, alpha 0 to 100. `what` starts the message: "color: red must be 0 to 255, got 300".
+pub(crate) fn check_color_range(w: &World, what: &str, c: &Color) -> Result<(), RuntimeError> {
+    if !w.script.strict_ranges {
+        return Ok(());
+    }
+    let channels = [
+        ("red", c.r, 255.0),
+        ("green", c.g, 255.0),
+        ("blue", c.b, 255.0),
+        ("alpha", c.a, 100.0),
+    ];
+    for (channel, v, max) in channels {
+        if !(0.0..=max).contains(&v) {
+            let e = out_of_range(&format!("{what}: {channel}"), &format!("0 to {max}"), v);
+            return Err(e.with_hints(vec![
+                "note: red, green and blue are 0 to 255, alpha is 0 (invisible) to 100 (solid)"
+                    .to_owned(),
+            ]));
+        }
+    }
+    Ok(())
 }
 
 /// The message for a destroyed object (`engine-api.md` §6.2).

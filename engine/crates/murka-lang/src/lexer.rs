@@ -38,7 +38,31 @@ pub fn tokenize(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
 /// Like [`tokenize`]; the flag is true when the nesting limit stopped the lexer. The rest of
 /// the input was skipped then, so the parser must not report follow-up errors.
 pub fn tokenize_checked(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagnostic>, bool) {
-    run(Lexer::new(source, text))
+    let lexed = tokenize_full(source, text);
+    (lexed.tokens, lexed.diagnostics, lexed.aborted)
+}
+
+/// The result of [`tokenize_full`].
+pub(crate) struct Lexed {
+    pub tokens: Vec<Token>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// The nesting limit stopped the lexer (see [`tokenize_checked`]).
+    pub aborted: bool,
+    /// Where the first error that breaks the rest of the token stream starts (an
+    /// unterminated string or f-string `{`): the parser's errors after it are follow-ups.
+    pub fatal: Option<(u32, u32)>,
+}
+
+/// Like [`tokenize_checked`], also with the position of the first fatal error.
+pub(crate) fn tokenize_full(source: SourceId, text: &str) -> Lexed {
+    let mut lexer = Lexer::new(source, text);
+    let (tokens, diagnostics, aborted) = run(&mut lexer);
+    Lexed {
+        tokens,
+        diagnostics,
+        aborted,
+        fatal: lexer.fatal,
+    }
 }
 
 /// Tokenizes a data file in the shared value syntax (`.mscn`, `project.mproj`, save files;
@@ -48,14 +72,15 @@ pub fn tokenize_checked(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagno
 pub fn tokenize_data(source: SourceId, text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     let mut lexer = Lexer::new(source, text);
     lexer.data_mode = true;
-    let (tokens, diagnostics, _) = run(lexer);
+    let (tokens, diagnostics, _) = run(&mut lexer);
     (tokens, diagnostics)
 }
 
-fn run(mut lexer: Lexer) -> (Vec<Token>, Vec<Diagnostic>, bool) {
+fn run(lexer: &mut Lexer) -> (Vec<Token>, Vec<Diagnostic>, bool) {
     let mut tokens: Vec<Token> = Vec::new();
     while let Some(token) = lexer.scan() {
         if token.kind == TokenKind::Newline {
+            lexer.slashes_are_comment = true;
             let suppress = match tokens.last() {
                 None => true,
                 Some(last) => last.kind == TokenKind::Newline || last.kind.continues_line(),
@@ -63,6 +88,8 @@ fn run(mut lexer: Lexer) -> (Vec<Token>, Vec<Diagnostic>, bool) {
             if suppress {
                 continue;
             }
+        } else {
+            lexer.slashes_are_comment = ends_block_header(&token.kind);
         }
         tokens.push(token);
     }
@@ -71,7 +98,18 @@ fn run(mut lexer: Lexer) -> (Vec<Token>, Vec<Diagnostic>, bool) {
         kind: TokenKind::Eof,
         span: Span::new(line, col, line, col),
     });
-    (tokens, lexer.diagnostics, lexer.fstring_aborted)
+    (
+        tokens,
+        std::mem::take(&mut lexer.diagnostics),
+        lexer.fstring_aborted,
+    )
+}
+
+/// After these tokens no expression can follow on the line, so `//` there is a comment
+/// in the style of other languages (`if x then // check`), not the `//` operator.
+fn ends_block_header(kind: &TokenKind) -> bool {
+    use TokenKind::*;
+    matches!(kind, Then | Do | Else | End | Semicolon | Colon)
 }
 
 struct Lexer {
@@ -88,6 +126,13 @@ struct Lexer {
     fstring_aborted: bool,
     /// Set by [`tokenize_data`]: `$` is a token.
     data_mode: bool,
+    /// See [`Lexed::fatal`].
+    fatal: Option<(u32, u32)>,
+    /// A token made up while recovering from a mistake (`x++` gives `+=` and then `1`).
+    pending: Option<Token>,
+    /// Nothing that `//` could divide comes before it on this line (the start of a line,
+    /// or after `then`, `do`, `end`, ...): `//` there is a comment from another language.
+    slashes_are_comment: bool,
 }
 
 impl Lexer {
@@ -106,6 +151,9 @@ impl Lexer {
             fstring_depth: 0,
             fstring_aborted: false,
             data_mode: false,
+            fatal: None,
+            pending: None,
+            slashes_are_comment: true,
         }
     }
 
@@ -151,9 +199,40 @@ impl Lexer {
             .push(Diagnostic::error(self.source, span, message));
     }
 
+    /// An error with hint lines (`example: ...`).
+    fn error_hints(&mut self, span: Span, message: impl Into<String>, hints: &[&str]) {
+        self.diagnostics.push(
+            Diagnostic::error(self.source, span, message)
+                .with_hints(hints.iter().map(|h| (*h).to_owned())),
+        );
+    }
+
+    /// An error after which the token stream is broken (see [`Lexed::fatal`]).
+    fn fatal_error(&mut self, span: Span, message: impl Into<String>) {
+        self.fatal.get_or_insert((span.line, span.col));
+        self.error(span, message);
+    }
+
+    /// Only spaces (and maybe a comment) are left on this line, or the input ends: the
+    /// statement ends here.
+    fn at_statement_end(&self) -> bool {
+        let mut i = self.pos;
+        while let Some(&c) = self.chars.get(i) {
+            match c {
+                ' ' | '\t' | '\r' => i += 1,
+                '\n' | '#' | ';' | ')' => return true,
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// Scans the next token, skipping spaces and comments. Returns raw `Newline` tokens (one
     /// per line break) and `None` at the end of the input.
     fn scan(&mut self) -> Option<Token> {
+        if let Some(token) = self.pending.take() {
+            return Some(token);
+        }
         loop {
             let start = self.here();
             let c = self.peek()?;
@@ -205,7 +284,19 @@ impl Lexer {
         self.advance();
         use TokenKind::*;
         let kind = match c {
+            '+' if self.peek() == Some('+') => return Some(self.increment(start, PlusEq, "++")),
             '+' => self.with_eq(Plus, PlusEq),
+            '-' if self.peek() == Some('-') && {
+                // `a--b` is `a - (-b)`; only `x--` at the end of a statement is a mistake.
+                let mut probe = self.pos + 1;
+                while matches!(self.chars.get(probe), Some(' ' | '\t' | '\r')) {
+                    probe += 1;
+                }
+                matches!(self.chars.get(probe), None | Some('\n' | '#' | ';'))
+            } =>
+            {
+                return Some(self.increment(start, MinusEq, "--"));
+            }
             '-' => {
                 if self.eat('=') {
                     MinusEq
@@ -223,6 +314,20 @@ impl Lexer {
                 }
             }
             '/' => {
+                if self.peek() == Some('/') && self.fstring_depth == 0 && self.slashes_are_comment {
+                    // `// comment` from other languages (see `slashes_are_comment`).
+                    self.advance();
+                    let span = self.span_from(start);
+                    self.error_hints(
+                        span,
+                        "comments start with '#' in MurkaPL ('//' divides whole numbers)",
+                        &["example: # this is a comment"],
+                    );
+                    while self.peek().is_some_and(|c| c != '\n') {
+                        self.advance();
+                    }
+                    return None;
+                }
                 if self.eat('/') {
                     self.with_eq(SlashSlash, SlashSlashEq)
                 } else {
@@ -233,6 +338,16 @@ impl Lexer {
             '&' => Amp,
             '|' => Pipe,
             '^' => Caret,
+            '~' if self.peek() == Some('=') => {
+                self.advance();
+                let span = self.span_from(start);
+                self.error_hints(
+                    span,
+                    "use '!=' for 'not equal' in MurkaPL ('~=' is Lua)",
+                    &["example: if lives != 0 then"],
+                );
+                NotEq
+            }
             '~' => Tilde,
             '<' => {
                 if self.eat('<') {
@@ -248,9 +363,28 @@ impl Lexer {
                     self.with_eq(Gt, Ge)
                 }
             }
+            '=' if self.peek() == Some('=') && self.peek_at(1) == Some('=') => {
+                self.advance();
+                self.advance();
+                let span = self.span_from(start);
+                self.error_hints(
+                    span,
+                    "use '==' to compare in MurkaPL ('===' is JavaScript)",
+                    &["example: if lives == 0 then"],
+                );
+                EqEq
+            }
             '=' => self.with_eq(Assign, EqEq),
             '!' => {
                 if self.eat('=') {
+                    if self.eat('=') {
+                        let span = self.span_from(start);
+                        self.error_hints(
+                            span,
+                            "use '!=' for 'not equal' in MurkaPL ('!==' is JavaScript)",
+                            &["example: if lives != 0 then"],
+                        );
+                    }
                     NotEq
                 } else {
                     let span = self.span_from(start);
@@ -281,6 +415,22 @@ impl Lexer {
                     );
                     return Some(Float(0.0));
                 }
+                if self.peek() == Some('.') && !self.data_mode {
+                    // `"a" .. "b"` (Lua): joined with `+` here.
+                    self.advance();
+                    let span = self.span_from(start);
+                    self.error_hints(
+                        span,
+                        "'..' is not an operator in MurkaPL: join texts with '+' or an \
+                         f-string",
+                        &[
+                            "example: var label = \"Score: \" + str(score)",
+                            "example: var label = f\"Score: {score}\"",
+                            "note: numbers from a to b: range(a, b + 1)",
+                        ],
+                    );
+                    return Some(Plus);
+                }
                 Dot
             }
             other => {
@@ -290,6 +440,32 @@ impl Lexer {
             }
         };
         Some(kind)
+    }
+
+    /// `x++` / `x--` (C, JavaScript): reported, and read as `x += 1` / `x -= 1` when the
+    /// statement ends there, so the rest of the file parses normally. The first `+` or `-`
+    /// is consumed.
+    fn increment(&mut self, start: (u32, u32), compound: TokenKind, op: &str) -> TokenKind {
+        self.advance();
+        let span = self.span_from(start);
+        let fix = if op == "++" { "x += 1" } else { "x -= 1" };
+        let example = format!("example: {fix}");
+        self.error_hints(
+            span,
+            format!("MurkaPL has no '{op}': write {fix}"),
+            &[example.as_str()],
+        );
+        if self.at_statement_end() {
+            self.pending = Some(Token {
+                kind: TokenKind::Int(1),
+                span,
+            });
+            compound
+        } else if op == "++" {
+            TokenKind::Plus
+        } else {
+            TokenKind::Minus
+        }
     }
 
     fn with_eq(&mut self, plain: TokenKind, with_eq: TokenKind) -> TokenKind {
@@ -450,12 +626,12 @@ impl Lexer {
         loop {
             let Some(c) = self.peek() else {
                 let span = self.span_from(start);
-                self.error(span, "unterminated string");
+                self.fatal_error(span, "unterminated string");
                 break;
             };
             if c == '\n' && !triple {
                 let span = self.span_from(start);
-                self.error(
+                self.fatal_error(
                     span,
                     "unterminated string (use \"\"\" for strings that span lines)",
                 );
@@ -559,14 +735,19 @@ impl Lexer {
         self.advance();
         let mut tokens = Vec::new();
         let mut depth = 0u32;
+        // Errors inside an expression that never ends are follow-ups of the missing `}`.
+        let mark = self.diagnostics.len();
+        let fatal_before = self.fatal;
         loop {
             // A single-line f-string cannot continue past the end of the line.
             while matches!(self.peek(), Some(' ' | '\t' | '\r')) {
                 self.advance();
             }
             if self.peek().is_none() || (!triple && self.peek() == Some('\n')) {
+                self.diagnostics.truncate(mark);
+                self.fatal = fatal_before;
                 let span = self.span_from(open);
-                self.error(span, "unterminated '{' in f-string");
+                self.fatal_error(span, "unterminated '{' in f-string: close it with '}'");
                 return false;
             }
             let Some(token) = self.scan() else {
@@ -703,6 +884,67 @@ mod tests {
             .into_iter()
             .map(|d| d.message)
             .collect()
+    }
+
+    /// Tokens and errors, also for input with errors.
+    fn lex(text: &str) -> (Vec<TokenKind>, Vec<String>) {
+        let (tokens, diags) = tokenize(SourceId(0), text);
+        (
+            tokens.into_iter().map(|t| t.kind).collect(),
+            diags.into_iter().map(|d| d.message).collect(),
+        )
+    }
+
+    #[test]
+    fn habits_of_other_languages_are_reported_and_read_the_murka_way() {
+        let id = || Ident("a".to_owned());
+        let (k, e) = lex("a ~= b");
+        assert_eq!(k, vec![id(), NotEq, Ident("b".to_owned()), Eof]);
+        assert_eq!(e, ["use '!=' for 'not equal' in MurkaPL ('~=' is Lua)"]);
+        let (k, e) = lex("a !== b");
+        assert_eq!(k[1], NotEq);
+        assert_eq!(e.len(), 1);
+        let (k, e) = lex("a === b");
+        assert_eq!(k[1], EqEq);
+        assert!(e[0].contains("use '=='"), "{e:?}");
+        let (k, e) = lex("a .. b");
+        assert_eq!(k[1], Plus);
+        assert!(e[0].contains("join texts with '+'"), "{e:?}");
+        // `x++` / `x--` at the end of a statement read as `x += 1` / `x -= 1`.
+        let (k, e) = lex("a++\n");
+        assert_eq!(k, vec![id(), PlusEq, Int(1), Newline, Eof]);
+        assert_eq!(e, ["MurkaPL has no '++': write x += 1"]);
+        let (k, e) = lex("a-- # down");
+        assert_eq!(k, vec![id(), MinusEq, Int(1), Eof]);
+        assert_eq!(e.len(), 1);
+        // `a--b` is `a - (-b)`.
+        assert_eq!(
+            kinds("a--b"),
+            vec![id(), Minus, Minus, Ident("b".to_owned()), Eof]
+        );
+        // `//` where nothing can be divided is a comment habit; after a value it divides.
+        let (k, e) = lex("// note\nx = 7 // 2\nif a then // c\n");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].starts_with("comments start with '#'"), "{e:?}");
+        assert!(k.contains(&SlashSlash));
+    }
+
+    #[test]
+    fn unterminated_strings_are_fatal_and_fstring_follow_ups_are_dropped() {
+        let lexed = tokenize_full(SourceId(0), "x = 1\nprint(\"abc)\n");
+        assert_eq!(lexed.fatal, Some((2, 7)));
+        let lexed = tokenize_full(SourceId(0), "print(f\"hello {name\")\n");
+        let messages: Vec<&str> = lexed
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            ["unterminated '{' in f-string: close it with '}'"]
+        );
+        assert_eq!(lexed.fatal, Some((1, 15)));
+        assert_eq!(tokenize_full(SourceId(0), "x = 1\n").fatal, None);
     }
 
     fn ident(s: &str) -> TokenKind {
@@ -931,7 +1173,10 @@ mod tests {
             errors(r#"f"a}b""#),
             vec!["single '}' in f-string (write '}}' for a literal brace)"]
         );
-        assert_eq!(errors("f\"{x\n"), vec!["unterminated '{' in f-string"]);
+        assert_eq!(
+            errors("f\"{x\n"),
+            vec!["unterminated '{' in f-string: close it with '}'"]
+        );
         // `f` alone is a normal name.
         assert_eq!(kinds("f(1)"), vec![ident("f"), LParen, Int(1), RParen, Eof]);
     }

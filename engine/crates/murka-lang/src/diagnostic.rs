@@ -32,6 +32,9 @@ pub struct Diagnostic {
     pub len: u32,
     pub message: String,
     pub notes: Vec<(SourceLoc, String)>,
+    /// Lines shown under the source snippet: how to write it (`usage: ...`), an example and
+    /// notes for beginners (`docs/murkapl.md` §22.1).
+    pub hints: Vec<String>,
 }
 
 impl Diagnostic {
@@ -42,6 +45,7 @@ impl Diagnostic {
             len: span.len_on_first_line(),
             message: message.into(),
             notes: Vec::new(),
+            hints: Vec::new(),
         }
     }
 
@@ -57,7 +61,14 @@ impl Diagnostic {
         self
     }
 
-    /// Renders the diagnostic as `file:line:col: error: message` plus a source snippet.
+    /// Adds hint lines (see [`Diagnostic::hints`]).
+    pub fn with_hints(mut self, hints: impl IntoIterator<Item = String>) -> Self {
+        self.hints.extend(hints);
+        self
+    }
+
+    /// Renders the diagnostic as `file:line:col: error: message` plus a source snippet and
+    /// the hint lines.
     pub fn render(&self, sources: &SourceMap) -> String {
         let mut out = String::new();
         let _ = writeln!(
@@ -70,6 +81,7 @@ impl Diagnostic {
             self.message
         );
         write_snippet(&mut out, sources, self.loc, self.len);
+        write_hints(&mut out, &self.hints);
         for (loc, note) in &self.notes {
             let _ = writeln!(
                 out,
@@ -87,17 +99,48 @@ impl Diagnostic {
 /// Most errors reported for one file by the parser or by the compiler (`docs/murkapl.md` §22).
 pub const MAX_ERRORS: usize = 50;
 
+/// Only the first errors of a file keep their hints: later ones are often caused by the
+/// first, and a wall of usage lines would hide the real problem.
+pub const MAX_HINTED_ERRORS: usize = 3;
+
 /// Sorts `diagnostics` by position and applies the per-file error cap: when there are more
 /// than [`MAX_ERRORS`], the rest is dropped and a final "too many errors" error is added at
 /// the position of the last one kept.
 pub fn limit_errors(diagnostics: &mut Vec<Diagnostic>) {
     diagnostics.sort_by_key(|d| (d.loc.line, d.loc.col));
+    cap_errors(diagnostics);
+}
+
+/// [`limit_errors`] for diagnostics that are in their final order already.
+pub fn cap_errors(diagnostics: &mut Vec<Diagnostic>) {
     if diagnostics.len() > MAX_ERRORS {
         diagnostics.truncate(MAX_ERRORS);
         let mut note = diagnostics[MAX_ERRORS - 1].clone();
         note.message = "too many errors; stopping".to_owned();
         note.notes.clear();
+        note.hints.clear();
         diagnostics.push(note);
+    }
+    // The same hint twice says nothing new.
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    let mut hinted = 0;
+    for d in diagnostics.iter_mut() {
+        if d.hints.is_empty() {
+            continue;
+        }
+        if hinted >= MAX_HINTED_ERRORS || seen.contains(&d.hints) {
+            d.hints.clear();
+            continue;
+        }
+        hinted += 1;
+        seen.push(d.hints.clone());
+    }
+}
+
+/// Appends hint lines, indented by two spaces.
+fn write_hints(out: &mut String, hints: &[String]) {
+    for line in hints.iter().take(crate::docs::MAX_HINT_LINES) {
+        let _ = writeln!(out, "  {line}");
     }
 }
 
@@ -156,6 +199,9 @@ pub struct ScriptError {
     pub trace: Vec<TraceEntry>,
     /// False for a script timeout (§21.6): no `try` may stop it.
     pub catchable: bool,
+    /// Lines shown under the snippet (see [`Diagnostic::hints`]). They are not part of the
+    /// `Error` object's `message`, so a script that catches the error does not see them.
+    pub hints: Vec<String>,
 }
 
 impl ScriptError {
@@ -186,6 +232,7 @@ impl ScriptError {
                 let _ = writeln!(out, "runtime error: {}", self.message);
             }
         }
+        write_hints(&mut out, &self.hints);
         let write_entry = |out: &mut String, entry: &TraceEntry| {
             let _ = writeln!(
                 out,
@@ -290,6 +337,7 @@ mod tests {
             message: "stack overflow".into(),
             trace,
             catchable: true,
+            hints: Vec::new(),
         };
         let text = err.render(&sources);
         let frames: Vec<&str> = text
@@ -322,10 +370,12 @@ mod tests {
                 len: 7,
             }],
             catchable: true,
+            hints: vec!["note: a hint".into()],
         };
         let text = err.render(&sources);
         assert!(text.starts_with("m.murka:1:5: runtime error: cannot add int and string\n"));
         assert!(text.contains("     |     ^^^^^^^\n"));
+        assert!(text.contains("     |     ^^^^^^^\n  note: a hint\n  at m.murka"));
         assert!(text.ends_with("  at m.murka:1 in <module>\n"));
     }
 }

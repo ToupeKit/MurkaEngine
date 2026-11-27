@@ -10,19 +10,19 @@ use murka_lang::{
 };
 
 use super::objects::{
-    self, PART_COLOR, PART_MODULE_LIMIT, PART_TEXTURE, cancel_tweens, ids, is_object, node_of,
-    node_of_value, not_yet, object_value, register_object, to_color,
+    self, PART_COLOR, PART_MODULE_LIMIT, PART_TEXTURE, arg_color, cancel_tweens, ids, is_object,
+    node_of, node_of_value, not_yet, object_value, register_object,
 };
 use super::values::{
-    arg_number, check_not_drawing, err, finite, from_data, number, text, to_property_data,
-    to_save_data,
+    arg_number, arg_text, check_color_range, check_not_drawing, check_range, err, finite,
+    from_data, number, text, to_property_data, to_save_data,
 };
 use super::{Tween, TweenTarget, callback};
 use crate::classdb::{ClassKind, ClassRegistry, PropValue, ResKind};
 use crate::draw::{DrawCmd, DrawColor};
 use crate::engine::{EngineError, World};
 use crate::node::{NodeKind, Shape};
-use crate::tree::NodeId;
+use crate::tree::{NodeId, PropertyError};
 use crate::value::{Color, DataValue};
 use crate::vfs::ResPath;
 
@@ -210,14 +210,10 @@ pub(crate) fn create_class(
     Ok(object)
 }
 
-fn shape_args(
-    vm: &Vm<World>,
-    args: &[Value],
-    what: &str,
-) -> Result<(String, f64, f64), RuntimeError> {
-    let name = text(vm, args[1], &format!("the name in {what}"))?;
-    let x = arg_number(vm, args, 2, "x")?;
-    let y = arg_number(vm, args, 3, "y")?;
+fn shape_args(vm: &Vm<World>, args: &[Value]) -> Result<(String, f64, f64), RuntimeError> {
+    let name = arg_text(vm, args, 1)?;
+    let x = arg_number(vm, args, 2)?;
+    let y = arg_number(vm, args, 3)?;
     Ok((name, x, y))
 }
 
@@ -228,9 +224,9 @@ pub(crate) fn shape_square(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "create")?;
-    let (name, x, y) = shape_args(vm, args, "create.Square")?;
-    let width = arg_number(vm, args, 4, "the width")?;
-    let height = arg_number(vm, args, 5, "the height")?;
+    let (name, x, y) = shape_args(vm, args)?;
+    let width = arg_number(vm, args, 4)?;
+    let height = arg_number(vm, args, 5)?;
     let id = w
         .create_square(&name, x, y, width, height)
         .map_err(engine_error)?;
@@ -244,8 +240,8 @@ pub(crate) fn shape_circle(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "create")?;
-    let (name, x, y) = shape_args(vm, args, "create.Circle")?;
-    let radius = arg_number(vm, args, 4, "the radius")?;
+    let (name, x, y) = shape_args(vm, args)?;
+    let radius = arg_number(vm, args, 4)?;
     let id = w.create_circle(&name, x, y, radius).map_err(engine_error)?;
     object_value(vm, w, id)
 }
@@ -293,9 +289,9 @@ fn create_circle(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Va
 fn create_text(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "create")?;
     check_shape_name(vm, "Text")?;
-    let (name, x, y) = shape_args(vm, args, "create.Text")?;
-    let scale = arg_number(vm, args, 4, "the scale")?;
-    let color = to_color(vm, w, args[5])?;
+    let (name, x, y) = shape_args(vm, args)?;
+    let scale = arg_number(vm, args, 4)?;
+    let color = arg_color(vm, w, args, 5)?;
     let shown = match vm.as_str(args[6]) {
         Some(s) => s.to_owned(),
         None => vm.display(args[6]),
@@ -380,7 +376,8 @@ fn destroy_object(
         return Err(err(format!(
             "destroy.object needs an object or its name, got {}",
             vm.type_name(target)
-        )));
+        ))
+        .with_usage());
     };
     destroy_node(vm, w, id);
     Ok(Value::Nil)
@@ -388,7 +385,7 @@ fn destroy_object(
 
 fn destroy_shape(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "destroy")?;
-    let name = text(vm, args[1], "the shape")?;
+    let name = arg_text(vm, args, 1)?;
     let shape = Shape::parse(&name).ok_or_else(|| {
         err(format!(
             "'{name}' is not a shape (the shapes are \"Square\" and \"Circle\")"
@@ -405,7 +402,7 @@ fn destroy_shape(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Va
 
 fn destroy_class(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "destroy")?;
-    let name = text(vm, args[1], "the class name")?;
+    let name = arg_text(vm, args, 1)?;
     for id in objects_of_class(vm, w, &name)? {
         destroy_node(vm, w, id);
     }
@@ -429,10 +426,21 @@ fn find_object_native(
     w: &mut World,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let name = text(vm, args[1], "the object's name")?;
+    let name = arg_text(vm, args, 1)?;
     match find_object(w, &name) {
         Some(id) => object_value(vm, w, id),
-        None => Ok(Value::Nil),
+        None => {
+            vm.explain_nil(
+                |name| {
+                    format!(
+                        "find.object found no object named '{name}', so it gave nil (names \
+                         are case-sensitive; check it with: if obj != nil then)"
+                    )
+                },
+                name,
+            );
+            Ok(Value::Nil)
+        }
     }
 }
 
@@ -441,7 +449,7 @@ fn find_class_native(
     w: &mut World,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let name = text(vm, args[1], "the class name")?;
+    let name = arg_text(vm, args, 1)?;
     let mut values = Vec::new();
     for id in objects_of_class(vm, w, &name)? {
         values.push(object_value(vm, w, id)?);
@@ -459,7 +467,10 @@ fn resource_path(
     kind: ResKind,
     what: &str,
 ) -> Result<ResPath, RuntimeError> {
-    let text = text(vm, v, &format!("the file of {what}"))?;
+    let text = vm
+        .as_str(v)
+        .map(str::to_owned)
+        .ok_or_else(|| RuntimeError::bad_argument(1, "a file path in quotes", vm.type_name(v)))?;
     let path = ResPath::new(&text).map_err(|e| err(format!("'{text}': {e}")))?;
     let ext = path.extension().map(str::to_ascii_lowercase);
     if !ext
@@ -495,7 +506,7 @@ fn log_save_problem(w: &mut World) {
 
 /// `load.data(name)`, `load.data(name, default)`.
 fn load_data(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
-    let key = text(vm, args[1], "the name of the saved value")?;
+    let key = arg_text(vm, args, 1)?;
     let found = w.script.saves.get(&key);
     log_save_problem(w);
     match found {
@@ -506,7 +517,7 @@ fn load_data(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value,
 
 fn save_data(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "save.data")?;
-    let key = text(vm, args[1], "the name of the saved value")?;
+    let key = arg_text(vm, args, 1)?;
     let data = to_save_data(vm, args[2]).map_err(|m| err(format!("cannot save '{key}': {m}")))?;
     w.script.saves.set(&key, data);
     log_save_problem(w);
@@ -515,7 +526,7 @@ fn save_data(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value,
 
 fn save_delete(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "save.delete")?;
-    let key = text(vm, args[1], "the name of the saved value")?;
+    let key = arg_text(vm, args, 1)?;
     w.script.saves.delete(&key);
     log_save_problem(w);
     Ok(Value::Nil)
@@ -541,7 +552,7 @@ fn save_all(vm: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value, Run
 
 fn scene_switch(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "scene.switch")?;
-    let name = text(vm, args[1], "the scene's name")?;
+    let name = arg_text(vm, args, 1)?;
     w.switch_scene(&name).map_err(engine_error)?;
     Ok(Value::Nil)
 }
@@ -553,13 +564,13 @@ fn scene_reload(_: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value, 
 }
 
 fn scene_preload(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
-    let name = text(vm, args[1], "the scene's name")?;
+    let name = arg_text(vm, args, 1)?;
     w.preload_scene(&name).map_err(engine_error)?;
     Ok(Value::Nil)
 }
 
 fn scene_unload(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
-    let name = text(vm, args[1], "the scene's name")?;
+    let name = arg_text(vm, args, 1)?;
     if w.manifest().scene(&name).is_none() {
         return Err(err(format!("there is no scene named '{name}'")));
     }
@@ -594,7 +605,12 @@ fn game_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result<(
         .map(|(_, i)| i.clone())
         .ok_or_else(|| err(format!("game has no property '{name}'")))?;
     let data = to_property_data(vm, v).map_err(err)?;
-    let value = info.convert(&data).map_err(|m| err(format!("game.{m}")))?;
+    let key = format!("game.{name}");
+    let hints = || super::docs::doc_hints(&key);
+    check_range(w, &key, info.range, &data, hints)?;
+    let value = info
+        .convert(&data)
+        .map_err(|m| err(m.replacen(&format!("'{name}'"), &key, 1)).with_hints(hints()))?;
     let g = &mut w.game;
     match (name, value) {
         ("gravity", PropValue::Float(f)) => g.gravity = f,
@@ -644,7 +660,28 @@ fn touch_index(
         .and_then(|i| w.input.fingers().get(i).copied());
     match finger {
         Some(f) => objects::touch_value(vm, w, f),
-        None => Ok(Value::Nil),
+        None => {
+            // The detail is "index count".
+            let count = w.input.fingers().len();
+            vm.explain_nil(explain_touch_nil, format!("{i} {count}"));
+            Ok(Value::Nil)
+        }
+    }
+}
+
+/// Why `touch[i]` is nil; `detail` is "i count".
+fn explain_touch_nil(detail: &str) -> String {
+    let (i, count) = detail.split_once(' ').unwrap_or((detail, "0"));
+    let count: usize = count.parse().unwrap_or(0);
+    if count == 0 {
+        format!("touch[{i}] is nil: no finger is down; check touch.count first")
+    } else {
+        format!(
+            "touch[{i}] is nil: only {count} finger{} down (touch[0] to touch[{}]); check \
+             touch.count first",
+            if count == 1 { " is" } else { "s are" },
+            count - 1
+        )
     }
 }
 
@@ -691,10 +728,15 @@ fn drawing(w: &World, what: &str) -> Result<(), RuntimeError> {
     }
 }
 
-fn draw_color(vm: &Vm<World>, w: &World, v: Option<Value>) -> Result<DrawColor, RuntimeError> {
-    let color = match v {
+fn draw_color(
+    vm: &Vm<World>,
+    w: &World,
+    args: &[Value],
+    i: usize,
+) -> Result<DrawColor, RuntimeError> {
+    let color = match args.get(i) {
         None | Some(Value::Nil) => Color::WHITE,
-        Some(v) => to_color(vm, w, v)?,
+        Some(_) => arg_color(vm, w, args, i)?,
     };
     Ok(DrawColor::from_color(color, 1.0))
 }
@@ -708,11 +750,11 @@ fn push_drawing(w: &mut World, cmd: DrawCmd) {
 /// extends to the right and down (`engine-api.md` §6.6).
 fn draw_rect(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     drawing(w, "draw.rect")?;
-    let x = finite(arg_number(vm, args, 1, "x")?);
-    let y = finite(arg_number(vm, args, 2, "y")?);
-    let width = finite(arg_number(vm, args, 3, "the width")?);
-    let height = finite(arg_number(vm, args, 4, "the height")?);
-    let color = draw_color(vm, w, args.get(5).copied())?;
+    let x = finite(arg_number(vm, args, 1)?);
+    let y = finite(arg_number(vm, args, 2)?);
+    let width = finite(arg_number(vm, args, 3)?);
+    let height = finite(arg_number(vm, args, 4)?);
+    let color = draw_color(vm, w, args, 5)?;
     push_drawing(
         w,
         DrawCmd::Rect {
@@ -728,10 +770,10 @@ fn draw_rect(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value,
 
 fn draw_circle(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     drawing(w, "draw.circle")?;
-    let x = finite(arg_number(vm, args, 1, "x")?);
-    let y = finite(arg_number(vm, args, 2, "y")?);
-    let radius = finite(arg_number(vm, args, 3, "the radius")?).max(0.0);
-    let color = draw_color(vm, w, args.get(4).copied())?;
+    let x = finite(arg_number(vm, args, 1)?);
+    let y = finite(arg_number(vm, args, 2)?);
+    let radius = finite(arg_number(vm, args, 3)?).max(0.0);
+    let color = draw_color(vm, w, args, 4)?;
     push_drawing(
         w,
         DrawCmd::Circle {
@@ -747,13 +789,13 @@ fn draw_line(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value,
     drawing(w, "draw.line")?;
     let mut p = [0.0f32; 4];
     for (i, slot) in p.iter_mut().enumerate() {
-        *slot = finite(arg_number(vm, args, i + 1, "a coordinate")?) as f32;
+        *slot = finite(arg_number(vm, args, i + 1)?) as f32;
     }
     let width = match args.get(5) {
         None | Some(Value::Nil) => 1.0,
-        Some(&v) => finite(number(vm, v, "the width")?).max(0.0),
+        Some(_) => finite(arg_number(vm, args, 5)?).max(0.0),
     };
-    let color = draw_color(vm, w, args.get(6).copied())?;
+    let color = draw_color(vm, w, args, 6)?;
     push_drawing(
         w,
         DrawCmd::Line {
@@ -807,9 +849,21 @@ fn camera_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result
     check_not_drawing(w, &format!("changing camera.{name}"))?;
     let id = camera_node(vm, w, true)?.ok_or_else(|| err("no scene is running"))?;
     let data = to_property_data(vm, v).map_err(err)?;
+    let key = format!("camera.{name}");
+    let hints = || super::docs::doc_hints(&key);
+    let range = w
+        .registry
+        .property(ClassRegistry::CAMERA, name)
+        .and_then(|(_, i)| i.range);
+    check_range(w, &key, range, &data, hints)?;
     w.tree
         .set_property(&w.registry, id, name, &data)
-        .map_err(|e| err(format!("camera.{name}: {e}")))?;
+        .map_err(|e| match e {
+            PropertyError::Type(m) => {
+                err(m.replacen(&format!("'{name}'"), &key, 1)).with_hints(hints())
+            }
+            e => err(format!("{key}: {e}")),
+        })?;
     if matches!(name, "x" | "y") {
         // Moving the camera by hand stops following (`engine-api.md` §6.5).
         set_camera_follow(w, id, None);
@@ -844,7 +898,8 @@ fn camera_follow(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Va
                 return Err(err(format!(
                     "camera.follow needs an object or its name, got {}",
                     vm.type_name(args[1])
-                )));
+                ))
+                .with_usage());
             }
         },
     };
@@ -968,23 +1023,23 @@ pub(crate) fn tween_hook(
     };
     check_not_drawing(w, "a smooth change")?;
     let property = text(vm, *property, "the property")?;
-    let seconds = number(vm, *seconds, "the time of a smooth change")?;
-    if !(seconds >= 0.0 && seconds.is_finite()) {
-        return Err(err(
-            "the time of a smooth change must be a number of seconds, 0 or more",
-        ));
-    }
     let items = vm
         .list_items(*targets)
         .map(<[Value]>::to_vec)
         .unwrap_or_default();
-    let mut to = Vec::with_capacity(items.len());
-    for item in items {
-        to.push(number(vm, item, "the new value of a smooth change")?);
+    let usage = || smooth_usage(&property, items.len());
+    let seconds = number(vm, *seconds, &format!("the time of {property}.smooth"))
+        .map_err(|e| e.with_hints(usage()))?;
+    if !(seconds >= 0.0 && seconds.is_finite()) {
+        return Err(err(format!(
+            "the time of {property}.smooth must be a number of seconds, 0 or more"
+        ))
+        .with_hints(usage()));
     }
 
     // A number field of a script object (`self.hp.smooth = 0, 1`).
     if let Some(field) = vm.instance_field(*object, &property) {
+        let to = smooth_numbers(vm, &items, &property, 1)?;
         let from = match field {
             Value::Int(i) => i as f64,
             Value::Float(f) => f,
@@ -998,7 +1053,8 @@ pub(crate) fn tween_hook(
         if to.len() != 1 {
             return Err(err(format!(
                 "{property}.smooth needs one new value and the time"
-            )));
+            ))
+            .with_hints(smooth_usage(&property, 1)));
         }
         let id = node_of_value(vm, w, *object)
             .ok_or_else(|| err("smooth changes work on fields of game objects"))?;
@@ -1051,40 +1107,171 @@ pub(crate) fn tween_hook(
                 return Err(err(format!(
                     "{}.{property} cannot change smoothly",
                     vm.type_name(*object)
-                )));
+                ))
+                .with_hints(smooth_list(w, id)));
             }
         };
         (id, full)
     };
     let from = read_numbers(w, id, &full)
         .filter(|_| can_be_smooth(w, id, &full))
-        .ok_or_else(|| err(format!("'{full}' cannot change smoothly")))?;
+        .ok_or_else(|| {
+            err(format!("'{full}' cannot change smoothly")).with_hints(smooth_list(w, id))
+        })?;
+    let mut to = if full == "color" && items.len() == 1 {
+        // `color.smooth = RGB(255, 0, 0), 1` or `"#ff0000", 1`: one color value.
+        let c = objects::to_color(vm, w, items[0]).map_err(|e| {
+            e.with_hints(vec![
+                "usage: object.color.smooth = color, seconds".to_owned(),
+                "example: Player.color.smooth = RGB(255, 0, 0), 2".to_owned(),
+            ])
+        })?;
+        vec![c.r, c.g, c.b, c.a]
+    } else {
+        smooth_numbers(vm, &items, &full, from.len())?
+    };
     if full == "color" && to.len() == 3 {
         // `color.smooth = r, g, b, seconds` keeps the color's alpha.
         to.push(from[3]);
     }
+    check_smooth_range(w, id, &full, &to)?;
     if to.len() != from.len() {
         return Err(err(format!(
             "{full}.smooth needs {} new value{} and the time in seconds",
             from.len(),
             if from.len() == 1 { "" } else { "s" }
-        )));
+        ))
+        .with_hints(smooth_usage(&full, from.len())));
     }
-    remove_tween(vm, w, id, &full, false);
-    start_tween(
-        vm,
-        w,
-        Tween {
-            target: TweenTarget::Node(id),
-            property: full,
-            from,
-            to,
-            duration: seconds,
-            elapsed: 0.0,
-            whole: false,
-        },
-    );
+    // `xy` changes as two smooth changes of `x` and `y`: a later `x.smooth` replaces only
+    // the x part, like for two separate changes.
+    let parts: Vec<(String, f64, f64)> =
+        if full == "xy" && w.tree.get(id).is_some_and(|n| n.kind.object().is_some()) {
+            vec![
+                ("x".to_owned(), from[0], to[0]),
+                ("y".to_owned(), from[1], to[1]),
+            ]
+        } else {
+            remove_tween(vm, w, id, &full, false);
+            start_tween(
+                vm,
+                w,
+                Tween {
+                    target: TweenTarget::Node(id),
+                    property: full,
+                    from,
+                    to,
+                    duration: seconds,
+                    elapsed: 0.0,
+                    whole: false,
+                },
+            );
+            return Ok(Value::Nil);
+        };
+    remove_tween(vm, w, id, "xy", false);
+    for (property, from, to) in parts {
+        remove_tween(vm, w, id, &property, false);
+        start_tween(
+            vm,
+            w,
+            Tween {
+                target: TweenTarget::Node(id),
+                property,
+                from: vec![from],
+                to: vec![to],
+                duration: seconds,
+                elapsed: 0.0,
+                whole: false,
+            },
+        );
+    }
     Ok(Value::Nil)
+}
+
+/// The new values of `p.smooth` as numbers (a wrong one gets the usage).
+fn smooth_numbers(
+    vm: &Vm<World>,
+    items: &[Value],
+    property: &str,
+    count: usize,
+) -> Result<Vec<f64>, RuntimeError> {
+    items
+        .iter()
+        .map(|&item| {
+            number(vm, item, &format!("the new value of {property}.smooth"))
+                .map_err(|e| e.with_hints(smooth_usage(property, count)))
+        })
+        .collect()
+}
+
+/// The targets of a smooth change of a ranged property, in a run that stops on errors
+/// (see [`check_range`]).
+fn check_smooth_range(w: &World, id: NodeId, full: &str, to: &[f64]) -> Result<(), RuntimeError> {
+    if !w.script.strict_ranges {
+        return Ok(());
+    }
+    if full == "color" {
+        let c = Color {
+            r: to[0],
+            g: to[1],
+            b: to[2],
+            a: to[3],
+        };
+        return check_color_range(w, "color.smooth", &c);
+    }
+    let range = if let Some(channel) = full.strip_prefix("color.") {
+        let max = if channel == "a" { 100.0 } else { 255.0 };
+        Some(crate::classdb::Range {
+            min: Some(0.0),
+            max: Some(max),
+        })
+    } else {
+        w.tree
+            .get(id)
+            .and_then(|n| w.registry.property(n.class(), full))
+            .and_then(|(_, i)| i.range)
+    };
+    let data = DataValue::List(to.iter().map(|&v| DataValue::Float(v)).collect());
+    check_range(w, &format!("{full}.smooth"), range, &data, || {
+        smooth_usage(full, to.len())
+    })
+}
+
+/// `usage:` and `example:` for `p.smooth` with the wrong number of values.
+fn smooth_usage(property: &str, values: usize) -> Vec<String> {
+    let (targets, example) = match (property, values) {
+        ("xy", _) => ("x, y", "Player.xy.smooth = 100, 200, 1"),
+        ("size", _) => ("width, height", "Box.size.smooth = 200, 100, 0.5"),
+        ("offset", _) => ("x, y", "camera.offset.smooth = 0, -100, 1"),
+        ("color", _) => ("color", "Player.color.smooth = RGB(255, 0, 0), 2"),
+        (_, 2) => ("a, b", "Player.xy.smooth = 100, 200, 1"),
+        _ => ("value", "Button.alpha.smooth = 0, 0.5"),
+    };
+    vec![
+        format!("usage: object.{property}.smooth = {targets}, seconds"),
+        format!("example: {example}"),
+    ]
+}
+
+/// The properties of an object that can change smoothly, as a note.
+fn smooth_list(w: &World, id: NodeId) -> Vec<String> {
+    let Some(class) = w.tree.get(id).map(|n| n.class()) else {
+        return Vec::new();
+    };
+    let names: Vec<&str> = w
+        .registry
+        .properties(class)
+        .into_iter()
+        .filter(|p| p.smooth && !p.read_only)
+        .map(|p| p.name)
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    vec![format!(
+        "note: these can change smoothly: {}",
+        names.join(", ")
+    )]
 }
 
 /// A new smooth change replaces one of the same property (`engine-api.md` §8).
@@ -1189,18 +1376,27 @@ fn rgb(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, Runti
     let what = ["red", "green", "blue", "alpha"];
     let mut c = [0.0, 0.0, 0.0, 100.0];
     for (i, &v) in args.iter().enumerate().take(4) {
-        c[i] = number(vm, v, &format!("the {} of a color", what[i]))?;
+        c[i] = match v {
+            Value::Int(n) => n as f64,
+            Value::Float(f) => f,
+            other => {
+                return Err(RuntimeError::bad_argument(
+                    i + 1,
+                    &format!("a number (the {})", what[i]),
+                    vm.type_name(other),
+                ));
+            }
+        };
     }
-    objects::new_color(
-        vm,
-        w,
-        Color {
-            r: c[0],
-            g: c[1],
-            b: c[2],
-            a: c[3],
-        },
-    )
+    let color = Color {
+        r: c[0],
+        g: c[1],
+        b: c[2],
+        a: c[3],
+    };
+    let name = if args.len() == 4 { "RGBA()" } else { "RGB()" };
+    check_color_range(w, name, &color).map_err(RuntimeError::with_usage)?;
+    objects::new_color(vm, w, color)
 }
 
 fn removed(message: &'static str) -> RuntimeError {
@@ -1377,5 +1573,6 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
     vm.register_native("RGBA", 4, Some(4), rgb);
     vm.set_tween_hook(Some(tween_hook));
     vm.set_host_name_hook(Some(host_name));
+    vm.add_docs(super::docs::DOCS);
     Ok(())
 }

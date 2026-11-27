@@ -5,11 +5,209 @@
 
 use std::cmp::Ordering;
 
+use crate::docs::Doc;
 use crate::heap::{Heap, Object};
 use crate::ops::{self, check_list_len};
 use crate::stdlib::{expect_int, expect_str};
 use crate::value::{GcRef, Value};
 use crate::vm::{MethodOwner, RuntimeError, Vm, sequence_index};
+
+/// Documentation of the built-in methods (`docs/murkapl.md` §22.1).
+pub(crate) static DOCS: &[Doc] = &[
+    Doc::method(
+        "list.push",
+        "list.push(item)",
+        "adds an item at the end",
+        "enemies.push(\"Bat\")",
+    )
+    .aliases(&["add", "append"]),
+    Doc::method(
+        "list.pop",
+        "list.pop()",
+        "removes and returns the last item",
+        "var last = items.pop()",
+    ),
+    Doc::method(
+        "list.insert",
+        "list.insert(index, item)",
+        "puts an item at the index",
+        "items.insert(0, \"first\")",
+    ),
+    Doc::method(
+        "list.removeAt",
+        "list.removeAt(index)",
+        "removes the item at the index and returns it",
+        "items.removeAt(0)",
+    )
+    .aliases(&["delete"]),
+    Doc::method(
+        "list.remove",
+        "list.remove(item)",
+        "removes the first item equal to this one",
+        "items.remove(\"Bat\")",
+    )
+    .aliases(&["delete"]),
+    Doc::method(
+        "list.clear",
+        "list.clear()",
+        "removes every item",
+        "items.clear()",
+    ),
+    Doc::method(
+        "list.contains",
+        "list.contains(item)",
+        "true if the item is in the list",
+        "if items.contains(\"key\") then print(\"open\") end",
+    )
+    .aliases(&["has", "includes"]),
+    Doc::method(
+        "list.indexOf",
+        "list.indexOf(item)",
+        "the index of the item, or nil",
+        "var i = items.indexOf(\"key\")",
+    )
+    .aliases(&["find", "index"]),
+    Doc::method(
+        "list.slice",
+        "list.slice(start, end = len)",
+        "the items from start up to end",
+        "var firstThree = items.slice(0, 3)",
+    ),
+    Doc::method(
+        "list.sort",
+        "list.sort(key = nil)",
+        "sorts the list (numbers or texts)",
+        "scores.sort()",
+    ),
+    Doc::method(
+        "list.reverse",
+        "list.reverse()",
+        "reverses the order",
+        "items.reverse()",
+    ),
+    Doc::method(
+        "list.copy",
+        "list.copy()",
+        "a new list with the same items",
+        "var backup = items.copy()",
+    ),
+    Doc::method(
+        "list.join",
+        "list.join(separator = \"\")",
+        "the items as one text",
+        "print(names.join(\", \"))",
+    ),
+    Doc::method(
+        "map.get",
+        "map.get(key, default = nil)",
+        "the value of the key, or the default",
+        "var hp = stats.get(\"hp\", 100)",
+    ),
+    Doc::method(
+        "map.set",
+        "map.set(key, value)",
+        "stores a value under the key",
+        "stats.set(\"hp\", 50)",
+    )
+    .aliases(&["put"]),
+    Doc::method(
+        "map.remove",
+        "map.remove(key)",
+        "removes the key and returns its value",
+        "stats.remove(\"hp\")",
+    )
+    .aliases(&["delete"]),
+    Doc::method(
+        "map.contains",
+        "map.contains(key)",
+        "true if the key is in the map",
+        "if stats.contains(\"hp\") then print(\"ok\") end",
+    )
+    .aliases(&["has"]),
+    Doc::method(
+        "map.keys",
+        "map.keys()",
+        "a list of the keys",
+        "for k in stats.keys() do print(k) end",
+    ),
+    Doc::method(
+        "map.values",
+        "map.values()",
+        "a list of the values",
+        "var all = stats.values()",
+    ),
+    Doc::method(
+        "map.clear",
+        "map.clear()",
+        "removes every entry",
+        "stats.clear()",
+    ),
+    Doc::method(
+        "map.copy",
+        "map.copy()",
+        "a new map with the same entries",
+        "var backup = stats.copy()",
+    ),
+    Doc::method(
+        "string.sub",
+        "string.sub(start, end = len)",
+        "the characters from start up to end",
+        "var first = name.sub(0, 1)",
+    )
+    .aliases(&["substring", "slice"]),
+    Doc::method(
+        "string.find",
+        "string.find(text, start = 0)",
+        "the index where the text is, or nil",
+        "var at = line.find(\":\")",
+    )
+    .aliases(&["indexOf"]),
+    Doc::method(
+        "string.split",
+        "string.split(separator = spaces)",
+        "the parts between the separators, as a list",
+        "var words = line.split(\" \")",
+    ),
+    Doc::method(
+        "string.replace",
+        "string.replace(old, new)",
+        "replaces every old text with the new one",
+        "var s = name.replace(\"_\", \" \")",
+    ),
+    Doc::method(
+        "string.trim",
+        "string.trim()",
+        "the text without spaces at both ends",
+        "var clean = answer.trim()",
+    )
+    .aliases(&["strip"]),
+    Doc::method(
+        "string.upper",
+        "string.upper()",
+        "the text in CAPITALS",
+        "print(name.upper())",
+    )
+    .aliases(&["toUpper", "uppercase"]),
+    Doc::method(
+        "string.lower",
+        "string.lower()",
+        "the text in small letters",
+        "print(name.lower())",
+    )
+    .aliases(&["toLower", "lowercase"]),
+    Doc::method(
+        "string.startsWith",
+        "string.startsWith(text)",
+        "true if the text starts with this",
+        "if name.startsWith(\"Enemy\") then print(\"!\") end",
+    ),
+    Doc::method(
+        "string.endsWith",
+        "string.endsWith(text)",
+        "true if the text ends with this",
+        "if file.endsWith(\".png\") then print(\"picture\") end",
+    ),
+];
 
 pub(crate) fn register<H>(vm: &mut Vm<H>) {
     use MethodOwner::{List, Map, Str};

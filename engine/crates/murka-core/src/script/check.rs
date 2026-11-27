@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use murka_lang::{
-    Diagnostic, HandlerEvent, MurkaError, NameDefiningCall, NameKind, Severity, SourceId,
-    SourceMap, ValueRange, Vm, render_diagnostics,
+    CallbackParams, Diagnostic, HandlerEvent, MurkaError, NameDefiningCall, NameKind, Severity,
+    SourceId, SourceMap, ValueRange, Vm, render_diagnostics,
 };
 
 use super::loader::list_files;
@@ -118,6 +118,14 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
     info.module_callbacks = ["ready", "update", "physicsUpdate", "draw", "input", "back"]
         .map(String::from)
         .to_vec();
+    // What the engine passes (`hooks.rs`); `back()` is checked as a handler event.
+    info.callback_params = vec![
+        CallbackParams::new("ready", &[], true),
+        CallbackParams::new("update", &["dt"], true),
+        CallbackParams::new("physicsUpdate", &["dt"], true),
+        CallbackParams::new("draw", &[], true),
+        CallbackParams::new("input", &["event"], true),
+    ];
     info.name_defining_calls = [
         ("create.Square", NameKind::Object),
         ("create.Circle", NameKind::Object),

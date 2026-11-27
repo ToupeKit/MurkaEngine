@@ -594,6 +594,14 @@ impl Compiler<'_> {
             .push(Diagnostic::error(self.source, span, message));
     }
 
+    fn error_hints(&mut self, span: Span, message: impl Into<String>, hints: Vec<String>) {
+        if self.diagnostics.len() > MAX_ERRORS {
+            return;
+        }
+        self.diagnostics
+            .push(Diagnostic::error(self.source, span, message).with_hints(hints));
+    }
+
     fn warn(&mut self, span: Span, message: impl Into<String>) {
         if self.warnings.len() < MAX_ERRORS {
             self.warnings
@@ -1013,6 +1021,9 @@ impl Compiler<'_> {
                         );
                     }
                 }
+                if !self.resolver.in_function() {
+                    self.check_callback_params(name, func, false);
+                }
                 let index = self.compile_function(name.name.clone(), func, false);
                 self.emit(Instr::Closure(index), span);
                 match slot {
@@ -1063,6 +1074,7 @@ impl Compiler<'_> {
             } => self.compile_if(branches, else_body.as_deref(), span),
             StmtKind::While { cond, body } => {
                 let start = self.state().code.len();
+                self.warn_function_condition(cond);
                 self.compile_expr(cond);
                 let exit = self.emit(Instr::JumpIfFalse(0), cond.span);
                 self.state().loops.push(LoopCtx {
@@ -1153,9 +1165,90 @@ impl Compiler<'_> {
         }
     }
 
+    /// `func update(dt, x)`, `func draw(dt)`: an engine callback that cannot take the
+    /// arguments the engine passes is an error at its header (it would fail on every
+    /// frame, without a source position).
+    fn check_callback_params(&mut self, name: &Ident, func: &Function, method: bool) {
+        let host = self.resolver.env().host();
+        let Some(sig) = host
+            .callback_params
+            .iter()
+            .find(|c| c.name == name.name && (c.on_objects || !method))
+        else {
+            return;
+        };
+        let given = sig.params.len();
+        let required = func.params.iter().filter(|p| p.default.is_none()).count();
+        if required <= given && given <= func.params.len() {
+            return;
+        }
+        let takes = match given {
+            0 => "no parameters".to_owned(),
+            1 => "one parameter".to_owned(),
+            n => format!("{n} parameters"),
+        };
+        let header = sig.header();
+        let message = format!("{} takes {takes}: {header}", sig.name);
+        let hints = vec![format!(
+            "note: the engine calls {}({}) itself",
+            sig.name,
+            sig.params.join(", ")
+        )];
+        let span = func
+            .params
+            .first()
+            .map_or(name.span, |p| name.span.to(p.name.span));
+        self.error_hints(span, message, hints);
+    }
+
+    /// `if random.float then`: a built-in function without `()` is a value that is
+    /// always true (warned, `docs/murkapl.md` §22.1). Looks through `not`, `and`, `or`.
+    fn warn_function_condition(&mut self, cond: &Expr) {
+        match &cond.kind {
+            ExprKind::Logical { lhs, rhs, .. } => {
+                self.warn_function_condition(lhs);
+                self.warn_function_condition(rhs);
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } => self.warn_function_condition(operand),
+            _ => self.warn_function_value(cond),
+        }
+    }
+
+    /// Warns when `expr` is a built-in function used as a value where a value is expected
+    /// (a condition, an operand, the list of a `for` loop): `random.float` instead of
+    /// `random.float()`. Only names that surely mean the built-in count.
+    fn warn_function_value(&mut self, expr: &Expr) {
+        let Some(path) = crate::project::callee_path(expr) else {
+            return;
+        };
+        if path.len() > 2 {
+            return;
+        }
+        let key = path.join(".");
+        let Some(arity) = self.resolver.env().host().functions.get(&key).copied() else {
+            return;
+        };
+        if !self.means_prelude(path[0]) {
+            return;
+        }
+        let call = if arity.min == 0 {
+            format!("{key}()")
+        } else {
+            format!("{key}(...)")
+        };
+        self.warn(
+            expr.span,
+            format!("{key} is a function; did you mean {call}?"),
+        );
+    }
+
     fn compile_if(&mut self, branches: &[(Expr, Block)], else_body: Option<&[Stmt]>, span: Span) {
         let mut end_jumps = Vec::new();
         for (i, (cond, body)) in branches.iter().enumerate() {
+            self.warn_function_condition(cond);
             self.compile_expr(cond);
             let next = self.emit(Instr::JumpIfFalse(0), cond.span);
             self.compile_block(body);
@@ -1223,6 +1316,7 @@ impl Compiler<'_> {
         }
         // The iterable is evaluated before the loop variables exist (`for i in i` reads the
         // outer `i`).
+        self.warn_function_value(iterable);
         self.compile_expr(iterable);
         self.emit(Instr::IterInit(vars.len() as u8), iterable.span);
         let result = self.resolver.hidden_slot("(for)");
@@ -1532,10 +1626,11 @@ impl Compiler<'_> {
             if let Some(property) = self.implicit_self_smooth(target) {
                 let span = target.span.to(values[values.len() - 1].span);
                 if values.len() < 2 {
-                    return self.error(
+                    return self.error_hints(
                         span,
                         "a smooth change needs the new value and the time in seconds: \
                          object.property.smooth = value, seconds",
+                        crate::docs::smooth_hints(),
                     );
                 }
                 let object = Expr {
@@ -1656,6 +1751,7 @@ impl Compiler<'_> {
                 if matches!(object.kind, ExprKind::SelfRef) {
                     self.check_self_field(name, value);
                 }
+                self.check_module_member(object, name);
                 let key = self.range_key(object, &name.name);
                 self.check_range(&key, value);
                 self.compile_member_object(object);
@@ -1766,6 +1862,141 @@ impl Compiler<'_> {
         ) {
             self.error(callee.span, message);
         }
+    }
+
+    /// True if a bare `name` here surely means the built-in of that name (no local, no
+    /// member of `self`, no module variable or global).
+    fn means_prelude(&mut self, name: &str) -> bool {
+        matches!(self.resolver.resolve_local(name), Ok(None))
+            && self.self_member(name).is_none()
+            && matches!(
+                self.resolver.resolve_read(name),
+                Ok(Some(Binding::Prelude(_)))
+            )
+    }
+
+    /// The members of `name` when it is a built-in module (`math`) or an engine module
+    /// whose members are all known (`camera`, not `create`); `None` otherwise.
+    fn known_module_members(&self, name: &str) -> Option<Vec<String>> {
+        let host = self.resolver.env().host();
+        if let Some(members) = host.builtin_modules.get(name) {
+            return Some(members.clone());
+        }
+        let info = host.native_classes.get(name)?;
+        if !info.module || info.dynamic_members {
+            return None;
+        }
+        Some(
+            info.properties
+                .iter()
+                .map(|(p, _)| p)
+                .chain(&info.methods)
+                .chain(&info.constants)
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// True if `name` is a module of the prelude (built-in or engine).
+    fn is_module_name(&self, name: &str) -> bool {
+        let host = self.resolver.env().host();
+        host.builtin_modules.contains_key(name)
+            || host
+                .native_classes
+                .get(name)
+                .is_some_and(|i| i.module && !i.callable)
+    }
+
+    /// `math.rond` / `camera.zom`: an unknown member of a module whose members are all
+    /// known is a compile error with the close matches and their usage.
+    fn check_module_member(&mut self, object: &Expr, name: &Ident) {
+        let ExprKind::Name(module) = &object.kind else {
+            return;
+        };
+        let Some(members) = self.known_module_members(module) else {
+            return;
+        };
+        if members.contains(&name.name) || !self.means_prelude(module) {
+            return;
+        }
+        let docs = &self.resolver.env().host().docs;
+        if let Some(doc) = docs.mistake(module, &name.name) {
+            // `math.pow` → `a ** b`.
+            let message = format!(
+                "module '{module}' has no member '{}' ({})",
+                name.name, doc.summary
+            );
+            self.error_hints(name.span, message, crate::docs::mistake_hints(doc));
+            return;
+        }
+        let key = |m: &str| format!("{module}.{m}");
+        let close =
+            crate::docs::close_matches(&name.name, members.iter().map(String::as_str), |c| {
+                docs.get(&key(c))
+                    .is_some_and(|d| d.aliases.contains(&name.name.as_str()))
+            });
+        let hint = close
+            .first()
+            .map(|s| format!(" (did you mean '{s}'?)"))
+            .unwrap_or_default();
+        let found: Vec<&crate::docs::Doc> =
+            close.iter().filter_map(|c| docs.get(&key(c))).collect();
+        let hints = if found.is_empty() {
+            docs.hints(module)
+        } else {
+            crate::docs::suggestion_hints(&found)
+        };
+        let message = format!("module '{module}' has no member '{}'{hint}", name.name);
+        self.error_hints(name.span, message, hints);
+    }
+
+    /// The argument count of a call of a built-in function (`print`, `math.round`,
+    /// `create.Text`) that surely means the built-in, with its usage.
+    fn check_call_arity(&mut self, callee: &Expr, argc: usize, span: Span) {
+        let Some(path) = crate::project::callee_path(callee) else {
+            return;
+        };
+        if path.len() > 2 {
+            return;
+        }
+        let key = path.join(".");
+        let host = self.resolver.env().host();
+        let Some(arity) = host.functions.get(&key).copied() else {
+            return;
+        };
+        if arity.accepts(argc) || !self.means_prelude(path[0]) {
+            return;
+        }
+        let Err(message) =
+            crate::vm::check_arity(&key, argc, arity.min.into(), arity.max.map(usize::from))
+        else {
+            return;
+        };
+        let docs = &self.resolver.env().host().docs;
+        let too_many = arity.max.is_some_and(|m| argc > usize::from(m));
+        let hints = docs
+            .get(&key)
+            .map(|d| crate::docs::call_hints(docs, d, too_many, None))
+            .unwrap_or_default();
+        self.error_hints(span, message, hints);
+    }
+
+    /// `random(1, 6)`: a module is not a function.
+    fn check_module_call(&mut self, name: &str, span: Span) -> bool {
+        if !self.is_module_name(name) || !self.means_prelude(name) {
+            return false;
+        }
+        let docs = &self.resolver.env().host().docs;
+        let hints = match docs.get(name) {
+            Some(d) => crate::docs::usage_hints(docs, d),
+            None => {
+                let members = docs.members(name);
+                let shown: Vec<&crate::docs::Doc> = members.iter().take(3).copied().collect();
+                crate::docs::suggestion_hints(&shown)
+            }
+        };
+        self.error_hints(span, format!("'{name}' is a module, not a function"), hints);
+        true
     }
 
     /// L15 for the arguments of a built-in function with ranges (`RGB(300, 0, 0)`), when the
@@ -2259,6 +2490,7 @@ impl Compiler<'_> {
             match member {
                 ClassMember::Method { name: method, func } => {
                     self.check_renamed_method(&method.name, method.span);
+                    self.check_callback_params(method, func, true);
                     // `func pressed()` in a class: an engine callback with the hidden
                     // `event` parameter (engine-api.md §7.1).
                     let hidden_event =
@@ -2637,20 +2869,70 @@ impl Compiler<'_> {
                     .chain(&self.project.objects)
                     .chain(&self.project.sounds)
                     .map(String::as_str);
-                let in_math = crate::corelib::MATH_NAMES.contains(&name)
-                    && self.resolver.env().prelude_index("math").is_some();
-                let message = if in_math {
-                    format!("undefined name '{name}' (did you mean math.{name}?)")
-                } else {
-                    match self.resolver.suggest(name, extra) {
-                        Some(s) => format!("undefined name '{name}' (did you mean '{s}'?)"),
-                        None => format!("undefined name '{name}'"),
-                    }
+                let docs = &self.resolver.env().host().docs;
+                if let Some(doc) = docs.mistake("name", name) {
+                    // `True` → `true`, `null` → `nil`, `toString(5)` → `str(5)`.
+                    let message = format!("undefined name '{name}' ({})", doc.summary);
+                    self.error_hints(span, message, crate::docs::mistake_hints(doc));
+                    return false;
+                }
+                let prelude_alias = docs.all().into_iter().find(|d| {
+                    d.aliases.contains(&name)
+                        && !d.name.contains('.')
+                        && self.resolver.env().prelude_index(d.name).is_some()
+                });
+                let member = self.module_member_for(name);
+                let (message, hints) = match member.or(prelude_alias) {
+                    // `round` → `math.round`, `randint` → `random.int`, `rgb` → `'RGB'`.
+                    Some(doc) => (
+                        if member.is_some() {
+                            format!("undefined name '{name}' (did you mean {}?)", doc.name)
+                        } else {
+                            format!("undefined name '{name}' (did you mean '{}'?)", doc.name)
+                        },
+                        crate::docs::suggestion_hints(&[doc]),
+                    ),
+                    None => match self.resolver.suggest(name, extra) {
+                        Some(s) => {
+                            let docs = &self.resolver.env().host().docs;
+                            let hints = docs
+                                .get(&s)
+                                .filter(|d| d.kind != crate::docs::DocKind::Module)
+                                .map(|d| crate::docs::suggestion_hints(&[d]))
+                                .unwrap_or_default();
+                            (
+                                format!("undefined name '{name}' (did you mean '{s}'?)"),
+                                hints,
+                            )
+                        }
+                        None => (format!("undefined name '{name}'"), Vec::new()),
+                    },
                 };
-                self.error(span, message);
+                self.error_hints(span, message, hints);
                 false
             }
         }
+    }
+
+    /// The documented function or constant of a prelude module whose member name (or an
+    /// alias) is `name`: `round` → `math.round`, `randint` → `random.int`.
+    fn module_member_for(&self, name: &str) -> Option<&'static crate::docs::Doc> {
+        use crate::docs::DocKind;
+        let env = self.resolver.env();
+        let docs = env.host().docs.all();
+        let in_prelude_module = |d: &crate::docs::Doc| {
+            d.name.split_once('.').is_some_and(|(m, rest)| {
+                !rest.contains('.') && env.prelude_index(m).is_some() && self.is_module_name(m)
+            }) && matches!(d.kind, DocKind::Function | DocKind::Constant)
+        };
+        docs.iter()
+            .copied()
+            .find(|d| d.member() == name && in_prelude_module(d))
+            .or_else(|| {
+                docs.iter()
+                    .copied()
+                    .find(|d| d.aliases.contains(&name) && in_prelude_module(d))
+            })
     }
 
     fn emit_binding(&mut self, name: &str, binding: Binding, span: Span) -> bool {
@@ -2864,8 +3146,10 @@ impl Compiler<'_> {
                     chain.push((*op, &**rhs, first.span));
                     first = lhs;
                 }
+                self.warn_function_value(first);
                 self.compile_expr(first);
                 for (op, rhs, span) in chain.into_iter().rev() {
+                    self.warn_function_value(rhs);
                     self.compile_expr(rhs);
                     self.emit(binary_instr(op), span);
                 }
@@ -2899,6 +3183,8 @@ impl Compiler<'_> {
                 // `obj.name(args)` calls the method directly, without a bound method value.
                 if let ExprKind::Field { object, name } = &callee.kind {
                     self.check_call_error(callee);
+                    self.check_module_member(object, name);
+                    self.check_call_arity(callee, args.len(), span);
                     self.compile_member_object(object);
                     for arg in args {
                         self.compile_expr(arg);
@@ -2933,6 +3219,10 @@ impl Compiler<'_> {
                         return;
                     }
                     self.check_call_ranges(name, args);
+                    if self.check_module_call(name, callee.span) {
+                        return;
+                    }
+                    self.check_call_arity(callee, args.len(), span);
                     // `Player(...)` calls the class even when an object has its name.
                     if !self.compile_name_as(name, callee.span, true) {
                         return;
@@ -2997,6 +3287,7 @@ impl Compiler<'_> {
                 }
             }
             ExprKind::Field { object, name } => {
+                self.check_module_member(object, name);
                 self.compile_member_object(object);
                 let k = self.string_constant(&name.name);
                 self.emit(Instr::GetField(k), span);
@@ -3192,10 +3483,11 @@ impl Compiler<'_> {
     #[inline(never)]
     fn compile_tween(&mut self, object: &Expr, property: &Ident, values: &[Expr], span: Span) {
         let Some((seconds, targets)) = values.split_last().filter(|(_, t)| !t.is_empty()) else {
-            return self.error(
+            return self.error_hints(
                 span,
                 "a smooth change needs the new value and the time in seconds: \
                  object.property.smooth = value, seconds",
+                crate::docs::smooth_hints(),
             );
         };
         let key = self.range_key(object, &property.name);
@@ -3235,15 +3527,23 @@ impl Compiler<'_> {
         let event = events.iter().find(|e| &e.name == event_name).cloned();
         let candidates: Vec<String> = events.iter().map(|e| e.name.clone()).collect();
         let n = handler.filters.len();
+        // The usage of the event (or of the closest one) comes from the host's docs.
+        let mut doc_event = event_name.clone();
         let message = match &event {
             None => {
+                let suggestion =
+                    crate::resolver::suggest(event_name, candidates.iter().map(String::as_str));
                 let hint = if candidates.is_empty() {
                     " (event handlers need the game engine)".to_owned()
                 } else {
-                    crate::resolver::suggest(event_name, candidates.iter().map(String::as_str))
+                    suggestion
+                        .as_ref()
                         .map(|s| format!(" (did you mean '{s}'?)"))
                         .unwrap_or_default()
                 };
+                if let Some(s) = suggestion {
+                    doc_event = s;
+                }
                 Some(format!("unknown event '{event_name}'{hint}"))
             }
             Some(e) if handler.by_class && !e.by_class => {
@@ -3265,7 +3565,13 @@ impl Compiler<'_> {
             Some(_) => None,
         };
         if let Some(message) = message {
-            self.error(handler.event.span, message);
+            let hints = self
+                .resolver
+                .env()
+                .host()
+                .docs
+                .hints(&format!("handler.{doc_event}"));
+            self.error_hints(handler.event.span, message, hints);
             return None;
         }
         if !handler.by_class && self.resolver.env().host().object_names_complete {
@@ -3347,6 +3653,7 @@ impl Compiler<'_> {
         if let Some(message) = self.known_non_action(callee, &text) {
             return self.error(span, message);
         }
+        self.check_call_arity(callee, 0, span);
         self.compile_expr(callee);
         let k = self.string_constant(&text);
         self.emit(Instr::CallAction(k), span);

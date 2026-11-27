@@ -3,9 +3,336 @@
 //! built-in methods ([`crate::methods`]) and the `math` and `random` modules
 //! ([`crate::corelib`]).
 
+use crate::docs::Doc;
 use crate::heap::{Object, RangeObj};
 use crate::value::Value;
 use crate::vm::{RuntimeError, Vm, WaitRequest};
+
+/// Documentation of the prelude functions (`docs/murkapl.md` §22.1).
+pub(crate) static DOCS: &[Doc] = &[
+    Doc::function(
+        "print",
+        "print(value, ...)",
+        "shows values in the log, separated by spaces",
+        "print(\"score:\", score)",
+    ),
+    Doc::function(
+        "str",
+        "str(value)",
+        "the value as text",
+        "var label = \"Lives: \" + str(lives)",
+    )
+    .aliases(&["string", "tostring"]),
+    Doc::function(
+        "int",
+        "int(value)",
+        "a whole number (cuts off decimals, reads texts)",
+        "var n = int(\"42\")",
+    )
+    .notes(&["to round a number use math.round(x)"]),
+    Doc::function(
+        "float",
+        "float(value)",
+        "a number with decimals (also reads texts)",
+        "var f = float(\"2.5\")",
+    ),
+    Doc::function(
+        "type",
+        "type(value)",
+        "the type name: \"int\", \"string\", \"list\", ...",
+        "if type(x) == \"int\" then print(\"whole\") end",
+    ),
+    Doc::function(
+        "len",
+        "len(value)",
+        "number of characters of a text or items of a list or map",
+        "var count = len(enemies)",
+    )
+    .aliases(&["length"]),
+    Doc::function(
+        "assert",
+        "assert(condition, message = \"assertion failed\")",
+        "stops with an error when the condition is false",
+        "assert(lives >= 0, \"lives cannot be negative\")",
+    ),
+    Doc::function(
+        "range",
+        "range(stop) / range(start, stop, step = 1)",
+        "whole numbers from start up to (not including) stop",
+        "for i in range(10) do print(i) end",
+    ),
+    Doc::function(
+        "input",
+        "input(prompt = \"\")",
+        "reads a line typed by the user (murka script)",
+        "var name = input(\"name? \")",
+    ),
+    Doc::function(
+        "wait",
+        "wait(seconds)",
+        "pauses this code; the game goes on meanwhile",
+        "wait(2)",
+    )
+    .aliases(&["sleep", "delay"]),
+];
+
+/// Common mistakes of beginners and of people who know another language (`True`, `null`,
+/// `x.length`, `math.pow`, `s.contains(...)`): errors about them say what to write instead
+/// ([`crate::docs::DocKind::Mistake`]).
+pub(crate) static MISTAKES: &[Doc] = &[
+    // ---- undefined bare names ----------------------------------------------------------
+    Doc::mistake(
+        "mistake.name.True",
+        "true",
+        "use true: true, false and nil are written in lowercase",
+        "var alive = true",
+    ),
+    Doc::mistake(
+        "mistake.name.False",
+        "false",
+        "use false: true, false and nil are written in lowercase",
+        "var done = false",
+    ),
+    Doc::mistake(
+        "mistake.name.None",
+        "nil",
+        "use nil for \"no value\"",
+        "var target = nil",
+    ),
+    Doc::mistake(
+        "mistake.name.null",
+        "nil",
+        "use nil for \"no value\"",
+        "var target = nil",
+    ),
+    Doc::mistake(
+        "mistake.name.NULL",
+        "nil",
+        "use nil for \"no value\"",
+        "var target = nil",
+    ),
+    Doc::mistake(
+        "mistake.name.Nil",
+        "nil",
+        "use nil for \"no value\" (in lowercase)",
+        "var target = nil",
+    ),
+    Doc::mistake(
+        "mistake.name.undefined",
+        "nil",
+        "use nil for \"no value\"",
+        "var target = nil",
+    ),
+    Doc::mistake(
+        "mistake.name.nullptr",
+        "nil",
+        "use nil for \"no value\"",
+        "var target = nil",
+    ),
+    Doc::mistake(
+        "mistake.name.toString",
+        "str(value)",
+        "use str(value) to make a text",
+        "var label = \"Lives: \" + str(lives)",
+    ),
+    Doc::mistake(
+        "mistake.name.tostring",
+        "str(value)",
+        "use str(value) to make a text",
+        "var label = \"Lives: \" + str(lives)",
+    ),
+    Doc::mistake(
+        "mistake.name.to_string",
+        "str(value)",
+        "use str(value) to make a text",
+        "var label = \"Lives: \" + str(lives)",
+    ),
+    Doc::mistake(
+        "mistake.name.String",
+        "str(value)",
+        "use str(value) to make a text",
+        "var label = \"Lives: \" + str(lives)",
+    ),
+    Doc::mistake(
+        "mistake.name.length",
+        "len(value)",
+        "use len(value) for the length of a text, list or map",
+        "var count = len(enemies)",
+    ),
+    Doc::mistake(
+        "mistake.name.size",
+        "len(value)",
+        "use len(value) for the length of a text, list or map",
+        "var count = len(enemies)",
+    ),
+    Doc::mistake(
+        "mistake.name.strlen",
+        "len(value)",
+        "use len(value) for the length of a text, list or map",
+        "var count = len(name)",
+    ),
+    Doc::mistake(
+        "mistake.name.pow",
+        "a ** b",
+        "use a ** b for powers",
+        "var area = 2 ** 3",
+    )
+    .notes(&["'^' is not a power in MurkaPL: it is the bitwise xor"]),
+    Doc::mistake(
+        "mistake.name.this",
+        "self",
+        "use self for the object itself (inside a class)",
+        "x += 5    # in a method, the same as self.x += 5",
+    ),
+    Doc::mistake(
+        "mistake.name.console",
+        "print(value, ...)",
+        "use print(...) to show values in the log",
+        "print(\"score:\", score)",
+    ),
+    Doc::mistake(
+        "mistake.name.echo",
+        "print(value, ...)",
+        "use print(...) to show values in the log",
+        "print(\"score:\", score)",
+    ),
+    Doc::mistake(
+        "mistake.name.puts",
+        "print(value, ...)",
+        "use print(...) to show values in the log",
+        "print(\"score:\", score)",
+    ),
+    Doc::mistake(
+        "mistake.name.println",
+        "print(value, ...)",
+        "use print(...) to show values in the log",
+        "print(\"score:\", score)",
+    ),
+    Doc::mistake(
+        "mistake.name.printf",
+        "print(value, ...)",
+        "use print(...) with an f-string",
+        "print(f\"score: {score}\")",
+    ),
+    // ---- methods of lists, texts and maps ---------------------------------------------
+    Doc::mistake(
+        "mistake.list.length",
+        "len(list)",
+        "use len(list) for the number of items",
+        "print(len(items))",
+    ),
+    Doc::mistake(
+        "mistake.list.size",
+        "len(list)",
+        "use len(list) for the number of items",
+        "print(len(items))",
+    ),
+    Doc::mistake(
+        "mistake.list.len",
+        "len(list)",
+        "use len(list) for the number of items",
+        "print(len(items))",
+    ),
+    Doc::mistake(
+        "mistake.list.count",
+        "len(list)",
+        "use len(list) for the number of items",
+        "print(len(items))",
+    ),
+    Doc::mistake(
+        "mistake.string.length",
+        "len(text)",
+        "use len(text) for the number of characters",
+        "print(len(name))",
+    ),
+    Doc::mistake(
+        "mistake.string.size",
+        "len(text)",
+        "use len(text) for the number of characters",
+        "print(len(name))",
+    ),
+    Doc::mistake(
+        "mistake.string.len",
+        "len(text)",
+        "use len(text) for the number of characters",
+        "print(len(name))",
+    ),
+    Doc::mistake(
+        "mistake.map.length",
+        "len(map)",
+        "use len(map) for the number of keys",
+        "print(len(stats))",
+    ),
+    Doc::mistake(
+        "mistake.map.size",
+        "len(map)",
+        "use len(map) for the number of keys",
+        "print(len(stats))",
+    ),
+    Doc::mistake(
+        "mistake.map.len",
+        "len(map)",
+        "use len(map) for the number of keys",
+        "print(len(stats))",
+    ),
+    Doc::mistake(
+        "mistake.map.count",
+        "len(map)",
+        "use len(map) for the number of keys",
+        "print(len(stats))",
+    ),
+    Doc::mistake(
+        "mistake.string.contains",
+        "part in text",
+        "use \"a\" in text, or text.find(\"a\") which is -1 when it is not there",
+        "if \"_\" in name then print(\"found\") end",
+    ),
+    Doc::mistake(
+        "mistake.string.includes",
+        "part in text",
+        "use \"a\" in text, or text.find(\"a\") which is -1 when it is not there",
+        "if \"_\" in name then print(\"found\") end",
+    ),
+    Doc::mistake(
+        "mistake.list.toString",
+        "str(value)",
+        "use str(value) to make a text",
+        "print(str(items))",
+    ),
+    Doc::mistake(
+        "mistake.string.toString",
+        "str(value)",
+        "a text is a text already; str(value) makes a text of any value",
+        "print(str(score))",
+    ),
+    Doc::mistake(
+        "mistake.map.toString",
+        "str(value)",
+        "use str(value) to make a text",
+        "print(str(stats))",
+    ),
+    // ---- math --------------------------------------------------------------------------
+    Doc::mistake(
+        "mistake.math.pow",
+        "a ** b",
+        "use a ** b for powers",
+        "var area = 2 ** 3",
+    )
+    .notes(&["'^' is not a power in MurkaPL: it is the bitwise xor"]),
+    Doc::mistake(
+        "mistake.math.power",
+        "a ** b",
+        "use a ** b for powers",
+        "var area = 2 ** 3",
+    )
+    .notes(&["'^' is not a power in MurkaPL: it is the bitwise xor"]),
+    Doc::mistake(
+        "mistake.math.random",
+        "random.int(min, max) / random.float()",
+        "random numbers are in the random module: random.int(min, max) or random.float()",
+        "var n = random.int(1, 6)",
+    ),
+];
 
 pub(crate) fn register_core<H>(vm: &mut Vm<H>) {
     vm.register_native("print", 0, None, print);
@@ -27,10 +354,10 @@ pub(crate) fn register_core<H>(vm: &mut Vm<H>) {
 pub(crate) fn expect_int<H>(vm: &Vm<H>, func: &str, v: Value) -> Result<i64, RuntimeError> {
     match v {
         Value::Int(i) => Ok(i),
-        _ => Err(RuntimeError::new(format!(
-            "{func}() expects an int, got {}",
-            vm.type_name(v)
-        ))),
+        _ => Err(
+            RuntimeError::new(format!("{func}() expects an int, got {}", vm.type_name(v)))
+                .with_usage(),
+        ),
     }
 }
 
@@ -41,7 +368,8 @@ pub(crate) fn expect_number<H>(vm: &Vm<H>, func: &str, v: Value) -> Result<f64, 
         _ => Err(RuntimeError::new(format!(
             "{func}() expects a number, got {}",
             vm.type_name(v)
-        ))),
+        ))
+        .with_usage()),
     }
 }
 
@@ -55,6 +383,7 @@ pub(crate) fn expect_str<'a, H>(
             "{func}() expects a string, got {}",
             vm.type_name(v)
         ))
+        .with_usage()
     })
 }
 
@@ -65,10 +394,10 @@ pub(crate) fn expect_list<H>(
 ) -> Result<crate::value::GcRef, RuntimeError> {
     match v.as_obj() {
         Some(r) if vm.heap.list(r).is_some() => Ok(r),
-        _ => Err(RuntimeError::new(format!(
-            "{func}() expects a list, got {}",
-            vm.type_name(v)
-        ))),
+        _ => Err(
+            RuntimeError::new(format!("{func}() expects a list, got {}", vm.type_name(v)))
+                .with_usage(),
+        ),
     }
 }
 
@@ -165,7 +494,8 @@ fn len<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeErr
             return Err(RuntimeError::new(format!(
                 "len() expects a string, list, map or range, got {}",
                 vm.type_name(args[0])
-            )));
+            ))
+            .with_usage());
         }
     };
     Ok(Value::Int(n))
@@ -181,7 +511,8 @@ fn range<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeE
                 return Err(RuntimeError::new(format!(
                     "range() expects int arguments, got {}",
                     vm.type_name(arg)
-                )));
+                ))
+                .with_usage());
             }
         };
     }

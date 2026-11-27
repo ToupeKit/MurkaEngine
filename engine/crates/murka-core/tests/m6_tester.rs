@@ -8,6 +8,10 @@ const DT: f64 = 1.0 / 60.0;
 const PNG_2X2: &[u8] = include_bytes!("../../../tests/projects/scenes/sprites/player.png");
 
 fn open(main: &str, display: &str) -> (Game, BufferSink) {
+    open_with(main, display, GameConfig::default())
+}
+
+fn open_with(main: &str, display: &str, config: GameConfig) -> (Game, BufferSink) {
     let vfs = MemoryVfs::new()
         .with_file(
             "project.mproj",
@@ -21,7 +25,7 @@ fn open(main: &str, display: &str) -> (Game, BufferSink) {
         .unwrap()
         .with_file("pic.png", PNG_2X2)
         .unwrap();
-    let mut game = Game::open(Box::new(vfs), GameConfig::default()).unwrap();
+    let mut game = Game::open(Box::new(vfs), config).unwrap();
     let out = BufferSink::new();
     game.set_output(Box::new(out.clone()));
     (game, out)
@@ -31,7 +35,23 @@ const D100: &str =
     "display = {width: 100, height: 100, stretch: \"expand\", orientation: \"portrait\"}";
 
 fn run(main: &str, n: usize) -> String {
-    let (mut game, out) = open(main, D100);
+    run_with(main, n, GameConfig::default())
+}
+
+/// Like an exported game: out-of-range values are clamped, not errors (engine-api.md §4.3).
+fn run_exported(main: &str, n: usize) -> String {
+    run_with(
+        main,
+        n,
+        GameConfig {
+            stop_on_error: false,
+            ..GameConfig::default()
+        },
+    )
+}
+
+fn run_with(main: &str, n: usize, config: GameConfig) -> String {
+    let (mut game, out) = open_with(main, D100, config);
     if let Err(e) = game.start() {
         panic!("{}", e.render());
     }
@@ -45,7 +65,7 @@ fn run(main: &str, n: usize) -> String {
 
 #[test]
 fn dynamic_out_of_range_values_are_clamped() {
-    let out = run(
+    let out = run_exported(
         "var o = create.Square(\"A\", 0, 0, 10, 10)\nvar big = 500\nvar neg = -5\n\
          o.alpha = big\nprint(o.alpha)\no.alpha = neg\nprint(o.alpha)\n\
          o.rounding = neg\nprint(o.rounding)\no.color = big, neg, 5\nprint(o.color)\n\
@@ -68,7 +88,7 @@ fn draw_with_extreme_arguments_does_not_panic() {
 
 #[test]
 fn nan_and_infinity_do_not_poison_the_camera() {
-    let out = run(
+    let out = run_exported(
         "var z = 0.0\nvar n = z / z\ncamera.x = n\ncamera.zoom = n\ncamera.offset = n, n\n\
          func update(dt)\n  print(camera.x == camera.x, camera.zoom == camera.zoom)\nend\n",
         1,

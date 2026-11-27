@@ -316,6 +316,16 @@ pub(crate) struct NativeClassEntry<H> {
     empty_init: Value,
 }
 
+impl<H> NativeClassEntry<H> {
+    pub(crate) fn is_module(&self) -> bool {
+        self.module
+    }
+
+    pub(crate) fn class_obj(&self) -> GcRef {
+        self.class_obj
+    }
+}
+
 impl<H> Vm<H> {
     // ---- registration -----------------------------------------------------------------------
 
@@ -457,6 +467,8 @@ impl<H> Vm<H> {
             ..parent_info.cloned().unwrap_or_default()
         };
         info.name = name.clone();
+        info.dynamic_members = hooks.get_member.is_some() || hooks.set_member.is_some();
+        info.callable = hooks.call.is_some();
 
         let class_obj = self.heap.alloc(Object::Class(ClassObj {
             name: name.clone(),
@@ -739,11 +751,31 @@ impl<H> Vm<H> {
             return;
         };
         self.nil_member = Some(super::NilMember {
-            class: r.class,
-            handle: r.handle,
-            name: self.as_str(name).unwrap_or_default().to_owned(),
+            reason: super::NilReason::Member {
+                class: r.class,
+                handle: r.handle,
+                name: self.as_str(name).unwrap_or_default().to_owned(),
+            },
             fiber: self.fiber_key,
             depth: self.fiber.frames.len(),
+            code: std::rc::Rc::as_ptr(&frame.proto) as usize,
+            ip: frame.ip,
+        });
+    }
+
+    /// For a native that returns `nil`: when the very next instruction fails because of
+    /// that `nil` (`find.object("Nope").x = 5`, `touch[0].x`), its error is
+    /// `explain(&detail)` ("find.object found no object named 'Nope'"). The text is only
+    /// made when that error happens, so a `nil` result in a loop costs nothing more.
+    pub fn explain_nil(&mut self, explain: fn(&str) -> String, detail: String) {
+        let Some(frame) = self.fiber.frames.last() else {
+            return;
+        };
+        self.nil_member = Some(super::NilMember {
+            reason: super::NilReason::Explain(explain, detail),
+            fiber: self.fiber_key,
+            depth: self.fiber.frames.len(),
+            code: std::rc::Rc::as_ptr(&frame.proto) as usize,
             ip: frame.ip,
         });
     }
@@ -755,12 +787,22 @@ impl<H> Vm<H> {
         let frame = self.fiber.frames.last()?;
         let adjacent = noted.fiber == self.fiber_key
             && noted.depth == self.fiber.frames.len()
+            && noted.code == std::rc::Rc::as_ptr(&frame.proto) as usize
             && frame.ip == noted.ip + 1;
         if !adjacent {
             return None;
         }
-        let hook = self.entry(noted.class).ok()?.hooks.nil_hint?;
-        hook(host, noted.class, noted.handle, &noted.name)
+        match noted.reason {
+            super::NilReason::Member {
+                class,
+                handle,
+                name,
+            } => {
+                let hook = self.entry(class).ok()?.hooks.nil_hint?;
+                hook(host, class, handle, &name)
+            }
+            super::NilReason::Explain(explain, detail) => Some(explain(&detail)),
+        }
     }
 
     fn entry(&self, class: NativeClassId) -> Result<&NativeClassEntry<H>, String> {
@@ -937,7 +979,7 @@ impl<H> Vm<H> {
         argc: usize,
     ) -> Result<CallOutcome, Raise> {
         let Some(call) = self.entry(target.class)?.hooks.call else {
-            return Err(format!("cannot call {}", self.describe(target.value)).into());
+            return Err(self.not_callable(target.value).into());
         };
         self.check_alive(host, target)?;
         // The arguments stay on the stack (rooted) while the hook runs.

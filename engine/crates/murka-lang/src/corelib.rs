@@ -7,6 +7,7 @@
 
 use std::cmp::Ordering;
 
+use crate::docs::Doc;
 use crate::ops;
 use crate::stdlib::{expect_int, expect_list, expect_number, float_to_int};
 use crate::value::{Value, format_float};
@@ -16,6 +17,142 @@ use crate::vm::{RuntimeError, Vm};
 pub(crate) const MATH_NAMES: &[&str] = &[
     "pi", "inf", "nan", "sqrt", "sin", "cos", "tan", "atan2", "abs", "floor", "ceil", "round",
     "min", "max", "clamp", "lerp",
+];
+
+/// Documentation of `math` and `random` (`docs/murkapl.md` §22.1).
+pub(crate) static DOCS: &[Doc] = &[
+    Doc::module(
+        "math",
+        "math functions and constants",
+        "var d = math.sqrt(dx * dx + dy * dy)",
+        &["math.round", "math.abs", "math.clamp"],
+    ),
+    Doc::constant("math.pi", "math.pi", "3.14159...", "var turn = 2 * math.pi"),
+    Doc::constant(
+        "math.inf",
+        "math.inf",
+        "a number bigger than every other",
+        "var best = math.inf",
+    ),
+    Doc::constant(
+        "math.nan",
+        "math.nan",
+        "\"not a number\"",
+        "var unknown = math.nan",
+    ),
+    Doc::function(
+        "math.sqrt",
+        "math.sqrt(x)",
+        "square root",
+        "var d = math.sqrt(16)",
+    ),
+    Doc::function(
+        "math.sin",
+        "math.sin(radians)",
+        "sine",
+        "var s = math.sin(math.pi / 2)",
+    ),
+    Doc::function(
+        "math.cos",
+        "math.cos(radians)",
+        "cosine",
+        "var c = math.cos(0)",
+    ),
+    Doc::function(
+        "math.tan",
+        "math.tan(radians)",
+        "tangent",
+        "var t = math.tan(0.5)",
+    ),
+    Doc::function(
+        "math.atan2",
+        "math.atan2(y, x)",
+        "the angle of the point (x, y) in radians",
+        "var a = math.atan2(dy, dx)",
+    ),
+    Doc::function(
+        "math.abs",
+        "math.abs(x)",
+        "the value without its sign",
+        "var d = math.abs(-5)",
+    ),
+    Doc::function(
+        "math.floor",
+        "math.floor(x)",
+        "rounds down to a whole number",
+        "var n = math.floor(2.7)",
+    ),
+    Doc::function(
+        "math.ceil",
+        "math.ceil(x)",
+        "rounds up to a whole number",
+        "var n = math.ceil(2.1)",
+    ),
+    Doc::function(
+        "math.round",
+        "math.round(x)",
+        "rounds to the nearest whole number",
+        "var n = math.round(2.5)",
+    ),
+    Doc::function(
+        "math.min",
+        "math.min(value, ...)",
+        "the smallest of the numbers, or of the items of one list",
+        "var low = math.min(a, b)",
+    )
+    .notes(&["one list works too: math.min(scores)"]),
+    Doc::function(
+        "math.max",
+        "math.max(value, ...)",
+        "the biggest of the numbers, or of the items of one list",
+        "var high = math.max(a, b)",
+    )
+    .notes(&["one list works too: math.max(scores)"]),
+    Doc::function(
+        "math.clamp",
+        "math.clamp(x, min, max)",
+        "keeps x between min and max",
+        "hp = math.clamp(hp, 0, 100)",
+    ),
+    Doc::function(
+        "math.lerp",
+        "math.lerp(a, b, t)",
+        "the value at t (0 to 1) between a and b",
+        "var mid = math.lerp(0, 100, 0.5)",
+    ),
+    Doc::module(
+        "random",
+        "random numbers",
+        "var n = random.int(100, 400)",
+        &["random.int", "random.float", "random.choice"],
+    ),
+    Doc::function(
+        "random.seed",
+        "random.seed(n)",
+        "restarts the numbers; the same seed gives the same numbers",
+        "random.seed(42)",
+    ),
+    Doc::function(
+        "random.int",
+        "random.int(min, max)",
+        "whole number from min to max",
+        "var n = random.int(1, 6)",
+    )
+    .aliases(&["randint", "randInt", "randomInt"]),
+    Doc::function(
+        "random.float",
+        "random.float()",
+        "number from 0 to 1",
+        "var f = random.float()",
+    )
+    .aliases(&["rand", "randFloat"]),
+    Doc::function(
+        "random.choice",
+        "random.choice(list)",
+        "random item of a list",
+        "var c = random.choice([\"red\", \"blue\"])",
+    )
+    .aliases(&["pick"]),
 ];
 
 pub(crate) fn register<H>(vm: &mut Vm<H>) {
@@ -138,13 +275,26 @@ fn cmp_numbers(a: Value, b: Value) -> Option<Ordering> {
 }
 
 /// `min`/`max`: the first argument that is smallest/largest, unchanged (ints stay ints); if
-/// any argument is NaN the result is NaN.
+/// any argument is NaN the result is NaN. One list argument means its items
+/// (`math.max(scores)`).
 fn extreme<H>(
     vm: &Vm<H>,
     name: &str,
     args: &[Value],
     want: Ordering,
 ) -> Result<Value, RuntimeError> {
+    let args = match args {
+        [one] => match vm.list_items(*one) {
+            Some([]) => {
+                return Err(RuntimeError::new(format!(
+                    "{name}() of an empty list: the list has no items"
+                )));
+            }
+            Some(items) => items,
+            None => args,
+        },
+        _ => args,
+    };
     let mut best = args[0];
     let mut nan = None;
     for &v in args {
@@ -245,7 +395,7 @@ fn random_int<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Run
     let b = expect_int(vm, "random.int", args[1])?;
     if a > b {
         return Err(RuntimeError::new(format!(
-            "random.int() needs a <= b, got a = {a} and b = {b}"
+            "random.int() needs min <= max, got min = {a} and max = {b}"
         )));
     }
     // b - a fits in a u64 (it is at most 2^64 - 1).

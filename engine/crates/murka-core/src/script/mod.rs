@@ -15,6 +15,7 @@
 //!   `ARCHITECTURE.md` §6.4.
 
 mod check;
+mod docs;
 mod hooks;
 mod loader;
 mod modules;
@@ -160,6 +161,9 @@ pub struct ScriptState {
     pub(crate) saves: SaveStore,
     /// Errors and warnings for the runner's log.
     pub(crate) log: Vec<String>,
+    /// Out-of-range values set by scripts are errors (editor and desktop runs, which stop
+    /// on errors) instead of being clamped (exported games), `engine-api.md` §4.3.
+    pub(crate) strict_ranges: bool,
     /// Scene script paths and their scenes (scene scripts are not shared between scenes).
     pub(crate) scene_scripts: HashMap<String, String>,
 }

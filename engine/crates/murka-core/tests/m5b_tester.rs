@@ -54,6 +54,12 @@ fn run(main: &str) -> Run {
     open(main, "print(\"other\")", true)
 }
 
+/// Like an exported game: errors do not stop it, out-of-range values are clamped
+/// (`engine-api.md` §4.3).
+fn run_exported(main: &str) -> Run {
+    open(main, "print(\"other\")", false)
+}
+
 impl Run {
     fn frames(&mut self, n: usize) -> Result<(), String> {
         self.start.clone()?;
@@ -317,15 +323,16 @@ fn class_extending_text_has_text_property() {
 fn text_creation_arguments() {
     let mut r = run(
         "create.Text(\"T\", 1, 2, 3, \"#ff0000\", \"hello\")\nprint(T.text, T.color.r, T.scale, T.x)\n\
-         create.Text(\"U\", 1, 2, 3, RGB(0, 255, 0), \"x\")\nprint(U.color.g)\n\
-         create.Text(\"V\", 1, 2, 3, 0, 0, 0)\n",
+         create.Text(\"U\", 1, 2, 3, RGB(0, 255, 0), \"x\")\nprint(U.color.g)\n",
     );
+    assert_eq!(r.out(1), "hello 255.0 3.0 1.0\n255.0\n");
+    // Since M8.5 a wrong argument count of an engine function is a compile error.
+    let mut r = run("create.Text(\"V\", 1, 2, 3, 0, 0, 0)\n");
     let e = r.err(1);
     assert!(
         e.contains("create.Text() takes 6 arguments but 7 were given"),
         "{e}"
     );
-    assert_eq!(r.out.take(), "hello 255.0 3.0 1.0\n255.0\n");
 }
 
 #[test]
@@ -421,7 +428,8 @@ fn literal_boundaries_are_accepted() {
 
 #[test]
 fn run_time_values_are_clamped_not_errors() {
-    let mut r = run(
+    // In an exported game (continue on error); in the editor they are errors (below).
+    let mut r = run_exported(
         "create.Square(\"A\", 0, 0, 1, 1)\nvar big = 150\nvar neg = 0 - 5\n\
          A.alpha = big\nprint(A.alpha)\nA.alpha = neg\nprint(A.alpha)\n\
          A.alpha = 60\nA.alpha += 70\nprint(A.alpha)\nA.alpha = 5\nA.alpha -= 10\nprint(A.alpha)\n\
@@ -437,8 +445,51 @@ fn run_time_values_are_clamped_not_errors() {
 }
 
 #[test]
+fn out_of_range_values_are_errors_in_runs_that_stop_on_errors() {
+    for (set, message) in [
+        ("A.alpha = big", "alpha must be 0 to 100, got 500"),
+        ("A.alpha -= big", "alpha must be 0 to 100, got -400"),
+        ("A.color.r = big", "color.r must be 0 to 255, got 500"),
+        (
+            "A.color = big, 0, 0",
+            "color: red must be 0 to 255, got 500",
+        ),
+        (
+            "A.color = RGB(0, 0, big)",
+            "RGB(): blue must be 0 to 255, got 500",
+        ),
+        ("A.size = 10, 0 - big", "size must be 0 or more, got -500"),
+        (
+            "A.alpha.smooth = big, 1",
+            "alpha.smooth must be 0 to 100, got 500",
+        ),
+        (
+            "game.timeScale = 0 - big",
+            "game.timeScale must be 0 or more, got -500",
+        ),
+        (
+            "camera.zoom = 0 - big",
+            "camera.zoom must be 0.01 or more, got -500",
+        ),
+        ("A.alpha = z / z", "alpha must be 0 to 100, got nan"),
+    ] {
+        let src = format!("create.Square(\"A\", 0, 0, 1, 1)\nvar big = 500\nvar z = 0.0\n{set}\n");
+        let e = run(&src).err(1);
+        assert!(
+            e.starts_with("main.murka:4:") && e.contains(&format!("runtime error: {message}\n")),
+            "{set}: {e}"
+        );
+        // The same line in an exported game is clamped and goes on.
+        let mut r = run_exported(&src);
+        r.out(1);
+    }
+    let e = run("create.Square(\"A\", 0, 0, 1, 1)\nvar big = 500\nA.alpha = big\n").err(1);
+    assert!(e.contains("usage: obj.alpha = percent"), "{e}");
+}
+
+#[test]
 fn nan_and_infinity_are_survivable() {
-    let mut r = run(
+    let mut r = run_exported(
         "create.Square(\"A\", 0, 0, 1, 1)\nvar z = 0.0\nvar nan = z / z\nvar inf = 1e308 * 10\n\
          A.x = nan\nprint(A.x)\nA.x = inf\nprint(A.x)\nA.alpha = nan\nprint(A.alpha)\nA.alpha = inf\nprint(A.alpha)\n\
          A.x.smooth = nan, 1\ngame.timeScale = nan\nprint(game.timeScale)\n",
@@ -512,7 +563,7 @@ fn rotation_is_not_wrapped_or_clamped_silently_but_finite() {
 
 #[test]
 fn engine_properties_of_game_module() {
-    let mut r = run(
+    let mut r = run_exported(
         "game.gravity = 150\ngame.timeScale = 0.5\nprint(game.gravity, game.timeScale, game.paused)\n\
          var n = 0 - 3\ngame.timeScale = n\nprint(game.timeScale)\ngame.timeScale = 1000\nprint(game.timeScale)\n",
     );
@@ -535,8 +586,9 @@ fn time_scale_is_effectively_limited_to_0_to_100() {
         (dt - 100.0 * DT).abs() < 1e-9,
         "docs 6.11: effective range 0..100: dt = {dt}"
     );
-    let mut r =
-        run("var z = 0.0\ngame.timeScale = z / z\nfunc update(dt)\n print(\"u\", dt)\nend\n");
+    let mut r = run_exported(
+        "var z = 0.0\ngame.timeScale = z / z\nfunc update(dt)\n print(\"u\", dt)\nend\n",
+    );
     let o = r.out(2);
     assert!(
         o.is_empty() || o.contains("u 0"),

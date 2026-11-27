@@ -103,6 +103,7 @@ impl ScriptHooks {
         }
         check::configure_host(&mut vm, world);
         world.script.saves = SaveStore::new(config.save_dir.clone());
+        world.script.strict_ranges = config.stop_on_error;
         world.script.scene_scripts = world
             .manifest()
             .scenes

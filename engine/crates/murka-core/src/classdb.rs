@@ -157,6 +157,23 @@ impl Range {
         self.min.is_none_or(|m| v >= m) && self.max.is_none_or(|m| v <= m)
     }
 
+    /// `0 to 100`, `0 or more`, `at most 5` (for messages).
+    pub fn describe(&self) -> String {
+        let num = |v: f64| {
+            if v.fract() == 0.0 && v.abs() < 1e15 {
+                format!("{}", v as i64)
+            } else {
+                format!("{v}")
+            }
+        };
+        match (self.min, self.max) {
+            (Some(lo), Some(hi)) => format!("{} to {}", num(lo), num(hi)),
+            (Some(lo), None) => format!("{} or more", num(lo)),
+            (None, Some(hi)) => format!("at most {}", num(hi)),
+            (None, None) => "any number".to_owned(),
+        }
+    }
+
     pub fn clamp(&self, v: f64) -> f64 {
         let lo = self.min.unwrap_or(f64::NEG_INFINITY);
         let hi = self.max.unwrap_or(f64::INFINITY);
@@ -278,14 +295,31 @@ impl PropertyInfo {
                 DataValue::Str(s) => Ok(PropValue::Str(s.clone())),
                 _ => wrong("a text"),
             },
+            // `A.xy = 1, 2, 3` packs the values into a list: name what was written, not
+            // "a list" (`docs/engine-api.md` §22.4).
             PropType::Pair => match value {
                 DataValue::List(items) if items.len() == 2 => {
                     match (items[0].as_f64(), items[1].as_f64()) {
                         (Some(x), Some(y)) => Ok(PropValue::Pair([x, y])),
-                        _ => wrong("two numbers [x, y]"),
+                        _ => Err(format!(
+                            "'{}' needs two numbers, got {} and {}",
+                            self.name,
+                            items[0].type_name(),
+                            items[1].type_name()
+                        )),
                     }
                 }
-                _ => wrong("two numbers [x, y]"),
+                DataValue::List(items) => Err(format!(
+                    "'{}' needs two numbers, got {} value{}",
+                    self.name,
+                    items.len(),
+                    if items.len() == 1 { "" } else { "s" }
+                )),
+                _ => Err(format!(
+                    "'{}' needs two numbers, got one {}",
+                    self.name,
+                    value.type_name()
+                )),
             },
             PropType::Color => Color::from_data(value)
                 .map(PropValue::Color)
@@ -401,7 +435,7 @@ impl ClassRegistry {
         r.add("GameObject", Some(Self::NODE), ClassKind::Node, "Every object; every class without 'extends'.", vec![
             PropertyInfo::float("x", 0.0, Unit::Pixels, "Center x; right is positive."),
             PropertyInfo::float("y", 0.0, Unit::Pixels, "Center y; up is positive."),
-            PropertyInfo { unit: Unit::Pixels, ..PropertyInfo::new("xy", T::Pair, V::Pair([0.0, 0.0]), "[x, y] of the center.") }.not_saved(),
+            PropertyInfo { unit: Unit::Pixels, smooth: true, ..PropertyInfo::new("xy", T::Pair, V::Pair([0.0, 0.0]), "[x, y] of the center.") }.not_saved(),
             PropertyInfo::float("rotation", 0.0, Unit::Degrees, "Degrees, positive = clockwise."),
             PropertyInfo::float("scale", 1.0, Unit::Factor, "Multiplies the size; 1 = normal."),
             PropertyInfo { unit: Unit::Pixels, smooth: true, ..PropertyInfo::new("size", T::Pair, V::Nil, "[width, height]; nil = the texture's size, or 100x100.") }

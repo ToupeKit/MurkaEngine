@@ -313,7 +313,15 @@ pub struct InstanceObj {
     /// For `Error` instances: where the error was first raised. Kept here (not only as the
     /// script-visible `trace` list of strings) so an error that is caught, rethrown and
     /// finally not caught is still reported with its original locations.
-    pub origin: Option<Box<Vec<TraceEntry>>>,
+    pub origin: Option<Box<ErrorOrigin>>,
+}
+
+/// Where an `Error` was first raised, and the hint lines of the VM or native error that
+/// made it (shown under the uncaught error, never part of its `message`).
+#[derive(Clone, Debug, Default)]
+pub struct ErrorOrigin {
+    pub trace: Vec<TraceEntry>,
+    pub hints: Vec<String>,
 }
 
 /// `range(start, stop, step)`: immutable, `step != 0`.
@@ -426,9 +434,10 @@ impl Object {
             }
             Object::Instance(i) => {
                 i.fields.capacity() * VALUE
-                    + i.origin.as_ref().map_or(0, |t| {
-                        t.len() * std::mem::size_of::<TraceEntry>()
-                            + t.iter().map(|e| e.function.len()).sum::<usize>()
+                    + i.origin.as_ref().map_or(0, |o| {
+                        o.trace.len() * std::mem::size_of::<TraceEntry>()
+                            + o.trace.iter().map(|e| e.function.len()).sum::<usize>()
+                            + o.hints.iter().map(String::len).sum::<usize>()
                     })
             }
             Object::Upvalue(_)

@@ -164,6 +164,11 @@ impl Color {
     /// Reads a color from data: `"#hex"`, `[r, g, b]`, `[r, g, b, a]`, `RGB(r, g, b)` or
     /// `RGBA(r, g, b, a)`. Channels are clamped.
     pub fn from_data(value: &DataValue) -> Result<Color, String> {
+        Color::from_data_unclamped(value).map(Color::clamped)
+    }
+
+    /// Like [`Color::from_data`], without clamping the channels.
+    pub fn from_data_unclamped(value: &DataValue) -> Result<Color, String> {
         let channels = |values: &[DataValue], what: &str| -> Result<Color, String> {
             let mut out = [0.0f64; 4];
             out[3] = 100.0;
@@ -183,8 +188,7 @@ impl Color {
                 g: out[1],
                 b: out[2],
                 a: out[3],
-            }
-            .clamped())
+            })
         };
         match value {
             DataValue::Str(text) => Color::from_hex(text).ok_or_else(|| {

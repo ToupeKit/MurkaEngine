@@ -810,6 +810,15 @@ fn runtime_message(r: Result<Value, MurkaError>) -> String {
     }
 }
 
+/// The message of a runtime error, or of the first compile error (M8.5: the compiler finds
+/// unknown members of engine modules and calls of modules).
+fn error_message(r: Result<Value, MurkaError>) -> String {
+    match r {
+        Err(MurkaError::Compile(d)) => d[0].message.clone(),
+        other => runtime_message(other),
+    }
+}
+
 fn compile_messages(r: Result<Value, MurkaError>) -> Vec<String> {
     match r {
         Err(MurkaError::Compile(d)) => d.into_iter().map(|d| d.message).collect(),
@@ -859,11 +868,11 @@ print(game.paused, game.score, type(game), game)
             "module 'game' has no member 'pasued' (did you mean 'paused'?)",
         ),
         ("game.nope = 1", "module 'game' has no member 'nope'"),
-        ("game()", "cannot call module 'game'"),
+        ("game()", "'game' is a module, not a function"),
     ];
     for (src, message) in errors {
         scenario(src, |_, _, r, _| {
-            assert_eq!(runtime_message(r), message, "{src}")
+            assert_eq!(error_message(r), message, "{src}")
         });
     }
 }
@@ -989,10 +998,8 @@ print(b.x, b is Player)
             16.0
         );
         let err = vm.call_method(host, player, "fly", &[]).unwrap_err();
-        assert_eq!(
-            err.message,
-            "Player has no method 'fly' (did you mean 'y'?)"
-        );
+        // `y` is too far from `fly` to be a useful guess (M8.5).
+        assert_eq!(err.message, "Player has no method 'fly'");
         // A native method called through `call_method` on an engine object.
         vm.call_method(host, player, "move", &[Value::Int(1), Value::Int(1)])
             .unwrap();

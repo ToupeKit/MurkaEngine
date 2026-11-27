@@ -13,14 +13,17 @@ use murka_lang::{
     RuntimeError, Value, Vm,
 };
 
-use super::values::{check_not_drawing, destroyed, err, finite, number, to_property_data};
+use super::values::{
+    arg_number, check_color_range, check_not_drawing, check_range, destroyed, err, finite, number,
+    out_of_range, to_property_data,
+};
 use super::{EventData, NativeIds, ObjEntry, TweenTarget, modules};
 use crate::classdb::{ClassRegistry, PropValue};
 use crate::engine::World;
 use crate::input::Finger;
 use crate::node::NodeKind;
 use crate::tree::{NodeId, PropertyError};
-use crate::value::Color;
+use crate::value::{Color, DataValue};
 use crate::vfs::ResPath;
 
 pub(crate) const PART_TEXTURE: u32 = 1;
@@ -141,7 +144,9 @@ fn property_error(w: &World, id: NodeId, name: &str, e: PropertyError) -> Runtim
         PropertyError::NotAlive => destroyed(w, id),
         PropertyError::Unknown(_) => err(format!("{} has no property '{name}'", class_name(w, id))),
         PropertyError::ReadOnly(_) => err(format!("'{name}' cannot be changed")),
-        PropertyError::Type(m) => err(m),
+        PropertyError::Type(m) => {
+            err(m).with_hints(super::docs::property_hints(class_name(w, id), name))
+        }
     }
 }
 
@@ -240,7 +245,9 @@ fn set_node_prop(
     let id = node_of(w, r)?;
     match name {
         "color" => {
-            let color = to_color(vm, w, v)?;
+            let color = to_color(vm, w, v)
+                .map_err(|e| e.with_hints(super::docs::color_hints(class_name(w, id))))?;
+            check_color_range(w, "color", &color)?;
             let info = color_info(w, id)?;
             w.tree
                 .set_converted(id, &info, PropValue::Color(color))
@@ -269,6 +276,7 @@ fn set_node_prop(
         }
         _ => {
             let data = to_property_data(vm, v).map_err(err)?;
+            check_property_range(w, id, name, &data)?;
             w.tree
                 .set_property(&w.registry, id, name, &data)
                 .map_err(|e| property_error(w, id, name, e))?;
@@ -276,6 +284,25 @@ fn set_node_prop(
     }
     cancel_tweens(vm, w, id, name);
     Ok(())
+}
+
+/// A number out of the range of property `name` (see [`check_range`]), with its usage.
+pub(crate) fn check_property_range(
+    w: &World,
+    id: NodeId,
+    name: &str,
+    data: &DataValue,
+) -> Result<(), RuntimeError> {
+    if !w.script.strict_ranges {
+        return Ok(());
+    }
+    let Some(class) = w.tree.get(id).map(|n| n.class()) else {
+        return Ok(());
+    };
+    let range = w.registry.property(class, name).and_then(|(_, i)| i.range);
+    check_range(w, name, range, data, || {
+        super::docs::property_hints(class_name(w, id), name)
+    })
 }
 
 fn color_info(w: &World, id: NodeId) -> Result<crate::classdb::PropertyInfo, RuntimeError> {
@@ -342,6 +369,7 @@ fn set_part_prop(
         return Err(err("there is no scene to put a camera in"));
     };
     let data = to_property_data(vm, v).map_err(err)?;
+    check_property_range(w, id, full, &data)?;
     w.tree
         .set_property(&w.registry, id, full, &data)
         .map_err(|e| property_error(w, id, full, e))?;
@@ -397,13 +425,34 @@ pub(crate) fn to_color(vm: &Vm<World>, w: &World, v: Value) -> Result<Color, Run
     }
     if vm.list_items(v).is_some() {
         let data = to_property_data(vm, v).map_err(err)?;
-        return Color::from_data(&data).map_err(err);
+        let c = Color::from_data_unclamped(&data).map_err(err)?;
+        check_color_range(w, "color", &c)?;
+        return Ok(c.clamped());
     }
     Err(err(format!(
         "a color is 3 or 4 numbers (r, g, b, alpha), a text \"#rrggbb\", RGB(...) or \
          RGBA(...); got {}",
         vm.type_name(v)
     )))
+}
+
+/// Argument `i` of an engine function as a color: a value that cannot be a color names
+/// the argument (and the VM adds the usage and the note on how to write colors).
+pub(crate) fn arg_color(
+    vm: &Vm<World>,
+    w: &World,
+    args: &[Value],
+    i: usize,
+) -> Result<Color, RuntimeError> {
+    let v = args.get(i).copied().unwrap_or(Value::Nil);
+    let colorish = vm.as_str(v).is_some()
+        || vm.list_items(v).is_some()
+        || matches!((vm.native_ref(v), w.script.ids), (Some(r), Some(ids)) if r.class == ids.color);
+    match to_color(vm, w, v) {
+        Ok(c) => Ok(c),
+        Err(e) if colorish => Err(e.with_usage()),
+        Err(_) => Err(RuntimeError::bad_argument(i, "a color", vm.type_name(v))),
+    }
 }
 
 /// `print(color)`: `RGB(255, 0, 0)`, or `RGBA(255, 0, 0, 50)` when it is not solid.
@@ -469,6 +518,25 @@ fn object_nil_hint(w: &World, _: NativeClassId, h: NativeHandle, name: &str) -> 
     ))
 }
 
+/// `event.touch.x` when the event has no finger, `event.other.x` without another object.
+fn event_nil_hint(w: &World, _: NativeClassId, h: NativeHandle, name: &str) -> Option<String> {
+    let data = w.script.events.get(h.0)?;
+    let kind = data
+        .kind
+        .map(|k| format!(" (a '{k}' event)"))
+        .unwrap_or_default();
+    Some(match name {
+        "touch" | "x" | "y" | "id" => format!(
+            "event.{name} is nil: this event{kind} has no finger; check it with: if \
+             event.touch != nil then"
+        ),
+        "other" => "event.other is nil: only a collision has another object".to_owned(),
+        "object" => "event.object is nil: the object is gone (destroyed)".to_owned(),
+        "key" => format!("event.key is nil: this event{kind} is not a key"),
+        _ => return None,
+    })
+}
+
 fn channel(c: &Color, i: usize) -> f64 {
     match i {
         0 => c.r,
@@ -491,6 +559,21 @@ fn set_channel(
 ) -> Result<(), RuntimeError> {
     let names = ["r", "g", "b", "a"];
     let n = number(vm, v, &format!("color.{}", names[i]))?;
+    let max = if i == 3 { 100.0 } else { 255.0 };
+    if w.script.strict_ranges && !(0.0..=max).contains(&n) {
+        return Err(
+            out_of_range(&format!("color.{}", names[i]), &format!("0 to {max}"), n).with_hints(
+                vec![
+                    format!("usage: obj.color.{} = 0 to {max}", names[i]),
+                    format!(
+                        "example: Player.color.{} = {}",
+                        names[i],
+                        if i == 3 { 50 } else { 200 }
+                    ),
+                ],
+            ),
+        );
+    }
     let mut c = color_of(w, r)?;
     match i {
         0 => c.r = n,
@@ -796,8 +879,8 @@ fn receiver(vm: &Vm<World>, args: &[Value]) -> Result<NativeRef, RuntimeError> {
 /// `obj.move(dx, dy)`: until physics (M10) a plain move, like `x += dx; y += dy`.
 fn object_move(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     let r = receiver(vm, args)?;
-    let dx = number(vm, args[1], "move's dx")?;
-    let dy = number(vm, args[2], "move's dy")?;
+    let dx = arg_number(vm, args, 1)?;
+    let dy = arg_number(vm, args, 2)?;
     check_not_drawing(w, "move")?;
     let id = node_of(w, r)?;
     if let Some(o) = w.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
@@ -866,6 +949,37 @@ fn factory_member(
         )));
     }
     maker(vm, w, &name).map(Some)
+}
+
+/// `create.class("Player", 0, 0)`: the class name goes after the dot.
+fn factory_call(
+    vm: &mut Vm<World>,
+    _: &mut World,
+    _: NativeRef,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let example = match args.first().and_then(|&v| vm.as_str(v)) {
+        Some(name) if is_identifier(name) => {
+            format!("example: create.class.{name}(\"{name}\", 0, 0)")
+        }
+        _ => "example: create.class.Player(\"Player\", 0, 0)".to_owned(),
+    };
+    Err(err(
+        "create.class is not a function: the class name goes after the dot, \
+         create.class.ClassName(name, x, y)",
+    )
+    .with_hints(vec![
+        "usage: create.class.ClassName(name, x, y)".to_owned(),
+        example,
+    ]))
+}
+
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 // ---- registration ------------------------------------------------------------------------
@@ -1040,6 +1154,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         )
         .hooks(NativeHooks {
             finalize: Some(|w, _, h| w.script.events.remove(h.0)),
+            nil_hint: Some(event_nil_hint),
             ..NativeHooks::default()
         });
     let event = vm.register_native_class(event)?;
@@ -1058,14 +1173,16 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
             ..NativeHooks::default()
         },
     ))?;
+    // Named as scripts write them, so messages say `create.shape has no method 'X'`.
     let class_factory = vm.register_native_class(
-        NativeClassDesc::<World>::new("ClassFactory").hooks(NativeHooks {
+        NativeClassDesc::<World>::new("create.class").hooks(NativeHooks {
             get_member: Some(factory_member),
+            call: Some(factory_call),
             ..NativeHooks::default()
         }),
     )?;
     let shape_factory = vm.register_native_class(
-        NativeClassDesc::<World>::new("ShapeFactory")
+        NativeClassDesc::<World>::new("create.shape")
             .method("Square", 5, Some(5), modules::shape_square)
             .method("Circle", 4, Some(4), modules::shape_circle),
     )?;

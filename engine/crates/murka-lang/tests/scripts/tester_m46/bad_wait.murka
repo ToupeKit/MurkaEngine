@@ -1,6 +1,7 @@
 # expect: wait() takes 0 to 1 arguments but 2 were given
+var w = wait
 try
-    wait(1, 2)
+    w(1, 2)
 catch e
     print(e.message)
 end
