@@ -660,6 +660,9 @@ dependencies = [
 name = "murka-android"
 version = "0.1.0"
 dependencies = [
+ "glow",
+ "jni-sys 0.4.1",
+ "libc",
  "murka-audio",
  "murka-core",
  "murka-runtime",

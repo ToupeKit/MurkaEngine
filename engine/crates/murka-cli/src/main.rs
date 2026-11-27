@@ -6,6 +6,7 @@
 //! and `run --screenshot` renders offscreen ([`gpu`]) and writes a PNG.
 
 mod gpu;
+mod host;
 mod window;
 
 use std::ffi::OsString;
@@ -526,6 +527,7 @@ fn open_player(o: &RunOptions) -> Option<Player> {
         }
     };
     player.game_mut().set_output(Box::new(StdoutSink));
+    player.set_device(host::desktop_device());
     Some(player)
 }
 
@@ -664,6 +666,7 @@ fn run_headless(o: &RunOptions) -> ExitCode {
         }
     };
     game.set_output(Box::new(StdoutSink));
+    game.engine.world.device = host::desktop_device();
     let mut stopped = game.start().err();
     print_log(&mut game);
     let mut frames = 0;

@@ -125,7 +125,7 @@ This replaces the planned layout in `CLAUDE.md` (that section is updated to matc
 | `murka-core` | `Engine` (game loop), `SceneTree`, node kinds, class registry, `.mscn` and value syntax (parse/write), project manifest, `Vfs` trait + `DirVfs`, resource manager (PNG/JPEG decoding, fonts and glyph atlas via fontdue, texture metadata), input model, save store, MurkaPL bindings, `DrawList` production. | GL calls, windowing, JNI, device audio. |
 | `murka-render` | `Renderer`: GL resources, shader programs, sprite batcher, texture upload from `murka-core`'s texture store, context-loss recovery. | Game logic. It only consumes a `DrawList`. |
 | `murka-runtime` | `Player`: creates the `Engine` from a project (VFS + manifest), owns the `Renderer`, frame timing, pause/resume, surface lifecycle, error overlay policy; the `Platform` trait that hosts implement (log sink, quit request, save directory, display metrics). | Platform APIs (no JNI, no winit). |
-| `murka-android` | `cdylib` named `murka`: JNI functions for the player and the editor, AAudio output backend, `ApkAssetVfs` (AAssetManager), GL function loader, logcat logger, panic → Java exception conversion. | Engine logic (it only adapts). |
+| `murka-android` | `cdylib` named `murka`: JNI functions for the player and the editor, AAudio output backend, `ApkAssetVfs` (AAssetManager), GL function loader, logcat output, panic → Java exception conversion. | Engine logic (it only adapts). |
 | `murka-cli` | `murka` binary: `run`, `check`, `script` subcommands; winit + glutin window and GL context; cpal output backend; desktop input mapping (mouse as touch). | Engine logic. |
 
 ### 4.2 Dependency graph (crate → depends on)
@@ -364,7 +364,7 @@ and turned into a Java exception; the player process then shows a crash message.
 |---|---------|---------|
 | Window/surface | `winit` 0.30 | `GLSurfaceView` (Kotlin, in `player-core`) |
 | Context | `glutin` 0.32 + `glutin-winit`: GL 3.3 core; `murka run --gles` requests GL ES 3.0 through EGL (Mesa supports it) to test the exact Android shader path on the desktop | `GLSurfaceView` with `setEGLContextClientVersion(3)`, `setPreserveEGLContextOnPause(true)`, RGBA8888, no depth |
-| GL function loader | glutin's `get_proc_address` (`glow::Context::from_loader_function_cstr`) | `libloading`: `dlsym` on `libGLESv3.so`, falling back to `eglGetProcAddress` from `libEGL.so` (older drivers return null for core functions from `eglGetProcAddress`) |
+| GL function loader | glutin's `get_proc_address` (`glow::Context::from_loader_function_cstr`) | `dlopen`/`dlsym` (via `libc`) on `libGLESv3.so`, falling back to `eglGetProcAddress` from `libEGL.so` (older drivers return null for core functions from `eglGetProcAddress`); `murka-android/src/android/gl.rs` |
 
 `GLSurfaceView` was chosen over a Rust-managed EGL context on a `SurfaceView` because it handles
 the EGL setup, the render thread and pause/resume for us, with well-known behavior on old devices.
@@ -597,8 +597,9 @@ pub trait Vfs {
   the root, case-sensitive everywhere).
 - `DirVfs` (in `murka-core`, uses `std::fs`): desktop, and editor-run games on Android (projects are
   plain directories in app storage).
-- `ApkAssetVfs` (in `murka-android`, `AAssetManager` via `ndk::asset`): exported games, rooted at
-  `assets/game/` inside the APK.
+- `ApkAssetVfs` (in `murka-android`, `AAssetManager` through hand-declared NDK functions):
+  exported games, rooted at `assets/game/` inside the APK, with the file index
+  `assets/game.index` (§13.5). **Implemented (M7).**
 - The VFS is read-only. Writing (saves) goes through the save store with a real directory.
 - **Implemented (M5 part A):** `ResPath::new` normalizes (`.`, `..`, empty parts) and rejects
   absolute paths, backslashes, control characters and `..` above the root. `DirVfs` canonicalizes
@@ -727,11 +728,14 @@ The android-expert owns the details of this section; this is the architectural f
 ### 13.1 Modules and processes
 
 - `player-core` (Android library): `PlayerActivity` (fullscreen, immersive, edge-to-edge,
-  `configChanges` set so rotation/keyboard changes don't recreate it), `GLSurfaceView` glue and the
-  Kotlin JNI bridge (`NativePlayer`).
+  `configChanges` set so rotation/keyboard changes don't recreate it), `GLSurfaceView` glue
+  (`GameView`) and the Kotlin JNI bridge (`NativeBridge`). It also builds `libmurka.so` (task
+  `cargoNdk<Variant>`, §15). It uses **no AndroidX** library, only platform APIs, so nothing adds
+  content providers or other package-derived components to the template.
 - `player` (application): the **player template** — `player-core` + `libmurka.so` for both ABIs +
-  manifest; no game inside. Built unsigned and copied into the editor's assets as
-  `player-template.apk` by a Gradle task.
+  manifest + a packed game in `assets/game/` (task `packGame<Variant>`; default
+  `engine/examples/hello`, another with `-Pmurka.game=<dir>`). For M15 it is copied into the
+  editor's assets as `player-template.apk` by a Gradle task; export replaces the game.
 - `editor` (application): Compose + Material 3 (dynamic color). Declares `PlayerActivity` from
   `player-core` with `android:process=":game"`, so a running game is isolated: a crash, `abort`
   from a Box2D assert, a leak or a stuck script never takes the editor down, and every run starts
@@ -753,21 +757,46 @@ Because export changes the package name but not the Kotlin class names, the temp
 name every component with its **fully qualified class name** (never the relative `.PlayerActivity`
 form, which resolves against the package), and any `${applicationId}`-based values in the template
 (content provider authorities such as `androidx.startup`'s, permissions, file provider authorities)
-must be rewritten by export, or two exported games would conflict on install. Keeping the template
-free of content providers is the simplest way out (android-expert to confirm).
+must be rewritten by export, or two exported games would conflict on install. **Confirmed (M7):**
+the template has no content providers, permissions or `${applicationId}` values at all (no
+AndroidX; check the merged manifest when adding a dependency).
+
+**Implemented (M7), template manifest** (`android/player/src/main/AndroidManifest.xml`):
+`targetSdk 36` (Google Play requires API 36 for new apps and updates since 2026-08-31),
+`compileSdk 36`, `minSdk 26`; `android:appCategory="game"` (Android 16 ignores orientation and
+resizability restrictions of apps targeting API 36 on screens of sw600dp and more, **except
+games**); `android:enableOnBackInvokedCallback="true"`; the activity locked to
+`sensorLandscape`/`sensorPortrait` from `project.mproj` (`manifestPlaceholders`, so export
+patches one attribute), `launchMode="singleTask"`, `configChanges` covering orientation, screen
+size and layout, smallest width, density, keyboard, navigation, UI mode, font scale, locale and
+layout direction. Native libraries are stored uncompressed and 16 KB-aligned
+(`useLegacyPackaging = false`), so the system loads them in place.
 
 ### 13.2 JNI boundary
 
-- Crate: `jni` 0.22. Native methods are registered in `JNI_OnLoad` with `RegisterNatives` rather
-  than relying on `Java_...` symbol names, so renaming Kotlin classes (or package changes in
-  exported games) never breaks linking.
-- Player functions (sketch): `create(assetManager, projectDir?, saveDir, flags) -> handle`,
-  `surfaceCreated(h)`, `surfaceChanged(h, w, h, density, insets)`, `drawFrame(h)`, `pause(h)`,
-  `resume(h)`, `touch(h, action, ids[], xs[], ys[], pressures[])`, `key(h, code, down)`,
-  `destroy(h)`. The handle is a `jlong` holding a boxed `Player` pointer. All are called on the GL
-  thread (`queueEvent` from the UI thread).
+- Crate: **`jni-sys` 0.4** (raw `jni.h` definitions; changed in M7 from the planned `jni` 0.22:
+  the boundary is a dozen static natives with primitive arguments, so a thin hand-written layer
+  in `murka-android/src/android/jni.rs` is simpler than `jni`'s lifetimes and pulls in less).
+  Native methods are registered in `JNI_OnLoad` with `RegisterNatives` rather than relying on
+  `Java_...` symbol names, so renaming Kotlin classes (or package changes in exported games)
+  never breaks linking. The class is `com.kbs.murkaengine.player.core.NativeBridge` (a Kotlin
+  `object` with `@JvmStatic external` functions; `consumer-rules.pro` keeps it from R8).
+- The NDK functions (`AAssetManager_*`, `AAsset_*`, `__android_log_write`) are declared by hand
+  in `android/ffi.rs` (no `ndk`/`ndk-sys`); AAudio (M11) adds its declarations there too.
+- **Implemented player functions (M7)**, all static, handle = `jlong` holding a boxed player:
+  `create(AssetManager, saveDir, device: String[4], ramMb: Long, dpi: Float, editorRun) -> Long`
+  (throws on a broken package), `orientation(h) -> Int`, `fpsLimit(h) -> Int`,
+  `surfaceCreated(h)`, `surfaceChanged(h, w, h)`, `surfaceDestroyed(h)`,
+  `drawFrame(h) -> Int` (0 running, 1 `game.exit`, 2 stopped by an error), `pause(h)`,
+  `resume(h)`, `back(h) -> Boolean` (placeholder until M8: never handled), `destroy(h)`. All are
+  called on the GL thread, `create` included (in the first `onSurfaceCreated`); the UI thread
+  uses `queueEvent`. Still to come: `touch(...)`, `key(...)`, insets (M8).
+- The platform-independent part (`murka-android/src/host.rs`: start on the first surface size,
+  pause/resume, error stop, `game.fpsLimit` pacing, log collection) is unit-tested on the
+  desktop; `cfg(target_os = "android")` guards only the JNI/NDK layer.
 - Upcalls (Rust → Kotlin) are few: request finish, set keep-screen-on, log line to the editor,
-  report an error. The Kotlin side marshals them to the UI thread.
+  report an error. The Kotlin side marshals them to the UI thread. M7 has none: `drawFrame`'s
+  result asks for finish, `fpsLimit` is polled after each frame, the screen is always kept on.
 - Editor functions (`projectDir` is always a real directory: the project itself for internal
   projects, the run mirror for shared-folder projects, see 11.4):
   `checkScripts(projectDir) -> diagnostics JSON`, `parseScene(text) -> JSON`,
@@ -775,8 +804,11 @@ free of content providers is the simplest way out (android-expert to confirm).
   highlighting later). JSON is produced by a small hand-written writer in `murka-core` (no serde).
 - Every JNI entry point wraps its body in `catch_unwind` and converts panics into a Java
   `RuntimeException`. Release builds keep `panic = "unwind"` for this reason.
-- No global mutable state in Rust except the logger (initialized once); everything lives in the
-  `Player` behind the handle.
+- No global mutable state in Rust except the panic hook (logs panics to logcat, set in
+  `JNI_OnLoad`) and the `dlopen` handles of the GL libraries; everything else lives in the
+  player behind the handle.
+- **Logcat:** script `print` output under the tag `MurkaGame` (info), engine messages under
+  `Murka` (errors, warnings, GL context and start notes); long lines are split at 4000 bytes.
 
 ### 13.3 Lifecycle
 
@@ -784,10 +816,24 @@ free of content providers is the simplest way out (android-expert to confirm).
 |-------|--------|
 | `onPause` | `queueEvent(pause)`: stop AAudio stream, flush saves, stop game time; then `GLSurfaceView.onPause()` |
 | `onResume` | `GLSurfaceView.onResume()`; `queueEvent(resume)`: restart audio, reset the frame timer (no huge `dt`) |
-| `onSurfaceCreated` | new GL context → renderer rebuild (section 7.5) |
-| `onSurfaceChanged` | resize: recompute stretch and viewport |
-| `onDestroy` | `destroy(handle)`; for editor runs the `:game` process may exit afterwards |
+| `onSurfaceCreated` | first time: `create` (then the orientation is applied with `setRequestedOrientation`); every time: new GL context → renderer rebuild (section 7.5) |
+| `onSurfaceChanged` | resize: recompute stretch and viewport; the first call starts the game (scripts see the real `screen.width/height`) |
+| `surfaceDestroyed` | `queueEvent(surfaceDestroyed)` before `GLSurfaceView` releases the EGL surface (the context is kept when the driver allows) |
+| `onDrawFrame` | sleep if `game.fpsLimit` says the frame is not due; update + draw; result 1 → `finish()`, 2 → `RENDERMODE_WHEN_DIRTY`; on Android 11+ `Surface.setFrameRate(fpsLimit)` hints the display mode (a 120 Hz panel may drop to 60 Hz) |
+| Back | Android 13+: `OnBackInvokedCallback` (required: with targetSdk 36 on Android 16, `onBackPressed` and `KEYCODE_BACK` are not delivered); older: `onBackPressed`. Asks the game (`back`), otherwise `finish()` |
+| `onDestroy` | `queueEvent(destroy)` and wait for it (2 s at most), so saves are on disk; GL objects are not deleted (no current context is guaranteed; they die with the context); for editor runs the `:game` process may exit afterwards |
 | process death in background | game restarts from the main scene next time; saves are on disk |
+
+Window (M7): `FLAG_KEEP_SCREEN_ON`; immersive (`WindowInsetsController.hide(systemBars())` with
+`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE` on Android 11+, `SYSTEM_UI_FLAG_IMMERSIVE_STICKY` and
+friends before, re-applied on focus); edge-to-edge and into display cutouts
+(`LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` on 11+, `SHORT_EDGES` on 9–10). The game is drawn over
+the whole surface; safe-area insets for scripts come with input (M8).
+`screen.dpi` = the mean of `DisplayMetrics.xdpi/ydpi` (physical), or `densityDpi` when those are
+implausible (outside half to twice the bucket). `device.*`/`hardware.*` come from `Build`
+(`SOC_MODEL` on 12+, `HARDWARE` before) and `ActivityManager.MemoryInfo.totalMem`; `hardware.gpu`
+from `GL_RENDERER` when the context exists. If the package cannot be opened (no index, broken
+manifest) the activity shows the error as text instead of the game.
 
 ### 13.4 Game export (high level)
 
@@ -808,6 +854,16 @@ free of content providers is the simplest way out (android-expert to confirm).
 The Game Exception in `LICENSE-ADDITIONAL-TERMS.md` covers the embedded runtime.
 
 ---
+
+### 13.5 The packed game in the APK
+
+`AAssetDir` lists only the files of one folder, never subfolders, so the packer (the Gradle task
+`packGame<Variant>` now, export in M15) writes **`assets/game.index`** next to `assets/game/`:
+the line `murka-index 1`, then one file per line, relative to `game/`, `/` separators, sorted.
+`ApkAssetVfs` answers `exists`/`list` from the index and reads files with `AAssetManager_open`;
+a file that is not in the index does not exist for the game. Hidden files and folders
+(`.murka/`) are not packed. The player's `aapt` ignore pattern drops the default `<dir>_*` rule,
+so folders starting with `_` are packed too.
 
 ## 14. Desktop runner (`murka-cli`)
 
@@ -864,8 +920,21 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
 - Android: `cargo-ndk` builds `libmurka.so` for `arm64-v8a` and `armeabi-v7a` (NDK 27.2), invoked
   from a Gradle task (builder agent owns the details). `.cargo/config.toml` adds
   `-C link-arg=-Wl,-z,max-page-size=16384` for `aarch64-linux-android`.
+- **Implemented (M7), Gradle project `android/`:** Gradle wrapper **9.9.2**, Android Gradle
+  plugin **9.5.3** (needs Gradle 9.6+, JDK 17+; built-in Kotlin, no `kotlin-android` plugin),
+  Kotlin Gradle plugin pinned to **2.4.21** (root `buildscript` classpath; AGP 9.5 alone would
+  use 2.2.10), `compileSdk 36`, `targetSdk 36`, `minSdk 26`, `ndkVersion 27.2.12479018`, Java/JVM
+  target 17. Repositories: `google()` and `mavenCentral()` only. Configuration cache on.
+  `player-core` registers `cargoNdk<Variant>`: `cargo ndk --platform 26 -t arm64-v8a
+  -t armeabi-v7a -o player-core/build/rust/<variant> build -p murka-android` (plus `--release`
+  for release variants; `CARGO_INCREMENTAL=0`; `ANDROID_NDK_HOME` from AGP's NDK), added to the
+  variant's `jniLibs` as a generated source directory, so nothing is copied into
+  `src/main/jniLibs`. Debug APKs carry the `dev`-profile library; AGP strips its debug info.
+  `./gradlew :player:assembleDebug` → `android/player/build/outputs/apk/debug/player-debug.apk`
+  (debug-signed; no keystore in the repository).
 - `tools/check.sh`: `cargo fmt --check`, `cargo clippy`, `cargo test`, and `cargo build` for both
-  Android targets. Every milestone must pass it.
+  Android targets. Every milestone must pass it. `tools/check.sh --android-apk` also runs the
+  Gradle build of the debug player APK (off by default, to keep the gate fast).
 
 ---
 
@@ -913,10 +982,8 @@ BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, BSL-1.0, CC0-1.0, Unlicen
 | `glutin-winit` | 0.5 | MIT | murka-cli | glue for the two above (same features) |
 | `raw-window-handle` | 0.6 | MIT OR Apache-2.0 OR Zlib | murka-cli | window handle glue |
 | `cpal` | 0.18 | Apache-2.0 | murka-cli | desktop audio output |
-| `jni` | 0.22 | MIT OR Apache-2.0 | murka-android | JNI |
-| `ndk` | 0.9 | MIT OR Apache-2.0 | murka-android | AAudio, AAssetManager |
-| `libloading` | 0.9 | ISC | murka-android | GL function loading |
-| `android_logger` | 0.15 | MIT OR Apache-2.0 | murka-android | logcat |
+| `jni-sys` | 0.4 | MIT OR Apache-2.0 | murka-android (Android only) | raw JNI definitions (+ `jni-sys-macros`, a build-time proc macro: `syn`/`quote`/`proc-macro2`/`unicode-ident`, MIT OR Apache-2.0, `unicode-ident` also Unicode-3.0) |
+| `libc` | 0.2 | MIT OR Apache-2.0 | murka-android (Android only) | `dlopen`/`dlsym` for the GL loader |
 | Noto Sans Regular (font file, not code) | latest release | **SIL OFL 1.1** | editor + player template assets | default font (Latin, Cyrillic, Greek) |
 
 Checked in M6 (`cargo tree --target all`): every transitive dependency of the new crates is in
@@ -926,6 +993,10 @@ MIT OR Apache-2.0 OR LGPL-2.1-or-later only on UEFI targets). All X11/Wayland/EG
 libraries are loaded at run time (`dlopen`), so building needs no `-dev` packages. The Android
 dependency tree only gains `glow`, `png` (+ `fdeflate`, `flate2`, `miniz_oxide`, `crc32fast`,
 `simd-adler32`, `adler2`, `bitflags`), `zune-jpeg` and `zune-core`.
+
+Changed in M7: `jni` 0.22, `ndk` 0.9, `libloading` and `android_logger` are **not** used. The
+NDK's asset manager and logcat are a handful of C functions declared in `murka-android`, and the
+JNI boundary is small enough for `jni-sys`. AAudio (M11) will be declared the same way.
 
 Dev tools (not linked into anything): `bindgen-cli` (BSD-3-Clause), `cargo-ndk`
 (MIT OR Apache-2.0), `cargo-deny` (MIT OR Apache-2.0).
@@ -986,7 +1057,7 @@ has a concrete demo or test.
 | — | **Gate: engine API design.** `docs/engine-api.md` written; the user answered all questions (decisions E1–E11, 2026-11). M4.5 can start; M5+ bindings follow the document. | Done (answers recorded); later changes go through the architect. |
 | M5 | **Headless engine** (part A done: VFS, manifest, `.mscn` parse/write/instantiate, `SceneTree`, class registry, `DrawList`, frame loop and scene switching without scripts; part B done: MurkaPL bindings, script attachment, scene scripts, handlers, fibers, globals, `murka run --headless`, `murka check`): `SceneTree`, class registry (`GameObject`, `Text`, `Camera`, ranges), `.mscn` parse/write/instantiate, manifest (scene list), `DirVfs`, script attachment, scene scripts, object names index, `create`/`destroy`/`find`, globals across scene switches, fiber scheduling, handler tables, `game.paused`/`timeScale`, frame loop with callbacks, `murka run --headless`, `murka check`. | Fixture projects (incl. the user's two-button example without input) run N frames with expected output and DrawList snapshots. |
 | M6 | **Desktop window and objects** (done): winit/glutin, `murka-render` (batcher, textures, premultiplied alpha), `GameObject` drawing (shapes, textures, alpha, color, rounding, `fixed`), `camera` module, stretch modes, per-frame `draw()` with `draw.*`, `screen.*`; `murka run --screenshot` for tests without a display. | `murka run examples/hello` shows objects moved by a script, in GL 3.3 and `--gles`. |
-| M7 | **Android bring-up**: `murka-android`, Gradle `player-core` + `player`, GLSurfaceView, `ApkAssetVfs`, GL loader, lifecycle, context loss, logcat, `device.*`/`hardware.*`/`screen.dpi`, `game.fpsLimit`. | The same example runs on arm64-v8a and armeabi-v7a devices; survives pause/resume and rotation. |
+| M7 | **Android bring-up** (built; device checks pending): `murka-android`, Gradle `player-core` + `player`, GLSurfaceView, `ApkAssetVfs`, GL loader, lifecycle, context loss, logcat, `device.*`/`hardware.*`/`screen.dpi`, `game.fpsLimit`. | The same example runs on arm64-v8a and armeabi-v7a devices; survives pause/resume and rotation. |
 | M8 | **Input**: touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `touch` module, `pressed`/`hold`/`released` handlers, `input(event)`. | Two-button example on device; headless tests with injected touches. |
 | M9 | **Text**: fontdue, glyph atlas, `Text` objects, `load.font`, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
 | M10 | **Physics**: `murka-box2d-sys` on all three targets, `murka-physics`, body types on `GameObject`, automatic rectangle shapes (circles for `create.Circle`), rounding, gravity percent, `jump`, `move` with collisions, `isTouching`, `isGrounded`/`groundCheck`, `collision` handlers, fixed-step sync, debug draw. (Exact texture outlines: right after v1, decision E10.) | Platformer example (jump on platforms) on device (both ABIs); headless physics tests. |

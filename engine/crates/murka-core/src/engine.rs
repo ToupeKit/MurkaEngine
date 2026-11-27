@@ -90,6 +90,27 @@ pub struct ScreenInfo {
     pub dpi: f64,
 }
 
+/// The device a game runs on (`device` and `hardware` modules, `engine-api.md` §6.10).
+/// Hosts fill it in (`murka-android` from `android.os.Build`, `murka-cli` from `/proc`);
+/// unknown values stay empty (`ram_mb` 0).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// `device.model`, e.g. "Pixel 7".
+    pub model: String,
+    /// `device.manufacturer`, e.g. "Google".
+    pub manufacturer: String,
+    /// `device.os`: "Android" or "Linux".
+    pub os: String,
+    /// `device.osVersion`, e.g. "14".
+    pub os_version: String,
+    /// `hardware.cpu`, e.g. "Tensor G2".
+    pub cpu: String,
+    /// `hardware.gpu`: OpenGL's `GL_RENDERER` once a context exists.
+    pub gpu: String,
+    /// `hardware.ram`: total memory in MB.
+    pub ram_mb: u64,
+}
+
 /// The baseline density of `screen.dpi` until a platform reports the real one.
 pub const DEFAULT_DPI: f64 = 160.0;
 
@@ -186,6 +207,8 @@ pub struct World {
     /// Decoded pictures (`load.texture`, textures of objects placed in scenes).
     pub textures: TextureStore,
     pub screen: ScreenInfo,
+    /// What the game runs on (`device` and `hardware` modules); the host fills it in.
+    pub device: DeviceInfo,
     manifest: Manifest,
     vfs: Rc<dyn Vfs>,
     library: SceneLibrary,
@@ -614,6 +637,7 @@ impl Engine {
                 script: ScriptState::default(),
                 textures: TextureStore::new(),
                 screen,
+                device: DeviceInfo::default(),
                 manifest,
                 vfs: Rc::from(vfs),
                 library: SceneLibrary::new(),

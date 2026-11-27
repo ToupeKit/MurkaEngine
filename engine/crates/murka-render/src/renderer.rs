@@ -179,6 +179,12 @@ impl Renderer {
         self.gl.version().is_embedded
     }
 
+    /// `GL_RENDERER` (the GPU's name, `hardware.gpu`).
+    pub fn gl_renderer(&self) -> String {
+        // SAFETY: the context is current (module contract); a plain query.
+        unsafe { self.gl.get_parameter_string(glow::RENDERER) }
+    }
+
     /// `GL_RENDERER` and `GL_VERSION`, for logs.
     pub fn describe(&self) -> String {
         // SAFETY: the context is current (module contract); these are plain queries.

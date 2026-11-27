@@ -1241,7 +1241,12 @@ Choices made for drawing, the camera and the screen, where this document left a 
   the visible area, so they depend on `zoom` and the screen's shape.
 - **`screen.width` / `screen.height`** are the visible game area: the design size with `keep`
   and `stretch`, and larger along the longer axis with `expand` when the window or phone has
-  another shape. `screen.dpi` is 160 on desktop (the device's value arrives in M7).
+  another shape. `screen.dpi` is 160 on desktop; on Android it is the device's physical
+  density (M7).
+- **`device` / `hardware`** (M7): read-only texts, `hardware.ram` an integer (MB). On desktop
+  `device.os` is `"Linux"`, `osVersion` the kernel release, `model`/`manufacturer` from DMI,
+  `hardware.cpu` the first `model name` of `/proc/cpuinfo`; unknown values are `""` (`ram` 0).
+  `hardware.gpu` is `GL_RENDERER` once the GL context exists (empty in headless runs).
 - **`Text` objects** show a faint rounded box of about the text's size until text rendering
   (M9).
 - **Order and spaces** are as in §5.1 and §6.6; `fixed` objects and `draw.fixed` drawings use

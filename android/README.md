@@ -1,0 +1,63 @@
+# MurkaEngine Android build
+
+Gradle project for the game player (`docs/ARCHITECTURE.md` §13, §15).
+
+| Module | What |
+|--------|------|
+| `player-core` | Android library: `PlayerActivity`, `GameView` (GLSurfaceView), `NativeBridge` (JNI), and `libmurka.so` for arm64-v8a + armeabi-v7a, built from `../engine` by cargo-ndk |
+| `player` | the player template APK (`com.kbs.murkaengine.player`) with a packed game in `assets/game/` |
+
+Versions: Gradle 9.9.2 (wrapper), Android Gradle plugin 9.5.3, Kotlin 2.4.21 (AGP built-in
+Kotlin), compileSdk/targetSdk 36, minSdk 26, NDK 27.2.12479018, JDK 17 or newer (21 works).
+
+## Needs
+
+- `ANDROID_HOME` pointing at the SDK (`~/Android/Sdk`) with `platforms;android-36`,
+  `build-tools;36.0.0` and `ndk;27.2.12479018`, or a `local.properties` with `sdk.dir=...`
+  (never committed).
+- Rust with the targets `aarch64-linux-android` and `armv7-linux-androideabi`, and
+  `cargo-ndk` (`cargo install cargo-ndk`). Gradle finds `cargo` in `~/.cargo/bin`.
+
+## Build
+
+```sh
+cd android
+./gradlew :player:assembleDebug                       # packs engine/examples/hello
+./gradlew :player:assembleDebug -Pmurka.game=/path/to/MyGame   # another project folder
+```
+
+The APK is `player/build/outputs/apk/debug/player-debug.apk` (debug-signed). The first build
+downloads Gradle and the Android plugin into `~/.gradle`. `../engine/tools/check.sh
+--android-apk` runs the same build after the Rust checks.
+
+## Install and run
+
+```sh
+adb devices                                   # the phone must be listed as "device"
+adb install -r player/build/outputs/apk/debug/player-debug.apk
+adb shell am start -n com.kbs.murkaengine.player/com.kbs.murkaengine.player.core.PlayerActivity
+```
+
+(Or `./gradlew :player:installDebug`, then tap "Hello Murka" on the phone.)
+
+## Logs
+
+```sh
+adb logcat -c                                 # optional: clear old lines
+adb logcat -s MurkaGame:V Murka:V AndroidRuntime:E
+```
+
+- `MurkaGame`: the game's `print` output.
+- `Murka`: engine messages: version and file count at start, the GL renderer, script errors with
+  `file:line:col`, warnings, "GL context recreated" after a context loss, Rust panics.
+- `AndroidRuntime`: Java/Kotlin crashes.
+
+## Manual checks (M7)
+
+1. Start: the hello example runs in landscape, fullscreen, no system bars.
+2. Home and back to the game: it continues, no jump in the cat's position.
+3. Rotate the phone 180°: the picture flips, the game keeps running.
+4. Recent apps → split screen (if the phone has it): the game resizes and keeps running.
+5. Back: the game closes.
+6. Both ABIs: on a 64-bit phone the arm64 library is used; to test armeabi-v7a there, install
+   with `adb install -r --abi armeabi-v7a player/build/outputs/apk/debug/player-debug.apk`.

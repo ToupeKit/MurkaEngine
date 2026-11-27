@@ -622,6 +622,25 @@ fn screen_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, Runtim
     })
 }
 
+// ---- device, hardware ----------------------------------------------------------------------
+
+/// `device.*` and `hardware.*` (the names of both modules are distinct).
+fn device_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, RuntimeError> {
+    let d = &w.device;
+    let text = match name {
+        "model" => &d.model,
+        "manufacturer" => &d.manufacturer,
+        "os" => &d.os,
+        "osVersion" => &d.os_version,
+        "cpu" => &d.cpu,
+        "gpu" => &d.gpu,
+        // Total memory in MB (an integer).
+        "ram" => return Ok(Value::Int(i64::try_from(d.ram_mb).unwrap_or(i64::MAX))),
+        other => return Err(err(format!("no device property '{other}'"))),
+    };
+    vm.new_string(text.clone())
+}
+
 // ---- draw --------------------------------------------------------------------------------
 
 fn drawing(w: &World, what: &str) -> Result<(), RuntimeError> {
@@ -1288,14 +1307,10 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         get_index: Some(|_, _, _, _| Err(not_yet("touch input is", "M8"))),
         ..NativeHooks::default()
     });
-    let device = later("device").hooks(NativeHooks {
-        get_member: Some(|_, _, _, _| Err(not_yet("device information is", "M7"))),
-        ..NativeHooks::default()
-    });
-    let hardware = later("hardware").hooks(NativeHooks {
-        get_member: Some(|_, _, _, _| Err(not_yet("hardware information is", "M7"))),
-        ..NativeHooks::default()
-    });
+    let device = module_read_only!(NativeClassDesc::<World>::new("device"), device_get;
+        "model", "manufacturer", "os", "osVersion");
+    let hardware = module_read_only!(NativeClassDesc::<World>::new("hardware"), device_get;
+        "cpu", "gpu", "ram");
     for module in [
         create, destroy, find, load, save, scene, game, screen, draw, camera, audio, touch, device,
         hardware,

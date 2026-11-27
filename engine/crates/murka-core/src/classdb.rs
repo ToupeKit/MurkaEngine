@@ -559,9 +559,37 @@ impl ClassRegistry {
                     .read_only(),
             ],
         );
+        let text =
+            |name, doc| PropertyInfo::new(name, T::String, V::Str(String::new()), doc).read_only();
+        r.add(
+            "device",
+            None,
+            ClassKind::Module,
+            "The phone or computer the game runs on.",
+            vec![
+                text("model", "Model name, e.g. \"Pixel 7\"."),
+                text("manufacturer", "Manufacturer, e.g. \"Google\"."),
+                text("os", "\"Android\" or \"Linux\"."),
+                text("osVersion", "Version of the operating system, e.g. \"14\"."),
+            ],
+        );
+        r.add(
+            "hardware",
+            None,
+            ClassKind::Module,
+            "The device's processor, graphics and memory.",
+            vec![
+                text(
+                    "cpu",
+                    "Processor (system on chip) name; on older Android versions often a code name.",
+                ),
+                text("gpu", "Graphics processor (OpenGL GL_RENDERER)."),
+                PropertyInfo::new("ram", T::Int, V::Int(0), "Total memory in MB.").read_only(),
+            ],
+        );
         for name in [
             "create", "destroy", "find", "load", "save", "scene", "camera", "draw", "audio",
-            "touch", "device", "hardware",
+            "touch",
         ] {
             r.add(name, None, ClassKind::Module, "Engine module.", Vec::new());
         }

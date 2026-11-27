@@ -375,7 +375,6 @@ fn later_milestones_say_so() {
         ),
         ("load.audio(\"Jump\", \"jump.wav\")\n", "M11"),
         ("print(touch.x)\n", "M8"),
-        ("print(device.model)\n", "M7"),
         ("create.Animation(\"Run\", \"a.png\")\n", "M12"),
     ] {
         let e = script_error(code, 0);
@@ -386,6 +385,32 @@ fn later_milestones_say_so() {
     }
     let e = script_error("scene.load(\"Other\")\n", 0);
     assert!(e.contains("scene.preload"), "{e}");
+}
+
+#[test]
+fn device_and_hardware_come_from_the_host() {
+    let main = "print(device.model, device.manufacturer, device.os, device.osVersion)\n\
+                print(hardware.cpu, hardware.gpu, hardware.ram, type(hardware.ram))\n";
+    let (mut game, out) = open_with(&[("main.murka", main)], config());
+    game.engine.world.device = murka_core::engine::DeviceInfo {
+        model: "Pixel 7".into(),
+        manufacturer: "Google".into(),
+        os: "Android".into(),
+        os_version: "14".into(),
+        cpu: "Tensor G2".into(),
+        gpu: "Mali-G710".into(),
+        ram_mb: 7680,
+    };
+    game.start().unwrap();
+    assert_eq!(
+        out.contents(),
+        "Pixel 7 Google Android 14\nTensor G2 Mali-G710 7680 int\n"
+    );
+    // Unknown values are empty texts and 0; the modules are read-only.
+    let (_, out) = start(&[("main.murka", "print(len(device.model), hardware.ram)\n")]);
+    assert_eq!(out.contents(), "0 0\n");
+    let e = script_error("device.model = \"x\"\n", 0);
+    assert!(e.contains("model"), "{e}");
 }
 
 #[test]

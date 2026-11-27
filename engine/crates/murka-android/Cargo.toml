@@ -17,6 +17,13 @@ crate-type = ["cdylib"]
 murka-runtime.workspace = true
 murka-core.workspace = true
 murka-audio.workspace = true
+glow.workspace = true
+
+# Only the Android build talks to the JVM and the NDK; on the desktop the crate compiles
+# its platform-independent parts (and their tests) only.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys.workspace = true
+libc.workspace = true
 
 [lints]
 workspace = true

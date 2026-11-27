@@ -32,8 +32,10 @@ use murka_physics as _;
 
 pub use classdb::{ClassId, ClassRegistry, PropValue};
 pub use draw::{DrawCmd, DrawList};
-pub use engine::{Engine, EngineError, FrameHooks, NoHooks, World};
+pub use engine::{DeviceInfo, Engine, EngineError, FrameHooks, NoHooks, World};
 pub use manifest::Manifest;
+/// The script output sink of [`Game::set_output`] (hosts implement it).
+pub use murka_lang::OutputSink;
 pub use node::NodeKind;
 pub use script::{CheckReport, Game, GameConfig, GameError, ScriptHooks, check_project};
 pub use texture::{TextureId, TextureInfo, TextureStore, TextureUpload};

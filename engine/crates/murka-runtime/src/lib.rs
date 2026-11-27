@@ -4,13 +4,13 @@
 //! [`FramePacer`] implements `game.fpsLimit`.
 //!
 //! Uses no platform APIs (no JNI, no winit): the desktop runner (`murka-cli`) and the
-//! Android library (`murka-android`, M7) drive it the same way. The `Platform` trait of the
-//! architecture (log sink, display metrics) arrives with the Android host in M7; until then
-//! hosts read the log with [`Player::take_log`].
+//! Android library (`murka-android`) drive it the same way. Hosts read the log with
+//! [`Player::take_log`], set the device facts with [`Player::set_device`] and
+//! [`Player::set_dpi`], and set the script output with `game_mut().set_output`.
 
 use std::time::{Duration, Instant};
 
-use murka_core::{Game, GameConfig, GameError, Vfs};
+use murka_core::{DeviceInfo, Game, GameConfig, GameError, Vfs};
 use murka_render::{RenderError, Renderer};
 
 pub use murka_render;
@@ -68,6 +68,7 @@ impl Player {
     /// renderer is dropped without touching GL and every texture is decoded again).
     pub fn surface_created(&mut self, gl: glow::Context) -> Result<(), RenderError> {
         let renderer = Renderer::new(gl)?;
+        self.game.engine.world.device.gpu = renderer.gl_renderer();
         if self.renderer.replace(renderer).is_some() {
             let vfs = self.game.world().vfs_rc();
             let problems = self.game.engine.world.textures.requeue_all(vfs.as_ref());
@@ -75,6 +76,21 @@ impl Player {
                 .extend(problems.into_iter().map(|p| format!("warning: {p}\n")));
         }
         Ok(())
+    }
+
+    /// What the game runs on (`device.*`, `hardware.*`). `hardware.gpu` is filled in from
+    /// `GL_RENDERER` by [`Player::surface_created`] and kept if `device.gpu` is empty.
+    pub fn set_device(&mut self, mut device: DeviceInfo) {
+        let world = &mut self.game.engine.world;
+        if device.gpu.is_empty() {
+            device.gpu = std::mem::take(&mut world.device.gpu);
+        }
+        world.device = device;
+    }
+
+    /// The screen's physical density (`screen.dpi`).
+    pub fn set_dpi(&mut self, dpi: f64) {
+        self.game.engine.world.set_dpi(dpi);
     }
 
     /// The surface has a new size in real pixels (also right after it was created).

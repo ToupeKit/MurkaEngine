@@ -1,0 +1,3 @@
+# The repository's .gitignore covers .gradle/, build/, local.properties, jniLibs/ and
+# keystores. Kotlin 2 keeps per-project compiler data here:
+.kotlin/
