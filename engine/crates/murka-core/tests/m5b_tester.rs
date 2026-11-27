@@ -1446,7 +1446,6 @@ fn many_objects_and_name_lookups_stay_fast() {
 fn stubs_for_later_milestones_say_which_milestone() {
     for (src, needle) in [
         ("create.Square(\"A\", 0, 0, 1, 1)\nA.jump(5)\n", "M10"),
-        ("print(touch.x)\n", "M8"),
         ("load.audio(\"J\", \"j.wav\")\n", "M11"),
     ] {
         let mut r = run(src);

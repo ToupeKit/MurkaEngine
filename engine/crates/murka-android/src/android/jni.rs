@@ -345,7 +345,40 @@ extern "system" fn resume(env: *mut JNIEnv, _class: jclass, handle: jlong) {
     }
 }
 
-/// `back(h): Boolean`: whether the game handled Back (placeholder: never, until M8).
+/// `touch(h, phase, id, x, y)`: one pointer of a `MotionEvent` (phase `TOUCH_*`, pointer
+/// id, view pixels).
+extern "system" fn touch(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    phase: jint,
+    id: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    // SAFETY: valid env; handle contract of `player`.
+    unsafe {
+        guard(env, "touch", || {
+            player(handle)?.host.touch(phase, id, x, y);
+            Ok(())
+        })
+    }
+}
+
+/// `key(h, keyCode)`: a key went down (`KeyEvent.getKeyCode()`).
+extern "system" fn key(env: *mut JNIEnv, _class: jclass, handle: jlong, key_code: jint) {
+    // SAFETY: valid env; handle contract of `player`.
+    unsafe {
+        guard(env, "key", || {
+            player(handle)?.host.key(key_code);
+            Ok(())
+        })
+    }
+}
+
+/// `back(h): Boolean`: `true` while a game runs (it gets Back as a key event and
+/// `func back()`; it quits only through `game.exit`); `false` when no game runs, and the
+/// activity should close now.
 extern "system" fn back(env: *mut JNIEnv, _class: jclass, handle: jlong) -> jboolean {
     // SAFETY: valid env; handle contract of `player`.
     unsafe { guard(env, "back", || Ok(player(handle)?.host.back())) }
@@ -406,6 +439,8 @@ fn natives() -> Vec<JNINativeMethod> {
         method(c"drawFrame", c"(J)I", draw_frame as *mut c_void),
         method(c"pause", c"(J)V", pause as *mut c_void),
         method(c"resume", c"(J)V", resume as *mut c_void),
+        method(c"touch", c"(JIIFF)V", touch as *mut c_void),
+        method(c"key", c"(JI)V", key as *mut c_void),
         method(c"back", c"(J)Z", back as *mut c_void),
         method(c"destroy", c"(J)V", destroy as *mut c_void),
     ]

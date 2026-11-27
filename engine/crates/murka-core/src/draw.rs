@@ -206,15 +206,15 @@ impl DrawHooks for NoDrawHooks {}
 
 /// A 2D transform: translate, then rotate clockwise, then scale (y up).
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Xform {
-    x: f64,
-    y: f64,
-    rotation: f64,
-    scale: f64,
+pub(crate) struct Xform {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) rotation: f64,
+    pub(crate) scale: f64,
 }
 
 impl Xform {
-    const IDENTITY: Xform = Xform {
+    pub(crate) const IDENTITY: Xform = Xform {
         x: 0.0,
         y: 0.0,
         rotation: 0.0,
@@ -222,7 +222,7 @@ impl Xform {
     };
 
     /// `child` (in this transform's space) in the outer space.
-    fn then(self, child: Xform) -> Xform {
+    pub(crate) fn then(self, child: Xform) -> Xform {
         let (sin, cos) = sin_cos_degrees(self.rotation);
         // Clockwise rotation with y up: (1, 0) turned by 90° becomes (0, -1).
         let lx = child.x * self.scale;
@@ -235,7 +235,7 @@ impl Xform {
         }
     }
 
-    fn of(o: &ObjectData) -> Xform {
+    pub(crate) fn of(o: &ObjectData) -> Xform {
         Xform {
             x: o.x,
             y: o.y,
@@ -247,7 +247,7 @@ impl Xform {
 
 /// `sin` and `cos` of an angle in degrees, exact for multiples of 90° so that snapshots
 /// and pixel positions do not pick up float noise from the common right angles.
-fn sin_cos_degrees(degrees: f64) -> (f64, f64) {
+pub(crate) fn sin_cos_degrees(degrees: f64) -> (f64, f64) {
     let turned = degrees.rem_euclid(360.0);
     if turned.fract() == 0.0 && turned % 90.0 == 0.0 {
         // A whole quarter turn: 0, 90, 180 or 270.
@@ -316,6 +316,11 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
 /// The position of an object in the world (through the transforms of the objects it is a
 /// child of), or `None` if it is not an object.
 pub fn global_position(tree: &SceneTree, id: NodeId) -> Option<[f64; 2]> {
+    global_xform(tree, id).map(|xf| [xf.x, xf.y])
+}
+
+/// The transform of an object in the world (through the objects it is a child of).
+pub(crate) fn global_xform(tree: &SceneTree, id: NodeId) -> Option<Xform> {
     let own = Xform::of(tree.get(id)?.kind.object()?);
     let mut chain = vec![own];
     let mut parent = tree.get(id).and_then(|n| n.parent());
@@ -326,11 +331,12 @@ pub fn global_position(tree: &SceneTree, id: NodeId) -> Option<[f64; 2]> {
         }
         parent = node.parent();
     }
-    let world = chain
-        .into_iter()
-        .rev()
-        .fold(Xform::IDENTITY, |outer, inner| outer.then(inner));
-    Some([world.x, world.y])
+    Some(
+        chain
+            .into_iter()
+            .rev()
+            .fold(Xform::IDENTITY, |outer, inner| outer.then(inner)),
+    )
 }
 
 /// Builds the frame's items from the tree (`list`'s header fields are left as they are).

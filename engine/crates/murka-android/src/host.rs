@@ -1,6 +1,6 @@
 //! The Android host of one game (`docs/ARCHITECTURE.md` §13.3): turns the calls of
-//! `GLSurfaceView` and the activity (surface created / changed, frame, pause, resume, back,
-//! destroy) into [`Player`] calls, paces frames for `game.fpsLimit` and collects log lines.
+//! `GLSurfaceView` and the activity (surface created / changed, frame, pause, resume,
+//! touches, keys, back, destroy) into [`Player`] calls, paces frames for `game.fpsLimit` and collects log lines.
 //!
 //! No JNI or NDK code lives here, so the logic is unit-tested on the desktop; `android::jni`
 //! is a thin layer over it. Every method runs on the GL thread (debug builds check it).
@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+use murka_core::input::KEY_BACK;
 use murka_core::manifest::Orientation;
-use murka_core::{DeviceInfo, GameConfig, GameError, OutputSink, Vfs};
+use murka_core::{DeviceInfo, GameConfig, GameError, OutputSink, TouchPhase, Vfs};
 use murka_runtime::{FrameClock, FramePacer, Player};
 
 /// Script timeout of editor runs (exported games have none, `ARCHITECTURE.md` §20 D10).
@@ -42,6 +43,46 @@ pub enum FrameStatus {
     /// A script error stopped the game (editor runs, or a compile error); the last frame
     /// stays on the screen and the error is in the log.
     Stopped = 2,
+}
+
+/// `NativeBridge.TOUCH_*` (Kotlin), the phases of `touch(...)`.
+pub const TOUCH_DOWN: i32 = 0;
+pub const TOUCH_MOVE: i32 = 1;
+pub const TOUCH_UP: i32 = 2;
+pub const TOUCH_CANCEL: i32 = 3;
+
+fn touch_phase(code: i32) -> Option<TouchPhase> {
+    match code {
+        TOUCH_DOWN => Some(TouchPhase::Down),
+        TOUCH_MOVE => Some(TouchPhase::Move),
+        TOUCH_UP => Some(TouchPhase::Up),
+        TOUCH_CANCEL => Some(TouchPhase::Cancel),
+        _ => None,
+    }
+}
+
+/// The `input(event)` key name of an Android key code (`android.view.KeyEvent`), for
+/// keyboards and gamepads; Back comes through [`Host::back`] instead.
+pub fn key_name(code: i32) -> Option<&'static str> {
+    const LETTERS: [&str; 26] = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
+        "s", "t", "u", "v", "w", "x", "y", "z",
+    ];
+    const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    Some(match code {
+        // KEYCODE_0..KEYCODE_9
+        7..=16 => DIGITS[usize::try_from(code - 7).ok()?],
+        19 => "up",    // DPAD_UP
+        20 => "down",  // DPAD_DOWN
+        21 => "left",  // DPAD_LEFT
+        22 => "right", // DPAD_RIGHT
+        23 => "enter", // DPAD_CENTER
+        // KEYCODE_A..KEYCODE_Z
+        29..=54 => LETTERS[usize::try_from(code - 29).ok()?],
+        62 => "space",
+        66 => "enter",
+        _ => return None,
+    })
 }
 
 pub struct Host {
@@ -195,6 +236,11 @@ impl Host {
     pub fn pause(&mut self) {
         self.check_thread();
         self.paused = true;
+        // A finger that is down now may lift while paused with nobody to tell us: cancel
+        // every finger (processed in the first frame after resume).
+        if self.started && !self.stopped {
+            self.player.touch(TouchPhase::Cancel, 0, 0.0, 0.0);
+        }
         self.flush_saves();
     }
 
@@ -205,11 +251,39 @@ impl Host {
         self.reset_timing();
     }
 
-    /// Back gesture or key. Placeholder until input (M8): games do not handle it yet, so the
-    /// activity closes (`false` = not handled).
+    /// A touch from `GameView.onTouchEvent`: `phase` is one of the `TOUCH_*` codes,
+    /// `x`/`y` are view pixels (the view covers the surface). Ignored while no game runs.
+    pub fn touch(&mut self, phase: i32, id: i32, x: f32, y: f32) {
+        self.check_thread();
+        let Some(phase) = touch_phase(phase) else {
+            return;
+        };
+        if self.started && !self.stopped {
+            self.player
+                .touch(phase, i64::from(id), f64::from(x), f64::from(y));
+        }
+    }
+
+    /// A key went down (`KeyEvent.getKeyCode()`); keys without a name are ignored.
+    pub fn key(&mut self, key_code: i32) {
+        self.check_thread();
+        if let (Some(name), true) = (key_name(key_code), self.started && !self.stopped) {
+            self.player.key(name);
+        }
+    }
+
+    /// Back gesture or key. While the game runs it gets a `"back"` key event in the next
+    /// frame (`input(event)` and `func back()`); the game never ends by itself (it calls
+    /// `game.exit`), and this returns `true` so the system does not finish the activity.
+    /// Without a running game (not started yet, or stopped by an error) it returns `false`
+    /// and the activity closes at once.
     pub fn back(&mut self) -> bool {
         self.check_thread();
-        false
+        if !self.started || self.stopped {
+            return false;
+        }
+        self.player.key(KEY_BACK);
+        true
     }
 
     /// The activity is destroyed. GL objects are not deleted: the context may not be
@@ -338,6 +412,21 @@ mod tests {
     }
 
     #[test]
+    fn pause_cancels_every_finger() {
+        let (mut h, out) = host("func update(dt)\n    print(touch.pressed)\nend\n", false);
+        let t0 = Instant::now();
+        h.surface_changed(720, 1280);
+        h.touch(0, 0, 100.0, 100.0);
+        h.draw_frame(t0);
+        h.pause();
+        h.resume();
+        h.draw_frame(t0 + Duration::from_secs(1));
+        h.player.game_mut().vm().flush_output();
+        assert_eq!(*out.0.borrow(), "true\nfalse\n");
+        assert!(h.destroy().is_empty());
+    }
+
+    #[test]
     fn pause_stops_game_time_and_resume_resets_dt() {
         let (mut h, out) = host("func update(dt)\n    print(dt)\nend\n", false);
         let t0 = Instant::now();
@@ -350,7 +439,6 @@ mod tests {
         h.player.game_mut().vm().flush_output();
         // The frame while paused did not run; the first frame after resume has dt 0.
         assert_eq!(*out.0.borrow(), "0.0\n0.0\n");
-        assert!(!h.back());
         assert!(h.destroy().is_empty());
     }
 
@@ -382,6 +470,63 @@ mod tests {
         let (mut h, _) = host("game.exit\n", false);
         h.surface_changed(720, 1280);
         assert_eq!(h.draw_frame(Instant::now()), FrameStatus::Exit);
+    }
+
+    #[test]
+    fn touches_keys_and_back() {
+        let (mut h, out) = host(
+            "create.Square(\"B\", 0, 0, 100, 100)\nfunc pressed(\"B\")\n    print(\"pressed\", event.id)\nend\n\
+             func input(event)\n    if event.type == \"key\" then\n        print(event.key)\n    end\nend\n\
+             func back()\n    print(\"back()\")\nend\n",
+            false,
+        );
+        // Before the game starts, touches and Back do nothing (Back closes at once).
+        h.touch(TOUCH_DOWN, 0, 640.0, 360.0);
+        assert!(!h.back());
+        h.surface_changed(1280, 720);
+        let t0 = Instant::now();
+        // Landscape 1280×720 showing a portrait design with `expand`: the center pixel is
+        // the game's center.
+        h.touch(TOUCH_DOWN, 5, 640.0, 360.0);
+        h.touch(99, 5, 0.0, 0.0); // unknown phase: ignored
+        h.key(21); // DPAD_LEFT
+        h.key(3); // HOME: no name, ignored
+        assert_eq!(h.draw_frame(t0), FrameStatus::Running);
+        h.touch(TOUCH_UP, 5, 640.0, 360.0);
+        // The game runs, so the system must not finish the activity.
+        assert!(h.back());
+        assert_eq!(h.draw_frame(t0), FrameStatus::Running);
+        h.player.game_mut().vm().flush_output();
+        assert_eq!(*out.0.borrow(), "pressed 5\nleft\nback\nback()\n");
+
+        // A game without func back() ignores Back, but still owns it.
+        let (mut h, _) = host("print(1)\n", false);
+        h.surface_changed(720, 1280);
+        assert!(h.back());
+        assert_eq!(h.draw_frame(Instant::now()), FrameStatus::Running);
+        // func back() with game.exit ends the game.
+        let (mut h, _) = host("func back()\n    game.exit\nend\n", false);
+        h.surface_changed(720, 1280);
+        assert!(h.back());
+        assert_eq!(h.draw_frame(Instant::now()), FrameStatus::Exit);
+        // A stopped game cannot answer: the activity closes at once.
+        let (mut h, _) = host("func (\n", true);
+        h.surface_changed(720, 1280);
+        assert!(!h.back());
+    }
+
+    #[test]
+    fn android_key_names() {
+        assert_eq!(key_name(7), Some("0"));
+        assert_eq!(key_name(16), Some("9"));
+        assert_eq!(key_name(29), Some("a"));
+        assert_eq!(key_name(54), Some("z"));
+        assert_eq!(key_name(62), Some("space"));
+        assert_eq!(key_name(22), Some("right"));
+        assert_eq!(key_name(4), None); // BACK goes through back()
+        assert_eq!(key_name(-1), None);
+        assert_eq!(touch_phase(TOUCH_CANCEL), Some(TouchPhase::Cancel));
+        assert_eq!(touch_phase(4), None);
     }
 
     #[test]

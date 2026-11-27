@@ -5,6 +5,8 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.os.Build
 import android.util.Log
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import java.util.concurrent.CountDownLatch
@@ -39,9 +41,70 @@ class GameView(
         preserveEGLContextOnPause = true
         setRenderer(this)
         renderMode = RENDERMODE_CONTINUOUSLY
-        // Back, and keys later (M8), come to the view.
+        // Keys (keyboards, gamepads) come to the focused view.
         isFocusable = true
         isFocusableInTouchMode = true
+    }
+
+    // ---- input (UI thread → GL thread) ---------------------------------------------------------
+
+    /**
+     * Passes each changed pointer to the game on the GL thread (docs/ARCHITECTURE.md §10):
+     * DOWN/POINTER_DOWN and UP/POINTER_UP for the pointer of the action, MOVE for every
+     * pointer (the latest sample; historical samples are not used in v1), CANCEL lifts all.
+     * The event is recycled after this returns, so its values are copied first.
+     */
+    @SuppressLint("ClickableViewAccessibility") // a game surface has no click semantics
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val phase = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> NativeBridge.TOUCH_DOWN
+            MotionEvent.ACTION_MOVE -> NativeBridge.TOUCH_MOVE
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> NativeBridge.TOUCH_UP
+            MotionEvent.ACTION_CANCEL -> NativeBridge.TOUCH_CANCEL
+            else -> return super.onTouchEvent(event)
+        }
+        val indices = if (phase == NativeBridge.TOUCH_MOVE) {
+            0 until event.pointerCount
+        } else {
+            event.actionIndex..event.actionIndex
+        }
+        val count = indices.count()
+        val ids = IntArray(count)
+        val xs = FloatArray(count)
+        val ys = FloatArray(count)
+        for ((n, i) in indices.withIndex()) {
+            ids[n] = event.getPointerId(i)
+            xs[n] = event.getX(i)
+            ys[n] = event.getY(i)
+        }
+        queueEvent {
+            if (handle != 0L) {
+                for (n in 0 until count) NativeBridge.touch(handle, phase, ids[n], xs[n], ys[n])
+            }
+        }
+        return true
+    }
+
+    /** Keyboard and gamepad keys the engine has names for (Back has its own path). */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!isGameKey(keyCode)) return super.onKeyDown(keyCode, event)
+        if (event.repeatCount == 0) {
+            queueEvent { if (handle != 0L) NativeBridge.key(handle, keyCode) }
+        }
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        if (isGameKey(keyCode)) true else super.onKeyUp(keyCode, event)
+
+    /** Mirrors `key_name` in murka-android's host.rs; volume, Back, Home stay with the system. */
+    private fun isGameKey(keyCode: Int): Boolean = when (keyCode) {
+        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9,
+        in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z,
+        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER -> true
+        else -> false
     }
 
     // ---- GLSurfaceView.Renderer (GL thread) --------------------------------------------------
@@ -128,7 +191,10 @@ class GameView(
         queueEvent { if (handle != 0L) NativeBridge.resume(handle) }
     }
 
-    /** Back: the game may use it (M8); otherwise the activity closes. */
+    /**
+     * Back: a running game gets it in its next frame (`func back()`) and quits only through
+     * `game.exit` (FRAME_EXIT); without a running game the activity closes now.
+     */
     fun backPressed() {
         queueEvent {
             val handled = handle != 0L && NativeBridge.back(handle)

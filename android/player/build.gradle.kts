@@ -5,6 +5,8 @@
 //
 // The packed game defaults to engine/examples/hello; another one with
 //   ./gradlew :player:assembleDebug -Pmurka.game=/path/to/project
+// (a relative path is relative to android/, where gradlew runs:
+//   -Pmurka.game=../engine/tests/projects/two-buttons)
 
 import java.io.File
 
@@ -13,7 +15,7 @@ plugins {
 }
 
 val gameDir: File = (findProperty("murka.game") as String?)
-    ?.let { file(it) }
+    ?.let { rootProject.file(it) }
     ?: rootProject.file("../engine/examples/hello")
 
 /** A few manifest values, read from project.mproj at configuration time. */

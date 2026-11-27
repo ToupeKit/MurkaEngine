@@ -507,6 +507,13 @@ Fingers are numbered in the order they touched the screen; `touch[i].id` stays t
 finger is down. Multitouch is **on by default** (E11); `game.multitouch = false` makes the game see
 only one finger.
 
+[M8] Positions are **world** coordinates (through the camera, like objects); with the camera at
+rest they are also the coordinates of `fixed` objects. With no finger down, `touch.pressed` is
+`false`, `touch.count` is 0, `touch.id` is `nil`, and `touch.x`/`touch.y` keep the last position
+of the first finger (0, 0 before the first touch). `touch[i]` is `nil` when fewer fingers are down;
+`touch[i]` (and `event.touch`) is a snapshot: a stored `f = touch[0]` does not follow the finger.
+Details in §22.3.
+
 ### 6.9 `screen` [M6; Android values M7]
 
 `screen.width`, `screen.height` (visible game area in game pixels), `screen.orientation`
@@ -575,6 +582,7 @@ func collision.class("Player", "Enemy")   # an object of class Player touched on
 | `hold` | **once per physics step (60 times a second on every phone)** while a finger is on the object; so `x -= 5` in `hold` moves 300 pixels per second on any screen |
 | `released` | the finger that was on the object lifts or slides off it |
 | `collision` | two objects start touching (physics objects only, §10) |
+| `back` | the Android Back button (desktop: Backspace). **No name and no `event`:** `func back()`, top level of the scene script or of an imported file only (not in classes). Back never closes the game by itself: write `func back() game.exit end` to quit (§22.3) |
 
 Where handlers can be written and what they mean:
 
@@ -604,16 +612,23 @@ Details:
   that file is loaded.
 - A finger never presses two objects at once; with multitouch each finger works independently, so
   `hold("Left")` and `pressed("Right")` work at the same time (your question 7 example).
+- [M8] How "on the object" is decided (shapes, rotation, `alpha`, sliding off, several fingers on
+  one object) is in §22.3.
 
 ### 7.2 Callbacks (from the project brief)
 
 Inside a class (and at the top level of a scene script, for the whole scene):
 `ready()`, `update(dt)`, `physicsUpdate(dt)` (camelCase, E5), `draw()` (§6.6), `input(event)` — all
 optional. `input(event)` receives raw events (`event.type` is `"down"`, `"move"`, `"up"`, `"key"`;
-`event.x`, `event.y`, `event.id`, `event.key`; the Android Back button is `event.key == "back"`).
+`event.x`, `event.y`, `event.id`, `event.key`; the Android Back button is `event.key == "back"`, for information only: reading it changes
+nothing, see `func back()` in §7.1 and §22.3).
 A callback named like a built-in (`draw`, `input`) never hides that built-in (§20 L16): inside
 `func draw()`, `draw.rect` is the module; inside `func input(event)`, nothing changes for the
 prelude `input()`. [M5, draw M6, input M8]
+
+[M8] `input(event)` also has `event.touch` (the finger) and `event.object` is `nil`. It may not
+`wait`. Keys are only key presses (no key-up events, no repeats). **Back:** the game
+never closes on Back by itself; it runs `func back()` if the game defines one (see §22.3).
 
 ### 7.3 Grammar (for the coder)
 
@@ -1209,11 +1224,12 @@ Choices made while connecting MurkaPL to the headless engine, where this documen
   steps; `color.smooth = r, g, b, seconds` keeps the alpha; a time of 0 sets the value at once.
 - **Saves** are kept in `<save_dir>/save.msav`; `murka run --headless` keeps them in memory
   unless `--save-dir` is given.
-- **Until touch input (M8)** tests inject presses by object name (`Game::press`, `release`,
-  `tap`): `pressed`/`released` run in the input phase, `hold` once per physics step while
-  pressed; `event.touch` is `nil`. Handlers run for the oldest object of the name.
-- **Stubs**: `jump`, `isTouching`, `isGrounded` (M10), `load.audio`/`audio` (M11), `touch`
-  (M8), `device`/`hardware` (M7) and `create.Animation`/`obj.animation` (M12) raise "... not
+- **Tests inject presses by object name** (`Game::press`, `release`, `tap`; kept after M8,
+  which added real touches): `pressed`/`released` run in the input phase, `hold` once per
+  physics step while pressed; `event.touch` is `nil`; no hit testing. Handlers run for the
+  oldest object of the name.
+- **Stubs**: `jump`, `isTouching`, `isGrounded` (M10), `load.audio`/`audio` (M11),
+  `device`/`hardware` (M7) and `create.Animation`/`obj.animation` (M12) raise "... not
   available yet (Mx)" (`camera.follow` works since M6); `move(dx, dy)` moves without
   collisions until M10; the `camera` module works on the scene's first `Camera` node (one is
   added when a script sets something).
@@ -1251,6 +1267,86 @@ Choices made for drawing, the camera and the screen, where this document left a 
   (M9).
 - **Order and spaces** are as in §5.1 and §6.6; `fixed` objects and `draw.fixed` drawings use
   the coordinates of an unmoved camera at zoom 1.
+
+## 22.3 Implementation notes (M8)
+
+Choices made for touches and keys, where this document left a gap (open questions for the user
+are marked **open**):
+
+- **Coordinates.** `touch.x`/`touch.y`, `touch[i].x`/`.y`, `event.touch.x`/`.y` and `event.x`/
+  `.y` are world coordinates (through the camera and `camera.zoom`), so `Player.x = touch.x`
+  works with a moving camera. The engine maps the finger with the camera of the frame the
+  player saw. `fixed` objects are hit in screen coordinates (an unmoved camera at zoom 1).
+  **Open:** a way to read the screen position (`touch.screenX`?) for `fixed` interfaces under a
+  moving camera.
+- **No finger down.** `touch.pressed` `false`, `touch.count` 0, `touch.id` `nil`, `touch.x`/
+  `touch.y` the last position of the first finger (0, 0 before any touch), `touch[i]` `nil`.
+  `touch[i]` needs a whole number (`touch["a"]` is an error); a negative or too large index
+  is `nil`. `touch[i]` and `event.touch` are snapshots with `x`, `y`, `id`.
+- **Ids.** `id` is the platform's pointer id (Android's, 0 for the desktop mouse); it stays the
+  same while the finger is down and may be reused by a later finger.
+- **What a finger presses.** On touch down, the topmost object under the finger that has a
+  press handler (`pressed`, `hold` or `released`, for its name or in its class) is pressed;
+  objects without one let the touch through. Topmost = the drawing order reversed: `fixed`
+  objects first, newer above older, children above their parent. An object is under the
+  finger when the finger is inside its shape as drawn: its size times `scale`, turned by
+  `rotation` (also of its parents), rounded corners (`rounding`; for pictures the larger of
+  `rounding` and `texture.rounding`), a circle for `create.Circle` objects without a
+  texture. `texture.scale` does not grow the area (it does not grow the object either).
+  `alpha` does not matter: an invisible object still takes touches (a hidden touch zone).
+  Objects that draw nothing (a class object without texture or shape) use their size
+  (100×100 by default). `Text` objects use their size until texts are measured (M9).
+- **Hold and release (as §7.1 says).** `hold` runs once per physics step while the finger is on
+  the object; `released` runs when the finger lifts **or is no longer on the object** (it slid
+  off, or the object moved away from under it, checked every frame), and then the finger
+  presses nothing more until it lifts and goes down again. So a drag that is faster than the
+  object follows releases it. **Open:** keep the object until the finger lifts instead (most
+  engines do this for drags)?
+- **Several fingers.** Each finger presses on its own (`pressed` once per finger). Two
+  fingers on one object run its `hold` once per step, not twice. `game.multitouch = false`:
+  a finger that goes down while another is down is ignored until it lifts (also its lift);
+  switching multitouch off while fingers are down lifts all but the first.
+- **Shared names.** The pressed object is `event.object`; handlers for its name run for it
+  alone, so each object of a shared name reacts for itself.
+- **Pause and scenes.** Touch handlers and `input(event)` run while `game.paused` (§6.11), and
+  `hold` keeps running every step. A scene switch lets go of every object; a finger still
+  down presses nothing in the new scene until it lifts.
+- **Quick taps.** All events of a frame are processed before any handler runs, so inside
+  `pressed` for a quick tap `touch.*` reflects the **end** of the frame (the finger may
+  already be lifted: `touch.pressed` is `false`). Use `event.touch` (or `event.x`/`event.y`)
+  for the press point.
+- **`game.timeScale = 0`** gives no `hold` (the physics steps have no time), unlike
+  `game.paused`, where `hold` keeps running.
+- **Letterbox bars.** With `stretch: "keep"` a new touch that lands in a bar (outside the game
+  screen) is ignored entirely: it presses nothing and reaches no `touch.*` or `input(event)`.
+  A finger that went down on the screen keeps tracking when it slides onto a bar.
+- **Input flood.** A host that queues more than 4096 events without a frame never loses a
+  down, up or cancel; moves of one finger are merged (the latest wins).
+- **Cancel.** When the system takes the gesture (Android `ACTION_CANCEL`) every finger lifts:
+  `released` and `input(event)` with `event.type == "up"`.
+- **`input(event)`** runs for every event, the scene script first, then objects in tree order,
+  after the `pressed`/`released` handlers of the same event. `event.type` is `"down"`,
+  `"move"`, `"up"` or `"key"`; `event.x`, `event.y`, `event.id`, `event.touch` for touches;
+  `event.key` for keys; `event.object` is `nil`. `wait` is an error there.
+- **Keys.** Key presses only (no key-up, no repeats): `"back"`, `"left"`, `"right"`, `"up"`,
+  `"down"`, `"space"`, `"enter"`, `"a"`–`"z"`, `"0"`–`"9"`. Desktop: Backspace is Back, Esc
+  still closes the window. Android: hardware keyboards and gamepads (D-pad, letters, digits,
+  space, enter); volume and the system keys stay with the system.
+- **Back** (user's decision): Back **never closes the game by default**. If the game defines a
+  top-level `func back() ... end` (in the scene script or in any imported file; every such
+  function runs, imported files in path order; classes cannot define it), Back calls it; to
+  quit write `func back() game.exit end`. `back` takes no name and no parameters: `func
+  back("A")` is the compile error "back() takes no name: write func back()", `func
+  back(event)` is "back() takes no arguments: write func back()". `input(event)` still gets
+  the key event (`event.key == "back"`) first, for information; reading `event.key` changes
+  nothing. `back()` runs on a fiber, so `wait` works inside it. Exception: when no game runs
+  (not started, or stopped by an error) Back closes the activity, so the user is never stuck;
+  the app stays leavable through Home and recents. Desktop: Backspace is Back, Esc quits the
+  window (developer convenience).
+- **Safe area.** Not available to scripts yet (no API in this document); the game is drawn over
+  the whole screen, cutouts included. **Open:** `screen.safeArea` or similar.
+- **Tests and `murka run --input FILE`** (`ARCHITECTURE.md` §14) inject fingers in screen
+  coordinates; `Game::press`/`tap` by name still work.
 
 ## 23. Rejected alternatives
 

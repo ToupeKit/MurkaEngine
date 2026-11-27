@@ -242,8 +242,9 @@ may run on any Kotlin thread (the editor calls them from a background dispatcher
 dt = min(real_dt, 0.1 s)                       # no giant steps after a pause or a hitch
 
 1. INPUT     update input state from the event queue;
-             for each event: call input(event) on nodes in REVERSE tree order
-             (topmost-drawn first) until one marks it handled (API for that: pending)
+             for each event: pressed/released handlers, then input(event): the scene
+             script first, then nodes in tree order (M8: every callback gets every
+             event; there is no "handled" flag, see section 10)
 
 2. PHYSICS   accumulator += dt
              while accumulator >= fixed_dt and steps < max_steps (5):
@@ -566,8 +567,9 @@ exercised on desktop by a `--simulate-context-loss` debug key for testing.
     (after stretch) and, derived from it, world coordinates (through the camera), and pressure.
     Multitouch is native: each finger is its own pointer id. `Cancel` (e.g. the system takes over
     the gesture) cancels all active touches.
-  - Key events: keyboard keys on desktop, hardware keys on Android, and **Back**. If no script
-    handles Back, the player finishes (returns to the editor for editor runs).
+  - Key events: keyboard keys on desktop, hardware keys on Android, and **Back**. Back never
+    closes a running game by itself: it runs the scripts' top-level `func back()` (the game quits
+    with `game.exit` there); without a running game the player finishes at once.
   - Android `MotionEvent` batches: v1 uses the latest sample of each pointer per event; historical
     samples can be added later for drawing-style games.
 - **Desktop emulation**: left mouse button acts as touch pointer 0 (down/move/up). Holding a
@@ -577,6 +579,35 @@ exercised on desktop by a `--simulate-context-loss` debug key for testing.
   object and polling functions are **pending the user's examples**. Draft: `docs/engine-api.md`
   §6.8 (`touch.x`, `touch[i]`, `game.multitouch`) and §7 (`pressed`/`hold`/`released` handlers).
 - Text input (soft keyboard) is not in v1.
+- **Implemented (M8, `murka-core::input` + `script/hooks.rs`):**
+  - Hosts push `RawInput` into `World::input` (`Game::touch` in surface pixels, top-left
+    origin, y down; `Game::touch_at` in screen game coordinates for tests and
+    `murka run --input`; `Game::key(name)`). Phase 1 of the frame (`InputState::process`)
+    maps positions through `view::fit` (stretch mode) and the camera **of the last drawn
+    frame** (`ViewMapping`, the inverse of the renderer's projection), keeps the fingers in
+    down order (`touch[0]` = oldest still down), turns `Cancel` and lost `Up`s into `Up`s,
+    and applies `game.multitouch = false` (a finger that goes down while another is down is
+    ignored until it lifts). The queue is bounded (4096 events per frame).
+  - Hit testing (`input::objects_under`) walks the tree like `build_draw_list` and tests each
+    object's shape in its own rotated/scaled frame (rectangles with rounded corners, circles
+    for `Circle` shapes without a texture; `alpha` does not matter; `fixed` objects in screen
+    coordinates, others in world coordinates), topmost first (`fixed` above all, newer above
+    older). The bindings take the first object that has a press handler.
+  - A finger is **on** the object it pressed until it lifts or is no longer inside it (it
+    slid off, or the object moved away): then `released` runs. A finger never presses a
+    second object. `hold` runs once per fixed step for each object with a finger on it (also
+    while paused). Scene switches let go of every object.
+  - `input(event)` runs for every event (touch down/move/up and keys), the scene script
+    first, then objects in tree order; there is no "handled" flag that stops it. A Back key
+    also runs the top-level `func back()` of the scene script and imported files (on a fiber,
+    after `input(event)`); `event.key` reads change nothing. Esc quits the desktop window.
+  - Desktop: left mouse = finger 0, Ctrl at press adds finger 1 mirrored around the window
+    center, touch screens pass their fingers (ids from 16), Backspace = Back, arrows/space/
+    enter/letters/digits are keys (presses only, no repeats, no key-up events in v1).
+  - Android: `GameView.onTouchEvent` sends the action's pointer for DOWN/POINTER_DOWN and
+    UP/POINTER_UP, every pointer's latest sample for MOVE (no historical samples), CANCEL;
+    copied on the UI thread, sent to `NativeBridge.touch` on the GL thread with
+    `queueEvent`. Keys go to `NativeBridge.key` (key codes mapped to names in Rust).
 
 ---
 
@@ -788,9 +819,15 @@ layout direction. Native libraries are stored uncompressed and 16 KB-aligned
   (throws on a broken package), `orientation(h) -> Int`, `fpsLimit(h) -> Int`,
   `surfaceCreated(h)`, `surfaceChanged(h, w, h)`, `surfaceDestroyed(h)`,
   `drawFrame(h) -> Int` (0 running, 1 `game.exit`, 2 stopped by an error), `pause(h)`,
-  `resume(h)`, `back(h) -> Boolean` (placeholder until M8: never handled), `destroy(h)`. All are
+  `resume(h)`, `back(h) -> Boolean`, `destroy(h)`. All are
   called on the GL thread, `create` included (in the first `onSurfaceCreated`); the UI thread
-  uses `queueEvent`. Still to come: `touch(...)`, `key(...)`, insets (M8).
+  uses `queueEvent`. **M8:** `touch(h, phase, pointerId, x, y)` (phase 0 down, 1 move, 2 up,
+  3 cancel; view pixels), `key(h, keyCode)` (Android key codes; Rust maps digits, letters,
+  D-pad, space and enter to names, others are ignored), and `back(h)` now queues a `"back"`
+  key for the next frame (which runs `func back()`) and returns `true` while a game runs
+  (the system must not finish the activity; the game quits only through `game.exit`), `false` without a running game (not started, or
+  stopped by an error), and the activity finishes at once. Safe-area insets are not passed
+  to the engine: `engine-api.md` has no API for them yet (the game draws over the cutout).
 - The platform-independent part (`murka-android/src/host.rs`: start on the first surface size,
   pause/resume, error stop, `game.fpsLimit` pacing, log collection) is unit-tested on the
   desktop; `cfg(target_os = "android")` guards only the JNI/NDK layer.
@@ -820,7 +857,7 @@ layout direction. Native libraries are stored uncompressed and 16 KB-aligned
 | `onSurfaceChanged` | resize: recompute stretch and viewport; the first call starts the game (scripts see the real `screen.width/height`) |
 | `surfaceDestroyed` | `queueEvent(surfaceDestroyed)` before `GLSurfaceView` releases the EGL surface (the context is kept when the driver allows) |
 | `onDrawFrame` | sleep if `game.fpsLimit` says the frame is not due; update + draw; result 1 → `finish()`, 2 → `RENDERMODE_WHEN_DIRTY`; on Android 11+ `Surface.setFrameRate(fpsLimit)` hints the display mode (a 120 Hz panel may drop to 60 Hz) |
-| Back | Android 13+: `OnBackInvokedCallback` (required: with targetSdk 36 on Android 16, `onBackPressed` and `KEYCODE_BACK` are not delivered); older: `onBackPressed`. Asks the game (`back`), otherwise `finish()` |
+| Back | Android 13+: `OnBackInvokedCallback` (required: with targetSdk 36 on Android 16, `onBackPressed` and `KEYCODE_BACK` are not delivered); older: `onBackPressed`. `back` gives it to the running game (`input(event)` with `event.key == "back"`, then the script's `func back()`) and returns true so the activity stays; the game closes only when `back()` calls `game.exit` (the next `drawFrame` returns 1 and the activity finishes); without a running game (not started, or stopped by an error) `finish()` at once; Home and recents always work |
 | `onDestroy` | `queueEvent(destroy)` and wait for it (2 s at most), so saves are on disk; GL objects are not deleted (no current context is guaranteed; they die with the context); for editor runs the `:game` process may exit afterwards |
 | process death in background | game restarts from the main scene next time; saves are on disk |
 
@@ -828,7 +865,8 @@ Window (M7): `FLAG_KEEP_SCREEN_ON`; immersive (`WindowInsetsController.hide(syst
 `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE` on Android 11+, `SYSTEM_UI_FLAG_IMMERSIVE_STICKY` and
 friends before, re-applied on focus); edge-to-edge and into display cutouts
 (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` on 11+, `SHORT_EDGES` on 9–10). The game is drawn over
-the whole surface; safe-area insets for scripts come with input (M8).
+the whole surface; safe-area insets for scripts are not passed yet (M8 skipped them: no
+script API asks for them; open question in `engine-api.md` §22.3).
 `screen.dpi` = the mean of `DisplayMetrics.xdpi/ydpi` (physical), or `densityDpi` when those are
 implausible (outside half to twice the bucket). `device.*`/`hardware.*` come from `Build`
 (`SOC_MODEL` on 12+, `HARDWARE` before) and `ActivityManager.MemoryInfo.totalMem`; `hardware.gpu`
@@ -906,6 +944,12 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
   framebuffer object, so it needs no window or display server (Mesa offers its software
   renderer as a device too). Exit code **3** means "no OpenGL available"; the renderer pixel
   tests (`murka-cli/tests/render_pixels.rs`) skip on it.
+- **Implemented (M8):** `--input FILE` for every `run` (window, `--headless`,
+  `--screenshot`): one action per line, `<frame> down|move|up|tap X Y [FINGER]`,
+  `<frame> cancel`, `<frame> key NAME` (`#` comments; frames count from 1 and the actions
+  of frame N are given right before it runs; X, Y in screen game coordinates, so a file
+  works with any `--size`; `tap` = down in that frame, up in the next). The window's mouse,
+  touch and keyboard mapping is in section 10.
 - Argument parsing is hand-written (a handful of flags; no `clap`).
 
 ---
@@ -1058,7 +1102,7 @@ has a concrete demo or test.
 | M5 | **Headless engine** (part A done: VFS, manifest, `.mscn` parse/write/instantiate, `SceneTree`, class registry, `DrawList`, frame loop and scene switching without scripts; part B done: MurkaPL bindings, script attachment, scene scripts, handlers, fibers, globals, `murka run --headless`, `murka check`): `SceneTree`, class registry (`GameObject`, `Text`, `Camera`, ranges), `.mscn` parse/write/instantiate, manifest (scene list), `DirVfs`, script attachment, scene scripts, object names index, `create`/`destroy`/`find`, globals across scene switches, fiber scheduling, handler tables, `game.paused`/`timeScale`, frame loop with callbacks, `murka run --headless`, `murka check`. | Fixture projects (incl. the user's two-button example without input) run N frames with expected output and DrawList snapshots. |
 | M6 | **Desktop window and objects** (done): winit/glutin, `murka-render` (batcher, textures, premultiplied alpha), `GameObject` drawing (shapes, textures, alpha, color, rounding, `fixed`), `camera` module, stretch modes, per-frame `draw()` with `draw.*`, `screen.*`; `murka run --screenshot` for tests without a display. | `murka run examples/hello` shows objects moved by a script, in GL 3.3 and `--gles`. |
 | M7 | **Android bring-up** (built; device checks pending): `murka-android`, Gradle `player-core` + `player`, GLSurfaceView, `ApkAssetVfs`, GL loader, lifecycle, context loss, logcat, `device.*`/`hardware.*`/`screen.dpi`, `game.fpsLimit`. | The same example runs on arm64-v8a and armeabi-v7a devices; survives pause/resume and rotation. |
-| M8 | **Input**: touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `touch` module, `pressed`/`hold`/`released` handlers, `input(event)`. | Two-button example on device; headless tests with injected touches. |
+| M8 | **Input** (built; device checks pending): touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `touch` module, `pressed`/`hold`/`released` handlers, `input(event)`, `murka run --input`. | Two-button example on device; headless tests with injected touches. |
 | M9 | **Text**: fontdue, glyph atlas, `Text` objects, `load.font`, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
 | M10 | **Physics**: `murka-box2d-sys` on all three targets, `murka-physics`, body types on `GameObject`, automatic rectangle shapes (circles for `create.Circle`), rounding, gravity percent, `jump`, `move` with collisions, `isTouching`, `isGrounded`/`groundCheck`, `collision` handlers, fixed-step sync, debug draw. (Exact texture outlines: right after v1, decision E10.) | Platformer example (jump on platforms) on device (both ABIs); headless physics tests. |
 | M11 | **Audio**: decoders, mixer, music streaming, cpal and AAudio backends, `load.audio`, `audio` module, named sounds. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |

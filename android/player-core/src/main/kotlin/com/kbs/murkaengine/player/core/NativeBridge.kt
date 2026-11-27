@@ -19,6 +19,12 @@ object NativeBridge {
     const val FRAME_EXIT = 1
     const val FRAME_STOPPED = 2
 
+    /** [touch] phases. */
+    const val TOUCH_DOWN = 0
+    const val TOUCH_MOVE = 1
+    const val TOUCH_UP = 2
+    const val TOUCH_CANCEL = 3
+
     /** [orientation] results. */
     const val ORIENTATION_PORTRAIT = 0
     const val ORIENTATION_LANDSCAPE = 1
@@ -55,7 +61,20 @@ object NativeBridge {
 
     @JvmStatic external fun resume(handle: Long)
 
-    /** Whether the game handled Back (until input arrives in M8: never). */
+    /**
+     * One pointer of a touch event: [phase] is a TOUCH_* constant, [id] the pointer id,
+     * [x]/[y] view pixels. The game sees it in its next frame.
+     */
+    @JvmStatic external fun touch(handle: Long, phase: Int, id: Int, x: Float, y: Float)
+
+    /** A key went down (`KeyEvent.getKeyCode()`); keys the engine has no name for are ignored. */
+    @JvmStatic external fun key(handle: Long, keyCode: Int)
+
+    /**
+     * Back: `true` while a game runs (it handles Back through `func back()`, or ignores
+     * it; the system must not finish the activity); `false` when no game runs, and the
+     * activity should close now.
+     */
     @JvmStatic external fun back(handle: Long): Boolean
 
     /** Flushes saves and frees the player; the handle is invalid afterwards. */

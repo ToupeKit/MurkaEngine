@@ -37,7 +37,9 @@ class PlayerOptions(
  *   them in `configChanges`); the surface just changes size. The orientation is locked to
  *   the project's (`display.orientation` in project.mproj) at run time as well, for hosts
  *   whose manifest cannot know it (the editor's game process).
- * - Back: the game is asked first (M8); otherwise the activity finishes.
+ * - Back: a running game gets it (`input(event)` key "back" and `func back()`) and never closes
+ *   by itself, only through `game.exit`; without a running game the activity finishes at once.
+ *   The app stays leavable through Home and recents.
  *
  * Apps declare it in their manifest with the fully qualified name
  * `com.kbs.murkaengine.player.core.PlayerActivity`. Intent extra [EXTRA_EDITOR_RUN] (Boolean)

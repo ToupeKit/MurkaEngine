@@ -26,6 +26,7 @@ use murka_lang::{Diagnostic, Severity, SourceMap, render_diagnostics};
 
 use crate::classdb::ClassRegistry;
 use crate::draw::{DrawColor, DrawHooks, DrawList, DrawSink, build_draw_list, global_position};
+use crate::input::{InputState, ViewMapping};
 use crate::manifest::{GameDefaults, MANIFEST_FILE, Manifest};
 use crate::node::{NodeKind, ObjectData, Shape, TextData};
 use crate::scene::{InstantiateOptions, SceneError, SceneLibrary, instantiate};
@@ -209,6 +210,8 @@ pub struct World {
     pub screen: ScreenInfo,
     /// What the game runs on (`device` and `hardware` modules); the host fills it in.
     pub device: DeviceInfo,
+    /// Touches and keys (`touch` module, `pressed`/`hold`/`released`, `input(event)`).
+    pub input: InputState,
     manifest: Manifest,
     vfs: Rc<dyn Vfs>,
     library: SceneLibrary,
@@ -313,6 +316,18 @@ impl World {
         let view = fit([d.width, d.height], [width, height], d.stretch);
         self.screen.surface = [width, height];
         self.screen.visible = view.visible;
+    }
+
+    /// Surface pixels ↔ game coordinates for the surface, the stretch mode and the camera
+    /// that was drawn last.
+    pub fn view_mapping(&self) -> ViewMapping {
+        let d = &self.manifest.display;
+        ViewMapping::new(
+            [d.width, d.height],
+            self.screen.surface,
+            d.stretch,
+            self.input.camera(),
+        )
     }
 
     /// The device's density (M7; desktop keeps the default).
@@ -521,8 +536,8 @@ fn camera_limits(c: &crate::node::CameraData) -> CameraLimits {
 
 /// Where the script layer plugs into the frame. All methods are optional.
 pub trait FrameHooks {
-    /// Phase 1: touch events → `pressed`/`released` handlers, `input(event)` (M8). Runs
-    /// while paused too.
+    /// Phase 1: this frame's events are in `world.input` (already mapped): `pressed`/
+    /// `released` handlers, `input(event)`. Runs while paused too.
     fn input(&mut self, _world: &mut World) {}
     /// Phase 2, every fixed step (also while paused): `hold` handlers.
     fn hold(&mut self, _world: &mut World, _dt: f64) {}
@@ -638,6 +653,7 @@ impl Engine {
                 textures: TextureStore::new(),
                 screen,
                 device: DeviceInfo::default(),
+                input: InputState::default(),
                 manifest,
                 vfs: Rc::from(vfs),
                 library: SceneLibrary::new(),
@@ -781,6 +797,9 @@ impl Engine {
         self.frames += 1;
 
         // 1. INPUT
+        let mapping = self.world.view_mapping();
+        let multitouch = self.world.game.multitouch;
+        self.world.input.process(&mapping, multitouch);
         hooks.input(&mut self.world);
 
         // 2. PHYSICS (fixed steps)
@@ -860,6 +879,8 @@ impl Engine {
             &mut self.draw_list,
         );
         self.apply_camera_limits();
+        // Touches of the next frame map through what this frame shows.
+        self.world.input.set_camera(self.draw_list.camera);
         Ok(&self.draw_list)
     }
 

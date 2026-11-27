@@ -5,6 +5,11 @@
 //!   and can be resized; the stretch mode decides what is shown.
 //! - Frames follow vsync, and `game.fpsLimit` when it is lower.
 //! - Esc or closing the window quits; so does `game.exit`.
+//! - Input (`ARCHITECTURE.md` §10): the left mouse button is finger 0 (moves only count
+//!   while it is down); holding Ctrl when it goes down adds finger 1 mirrored around the
+//!   window center, to try two fingers (pinches, two buttons at once). Touch screens send
+//!   their fingers as they are. Backspace is Android's Back (`"back"`); arrows, space,
+//!   enter, letters and digits are key events for `input(event)`.
 //! - A script error stops the game: the message goes to stderr, the last frame stays on
 //!   the screen and the title says so (an error screen comes with the editor).
 
@@ -18,16 +23,20 @@ use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::prelude::{GlSurface, NotCurrentGlContext};
 use glutin::surface::{Surface, SwapInterval, WindowSurface};
 use glutin_winit::{ApiPreference, DisplayBuilder, GlWindow};
+use murka_core::TouchPhase;
 use murka_runtime::{FrameClock, FramePacer, Player};
 use raw_window_handle::HasWindowHandle;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{
+    ElementState, KeyEvent, MouseButton, Touch, TouchPhase as WinitPhase, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::gpu::{GlApi, load_gl};
+use crate::input_file::InputScript;
 
 /// How the window is set up.
 pub struct WindowOptions {
@@ -37,6 +46,52 @@ pub struct WindowOptions {
     pub vsync: bool,
     /// Quit after this many frames (smoke tests).
     pub frames: Option<u64>,
+    /// `--input FILE`: scripted touches and keys by frame.
+    pub input: InputScript,
+}
+
+/// The pointer id of the mouse finger, and of the mirrored second finger (Ctrl).
+const MOUSE_FINGER: i64 = 0;
+const MIRROR_FINGER: i64 = 1;
+/// Touch-screen fingers get ids above the mouse's, so both can be used at once.
+const TOUCH_SCREEN_BASE: i64 = 16;
+
+/// The mouse as a finger.
+#[derive(Default)]
+struct Mouse {
+    cursor: Option<(f64, f64)>,
+    down: bool,
+    /// Ctrl was held when the button went down: a second, mirrored finger is down too.
+    mirrored: bool,
+    modifiers: ModifiersState,
+}
+
+/// A position mirrored around the center of a `size` surface.
+fn mirror((x, y): (f64, f64), size: [u32; 2]) -> (f64, f64) {
+    (f64::from(size[0]) - x, f64::from(size[1]) - y)
+}
+
+/// The key names of `input(event)` for keyboard keys (`None`: not passed on).
+fn key_name(key: &Key) -> Option<String> {
+    let name = match key {
+        Key::Named(NamedKey::Backspace) => murka_core::input::KEY_BACK,
+        Key::Named(NamedKey::ArrowLeft) => "left",
+        Key::Named(NamedKey::ArrowRight) => "right",
+        Key::Named(NamedKey::ArrowUp) => "up",
+        Key::Named(NamedKey::ArrowDown) => "down",
+        Key::Named(NamedKey::Space) => "space",
+        Key::Named(NamedKey::Enter) => "enter",
+        Key::Character(c) => {
+            let mut chars = c.chars();
+            let ch = chars.next()?.to_ascii_lowercase();
+            if chars.next().is_some() || !ch.is_ascii_alphanumeric() {
+                return None;
+            }
+            return Some(ch.to_string());
+        }
+        _ => return None,
+    };
+    Some(name.to_owned())
 }
 
 struct Gl {
@@ -53,6 +108,7 @@ struct App {
     clock: FrameClock,
     pacer: FramePacer,
     frames: u64,
+    mouse: Mouse,
     /// The game stopped with an error (the last frame stays visible).
     stopped: bool,
     exit_code: ExitCode,
@@ -75,6 +131,7 @@ pub fn run(player: Player, options: WindowOptions) -> ExitCode {
         clock: FrameClock::default(),
         pacer: FramePacer::new(),
         frames: 0,
+        mouse: Mouse::default(),
         stopped: false,
         exit_code: ExitCode::SUCCESS,
     };
@@ -195,6 +252,9 @@ impl App {
             let now = Instant::now();
             let dt = self.clock.tick(now);
             self.pacer.frame_started(now, self.player.fps_limit());
+            self.options
+                .input
+                .apply(self.frames + 1, self.player.game_mut());
             let result = self.player.update(dt);
             self.print_log();
             self.frames += 1;
@@ -223,6 +283,58 @@ impl App {
         if self.player.exit_requested() || done {
             self.quit(event_loop);
         }
+    }
+}
+
+impl App {
+    fn surface(&self) -> [u32; 2] {
+        self.player.surface_size()
+    }
+
+    /// The mouse finger (and its mirror) changes.
+    fn mouse_touch(&mut self, phase: TouchPhase) {
+        let Some(p) = self.mouse.cursor else { return };
+        self.player.touch(phase, MOUSE_FINGER, p.0, p.1);
+        if self.mouse.mirrored {
+            let m = mirror(p, self.surface());
+            self.player.touch(phase, MIRROR_FINGER, m.0, m.1);
+        }
+    }
+
+    fn mouse_button(&mut self, state: ElementState) {
+        match state {
+            ElementState::Pressed if !self.mouse.down => {
+                self.mouse.down = true;
+                self.mouse.mirrored = self.mouse.modifiers.control_key();
+                self.mouse_touch(TouchPhase::Down);
+            }
+            ElementState::Released if self.mouse.down => {
+                self.mouse_touch(TouchPhase::Up);
+                self.mouse.down = false;
+                self.mouse.mirrored = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// Focus lost (another window took the mouse): the fingers lift.
+    fn mouse_cancel(&mut self) {
+        if self.mouse.down {
+            self.mouse_touch(TouchPhase::Up);
+            self.mouse.down = false;
+            self.mouse.mirrored = false;
+        }
+    }
+
+    fn screen_touch(&mut self, t: Touch) {
+        let phase = match t.phase {
+            WinitPhase::Started => TouchPhase::Down,
+            WinitPhase::Moved => TouchPhase::Move,
+            WinitPhase::Ended => TouchPhase::Up,
+            WinitPhase::Cancelled => TouchPhase::Cancel,
+        };
+        let id = i64::try_from(t.id).map_or(i64::MAX, |id| id.saturating_add(TOUCH_SCREEN_BASE));
+        self.player.touch(phase, id, t.location.x, t.location.y);
     }
 }
 
@@ -267,6 +379,34 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => self.quit(event_loop),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key,
+                        state: ElementState::Pressed,
+                        repeat: false,
+                        ..
+                    },
+                ..
+            } => {
+                if let Some(name) = key_name(&logical_key) {
+                    self.player.key(&name);
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => self.mouse.modifiers = m.state(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse.cursor = Some((position.x, position.y));
+                if self.mouse.down {
+                    self.mouse_touch(TouchPhase::Move);
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => self.mouse_button(state),
+            WindowEvent::Focused(false) => self.mouse_cancel(),
+            WindowEvent::Touch(t) => self.screen_touch(t),
             WindowEvent::Resized(size) => {
                 if let (Some(gl), Some(w), Some(h)) = (
                     &self.gl,
@@ -307,6 +447,24 @@ impl ApplicationHandler for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_and_mirrored_fingers() {
+        assert_eq!(
+            key_name(&Key::Named(NamedKey::Backspace)).as_deref(),
+            Some("back")
+        );
+        assert_eq!(
+            key_name(&Key::Named(NamedKey::ArrowLeft)).as_deref(),
+            Some("left")
+        );
+        assert_eq!(key_name(&Key::Character("A".into())).as_deref(), Some("a"));
+        assert_eq!(key_name(&Key::Character("7".into())).as_deref(), Some("7"));
+        assert_eq!(key_name(&Key::Character("ä".into())), None);
+        assert_eq!(key_name(&Key::Character(";".into())), None);
+        assert_eq!(key_name(&Key::Named(NamedKey::F1)), None);
+        assert_eq!(mirror((10.0, 20.0), [100, 50]), (90.0, 30.0));
+    }
 
     #[test]
     fn windows_fit_the_monitor() {

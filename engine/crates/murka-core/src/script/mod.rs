@@ -10,8 +10,9 @@
 //! - Engine modules (`create`, `destroy`, `find`, `load`, `save`, `scene`, `game`, `screen`,
 //!   `draw`, `camera`, ...) are singleton native objects. Parts of later milestones answer
 //!   with "not available yet (M…)" errors.
-//! - [`Game`] puts an [`Engine`] and the hooks together: start, frames, injected presses
-//!   (until touch input arrives in M8) and the error policy of `ARCHITECTURE.md` §6.4.
+//! - [`Game`] puts an [`Engine`] and the hooks together: start, frames, touches and keys
+//!   (M8), presses injected by object name (tests) and the error policy of
+//!   `ARCHITECTURE.md` §6.4.
 
 mod check;
 mod hooks;
@@ -30,6 +31,7 @@ use murka_lang::{FiberId, NativeClassId, OutputSink, RootHandle, Value, Vm};
 
 use crate::draw::{DrawCmd, DrawList};
 use crate::engine::{Engine, EngineError, FrameHooks, World};
+use crate::input::{Finger, PointerId, RawInput, TouchPhase, TouchPos};
 use crate::tree::NodeId;
 use crate::value::Color;
 use crate::vfs::{ResPath, Vfs};
@@ -47,6 +49,7 @@ pub(crate) mod callback {
     pub const UPDATE: u32 = 1 << 1;
     pub const PHYSICS_UPDATE: u32 = 1 << 2;
     pub const DRAW: u32 = 1 << 3;
+    pub const INPUT: u32 = 1 << 4;
     pub const PRESSED: u32 = 1 << 5;
     pub const HOLD: u32 = 1 << 6;
     pub const RELEASED: u32 = 1 << 7;
@@ -65,6 +68,7 @@ pub(crate) struct NativeIds {
     pub ground_check: NativeClassId,
     pub camera_limit: NativeClassId,
     pub event: NativeClassId,
+    pub touch: NativeClassId,
     pub maker: NativeClassId,
     pub class_factory: NativeClassId,
     pub shape_factory: NativeClassId,
@@ -115,10 +119,17 @@ pub(crate) struct DrawState {
     pub items: Vec<(bool, DrawCmd)>,
 }
 
-/// What an event object (`event` in handlers) describes.
+/// What an event object (`event` in handlers and `input(event)`) describes.
+#[derive(Default)]
 pub(crate) struct EventData {
     pub object: Option<NodeId>,
     pub other: Option<NodeId>,
+    /// The finger (`event.touch`, and `event.x`/`y`/`id`).
+    pub touch: Option<Finger>,
+    /// `event.type` of `input(event)`: "down", "move", "up", "key".
+    pub kind: Option<&'static str>,
+    /// `event.key` of a key event.
+    pub key: Option<String>,
 }
 
 /// The bindings' part of the [`World`].
@@ -137,6 +148,8 @@ pub struct ScriptState {
     pub(crate) fonts: Vec<ResPath>,
     pub(crate) colors: Slab<Color>,
     pub(crate) events: Slab<EventData>,
+    /// Fingers of `touch[i]` and `event.touch` (a snapshot each).
+    pub(crate) touches: Slab<Finger>,
     /// Class names reached through `create.class.<Name>` (a maker's handle is the index).
     pub(crate) makers: Vec<String>,
     pub(crate) tweens: Vec<Tween>,
@@ -282,9 +295,34 @@ impl Game {
         }
     }
 
-    /// A finger goes down on the (oldest) object named `name`: `pressed` handlers run in the
-    /// next frame's input phase and `hold` handlers run every physics step until
-    /// [`Game::release`]. Stands in for touch input until M8.
+    /// A touch in surface pixels (origin top-left, y down), as Android and the desktop
+    /// window report it. It is handled in the next frame's input phase.
+    pub fn touch(&mut self, phase: TouchPhase, id: PointerId, x: f64, y: f64) {
+        self.engine
+            .world
+            .input
+            .touch(phase, id, TouchPos::Surface([x, y]));
+    }
+
+    /// A touch in screen coordinates (game pixels, origin at the screen center, y up: where
+    /// `fixed` objects are, and the world with the camera at rest). For tests and
+    /// `murka run --input`.
+    pub fn touch_at(&mut self, phase: TouchPhase, id: PointerId, x: f64, y: f64) {
+        self.engine
+            .world
+            .input
+            .touch(phase, id, TouchPos::Screen([x, y]));
+    }
+
+    /// A key went down (`"back"`, `"left"`, `"space"`, ...); handled in the next frame.
+    /// `"back"` also runs the scripts' `func back()` (`engine-api.md` §22.3).
+    pub fn key(&mut self, name: &str) {
+        self.engine.world.input.push(RawInput::Key(name.to_owned()));
+    }
+
+    /// A finger goes down on the (oldest) object named `name`, without hit testing: `pressed`
+    /// handlers run in the next frame's input phase and `hold` handlers run every physics
+    /// step until [`Game::release`]. `event.touch` is `nil` (for tests).
     pub fn press(&mut self, name: &str) {
         self.hooks.inject(hooks::Injected::Press(name.to_owned()));
     }

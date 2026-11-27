@@ -11,11 +11,13 @@
 //! [`engine::FrameHooks`] where the MurkaPL bindings plug in). Part B: [`script`], the
 //! MurkaPL engine bindings ([`Game`], [`ScriptHooks`], [`check_project`]). M6: [`texture`]
 //! (PNG/JPEG decoding and the texture store) and [`view`] (stretch modes, camera limits).
+//! M8: [`input`] (touches, keys, hit testing).
 
 pub mod classdb;
 pub mod draw;
 pub mod engine;
 pub mod format;
+pub mod input;
 pub mod manifest;
 pub mod node;
 pub mod scene;
@@ -33,6 +35,7 @@ use murka_physics as _;
 pub use classdb::{ClassId, ClassRegistry, PropValue};
 pub use draw::{DrawCmd, DrawList};
 pub use engine::{DeviceInfo, Engine, EngineError, FrameHooks, NoHooks, World};
+pub use input::{InputEvent, PointerId, RawInput, TouchPhase, TouchPos};
 pub use manifest::Manifest;
 /// The script output sink of [`Game::set_output`] (hosts implement it).
 pub use murka_lang::OutputSink;

@@ -6,11 +6,12 @@
 //! Uses no platform APIs (no JNI, no winit): the desktop runner (`murka-cli`) and the
 //! Android library (`murka-android`) drive it the same way. Hosts read the log with
 //! [`Player::take_log`], set the device facts with [`Player::set_device`] and
-//! [`Player::set_dpi`], and set the script output with `game_mut().set_output`.
+//! [`Player::set_dpi`], and set the script output with `game_mut().set_output`; they pass
+//! touches and keys on with [`Player::touch`] and [`Player::key`].
 
 use std::time::{Duration, Instant};
 
-use murka_core::{DeviceInfo, Game, GameConfig, GameError, Vfs};
+use murka_core::{DeviceInfo, Game, GameConfig, GameError, PointerId, TouchPhase, Vfs};
 use murka_render::{RenderError, Renderer};
 
 pub use murka_render;
@@ -97,6 +98,17 @@ impl Player {
     pub fn surface_changed(&mut self, width: u32, height: u32) {
         self.surface = [width, height];
         self.game.engine.world.set_surface_size(width, height);
+    }
+
+    /// A touch in surface pixels (origin top-left, y down); handled in the next frame.
+    pub fn touch(&mut self, phase: TouchPhase, id: PointerId, x: f64, y: f64) {
+        self.game.touch(phase, id, x, y);
+    }
+
+    /// A key went down (`"back"`, `"left"`, ...); handled in the next frame. `"back"`
+    /// runs the game's `func back()`; it never ends the game by itself.
+    pub fn key(&mut self, name: &str) {
+        self.game.key(name);
     }
 
     /// The surface and its context are gone; GL objects died with the context.
@@ -291,6 +303,35 @@ mod tests {
         p.game_mut().vm().flush_output();
         assert_eq!(out.contents(), "2275.5555555555557\n");
         assert_eq!(p.fps_limit(), 60);
+        assert!(!p.exit_requested());
+    }
+
+    #[test]
+    fn player_passes_touches_and_keys_on() {
+        let vfs = MemoryVfs::new()
+            .with_file(
+                "project.mproj",
+                "mproj 1\nname = \"Demo\"\npackage = \"com.example.demo\"\nmainScene = \"Main\"\n\
+                 scenes = {Main: {script: res(\"main.murka\")}}\n",
+            )
+            .unwrap()
+            .with_file(
+                "main.murka",
+                "create.Square(\"B\", 0, 0, 100, 100)\nfunc pressed(\"B\")\n    print(touch.x, touch.y)\nend\n",
+            )
+            .unwrap();
+        let mut p = Player::open(Box::new(vfs), GameConfig::default()).unwrap();
+        let out = murka_lang::BufferSink::new();
+        p.game_mut().set_output(Box::new(out.clone()));
+        p.surface_changed(720, 1280);
+        p.start().unwrap();
+        // Pixel (370, 630) is game (10, 10): just right of and above the center.
+        p.touch(TouchPhase::Down, 0, 370.0, 630.0);
+        p.update(1.0 / 60.0).unwrap();
+        p.game_mut().vm().flush_output();
+        assert_eq!(out.contents(), "10.0 10.0\n");
+        p.key("back");
+        p.update(1.0 / 60.0).unwrap();
         assert!(!p.exit_requested());
     }
 }

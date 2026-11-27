@@ -1,7 +1,6 @@
 //! Engine modules for scripts (`docs/engine-api.md` §6, §8, §14, §15): `create`, `destroy`,
-//! `find`, `load`, `save`, `scene`, `game`, `screen`, `draw`, `camera`, and the modules of
-//! later milestones (`audio` M11, `touch` M8, `device`/`hardware` M7), which answer with a
-//! "not available yet" error. Also the prelude (`GameObject`, `Text`, `Camera`, `RGB`,
+//! `find`, `load`, `save`, `scene`, `game`, `screen`, `draw`, `camera`, `touch`, `device`,
+//! `hardware`, and `audio` (M11), which answers with a "not available yet" error. Also the prelude (`GameObject`, `Text`, `Camera`, `RGB`,
 //! `RGBA`, `dynamic`, `static`, `kinematic`), the smooth-change hook and the object-name
 //! hook.
 
@@ -606,6 +605,47 @@ fn game_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result<(
         _ => return Err(err(format!("game.{name} cannot be set to this value"))),
     }
     Ok(())
+}
+
+/// `touch.x`, `touch.y` (the first finger, or where it was last), `touch.pressed`,
+/// `touch.id` (`nil` while no finger is down), `touch.count` (`engine-api.md` §6.8).
+fn touch_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, RuntimeError> {
+    let _ = vm;
+    let input = &w.input;
+    let [x, y] = input.position();
+    Ok(match name {
+        "x" => Value::Float(x),
+        "y" => Value::Float(y),
+        "pressed" => Value::Bool(!input.fingers().is_empty()),
+        "id" => input
+            .fingers()
+            .first()
+            .map_or(Value::Nil, |f| Value::Int(f.id)),
+        "count" => Value::Int(i64::try_from(input.fingers().len()).unwrap_or(i64::MAX)),
+        other => return Err(err(format!("touch has no property '{other}'"))),
+    })
+}
+
+/// `touch[i]`: finger `i` (0 = the oldest still down), or `nil` when there are fewer.
+fn touch_index(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    _: NativeRef,
+    index: Value,
+) -> Result<Value, RuntimeError> {
+    let Value::Int(i) = index else {
+        return Err(err(format!(
+            "touch[...] needs a whole number (0 is the first finger), got {}",
+            vm.type_name(index)
+        )));
+    };
+    let finger = usize::try_from(i)
+        .ok()
+        .and_then(|i| w.input.fingers().get(i).copied());
+    match finger {
+        Some(f) => objects::touch_value(vm, w, f),
+        None => Ok(Value::Nil),
+    }
 }
 
 fn screen_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, RuntimeError> {
@@ -1302,9 +1342,10 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         set_member: Some(|_, _, _, _, _| Err(not_yet("sounds are", "M11"))),
         ..NativeHooks::default()
     });
-    let touch = later("touch").hooks(NativeHooks {
-        get_member: Some(|_, _, _, _| Err(not_yet("touch input is", "M8"))),
-        get_index: Some(|_, _, _, _| Err(not_yet("touch input is", "M8"))),
+    let touch = module_read_only!(NativeClassDesc::<World>::new("touch"), touch_get;
+        "x", "y", "pressed", "id", "count")
+    .hooks(NativeHooks {
+        get_index: Some(touch_index),
         ..NativeHooks::default()
     });
     let device = module_read_only!(NativeClassDesc::<World>::new("device"), device_get;

@@ -374,7 +374,6 @@ fn later_milestones_say_so() {
             "M10",
         ),
         ("load.audio(\"Jump\", \"jump.wav\")\n", "M11"),
-        ("print(touch.x)\n", "M8"),
         ("create.Animation(\"Run\", \"a.png\")\n", "M12"),
     ] {
         let e = script_error(code, 0);

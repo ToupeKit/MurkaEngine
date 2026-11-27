@@ -1,0 +1,42 @@
+import "helpers"
+
+var score = 0
+
+class Coin
+    func pressed()
+        score = score + 1
+        helpers.logLine(f"coin {name} score {score}")
+        destroy.object(self)
+    end
+end
+
+create.class.Coin("C1", -250, 400)
+create.class.Coin("C2", -150, 400)
+create.Square("Bad", 250, 400, 100, 100)
+create.Square("Hold", 0, -400, 200, 200)
+create.Square("Wait", 250, -400, 100, 100)
+
+func pressed("Bad")
+    var n = nil
+    print(n.x)
+end
+
+func hold("Hold")
+    print("hold", touch.count)
+end
+
+func released("Hold")
+    print("released Hold")
+end
+
+func pressed("Wait")
+    print("wait start")
+    wait(0.1)
+    print("wait end")
+end
+
+func input(event)
+    if event.type == "key" then
+        print("key", event.key)
+    end
+end

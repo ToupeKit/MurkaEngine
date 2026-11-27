@@ -10,7 +10,7 @@
 //! - Errors follow `ARCHITECTURE.md` §6.4: logged with their trace; with `stop_on_error` the
 //!   game stops at the first one, otherwise the failing call is skipped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use murka_lang::{
     FiberId, FiberOwner, FiberResult, RootHandle, ScriptError, Value, Vm, VmConfig,
@@ -18,12 +18,13 @@ use murka_lang::{
 };
 
 use super::loader::VfsLoader;
-use super::objects::{self, new_event, object_value, register_object};
+use super::objects::{self, new_event, new_event_with, object_value, register_object};
 use super::save::SaveStore;
 use super::values::from_data;
-use super::{DrawState, GameConfig, TweenTarget, callback, check, modules};
+use super::{DrawState, EventData, GameConfig, TweenTarget, callback, check, modules};
 use crate::draw::{DrawCmd, DrawSink};
 use crate::engine::{CurrentScene, FrameHooks, World};
+use crate::input::{self, Finger, InputEvent, KEY_BACK, PointerId};
 use crate::node::NodeKind;
 use crate::tree::{NodeId, SceneTree, ScriptSpec};
 
@@ -33,11 +34,17 @@ const NO_WAIT_PHYSICS: &str = "wait does not work in physicsUpdate(dt): it runs 
     step and must finish in that step; start waiting code from ready() or an event handler";
 const NO_WAIT_DRAW: &str = "wait does not work in draw(): it runs every frame while the frame \
     is drawn";
+const NO_WAIT_INPUT: &str = "wait does not work in input(event): it runs for every touch and \
+    key; start waiting code from an event handler like func pressed(\"Name\")";
+
+/// The press events: an object with a handler for one of them takes touches (§7.1).
+const PRESS_EVENTS: [&str; 3] = ["pressed", "hold", "released"];
+const PRESS_BITS: u32 = callback::PRESSED | callback::HOLD | callback::RELEASED;
 
 /// Slack for float error of the virtual clock (60 frames of 1/60 s wake a `wait(1)`).
 const CLOCK_EPSILON: f64 = 1e-9;
 
-/// Input that stands in for touches until M8.
+/// Presses injected by object name (tests; no hit testing, no finger).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Injected {
     Press(String),
@@ -60,9 +67,11 @@ pub struct ScriptHooks {
     /// The error that stopped the game (rendered).
     failed: Option<String>,
     errors: usize,
-    /// Names of objects a (simulated) finger is on.
+    /// Names of objects an injected press is on ([`super::Game::press`]).
     held: Vec<String>,
     queue: Vec<Injected>,
+    /// The object each finger is on (the one it pressed, until it lifts or slides off).
+    on_objects: Vec<(PointerId, NodeId)>,
     /// `draw()` output of this frame, per object and for the scene.
     drawn: HashMap<NodeId, Vec<(bool, DrawCmd)>>,
     scene_drawn: Vec<(bool, DrawCmd)>,
@@ -111,6 +120,7 @@ impl ScriptHooks {
             errors: 0,
             held: Vec::new(),
             queue: Vec::new(),
+            on_objects: Vec::new(),
             drawn: HashMap::new(),
             scene_drawn: Vec::new(),
         }
@@ -357,18 +367,34 @@ impl ScriptHooks {
 
     // ---- events ----------------------------------------------------------------------------
 
-    /// Runs the handlers of `event` for the object named `name`: its own callback method
-    /// (`func pressed()` in its class), the file handlers `func pressed("name")`, and the
-    /// class handlers `func pressed("name")` of every object (`engine-api.md` §7.1).
-    fn dispatch(&mut self, w: &mut World, event: &str, bit: u32, name: &str) {
+    /// Runs the handlers of `event` for the (oldest) object named `name`.
+    fn dispatch_name(&mut self, w: &mut World, event: &str, bit: u32, name: &str) {
+        if let Some(target) = modules::find_object(w, name) {
+            self.dispatch(w, event, bit, target, None);
+        }
+    }
+
+    /// Runs the handlers of `event` for object `target`: its own callback method (`func
+    /// pressed()` in its class), the file handlers `func pressed("name")` of its name, and
+    /// the class handlers `func pressed("name")` of every object (`engine-api.md` §7.1).
+    /// Objects sharing a name each react for themselves: `event.object` is `target`.
+    fn dispatch(
+        &mut self,
+        w: &mut World,
+        event: &str,
+        bit: u32,
+        target: NodeId,
+        finger: Option<Finger>,
+    ) {
         if !self.running() {
             return;
         }
-        let Some(target) = modules::find_object(w, name) else {
+        let Some(name) = w.tree.get(target).map(|n| n.name().to_owned()) else {
             return;
         };
+        let name = name.as_str();
         let made = object_value(&mut self.vm, w, target)
-            .and_then(|object| Ok((object, new_event(&mut self.vm, w, Some(target))?)));
+            .and_then(|object| Ok((object, new_event(&mut self.vm, w, Some(target), finger)?)));
         let (object, ev) = match made {
             Ok(v) => v,
             Err(e) => return self.report_text(w, format!("runtime error: {}", e.message)),
@@ -431,6 +457,193 @@ impl ScriptHooks {
         self.vm.unroot(ev_root);
     }
 
+    /// Names that some active press handler (`func pressed("A")`, `hold`, `released`) is
+    /// written for: in the loaded files (not other scenes' scripts) and in the classes of
+    /// the objects that exist.
+    fn press_names(&self, w: &World) -> HashSet<String> {
+        let mut names = HashSet::new();
+        let mut take = |h: &murka_lang::EventHandler| {
+            if PRESS_EVENTS.contains(&h.decl.event.as_str())
+                && h.decl.filter == murka_lang::HandlerFilter::Name
+            {
+                if let Some(f) = h.decl.filters.first() {
+                    names.insert(f.clone());
+                }
+            }
+        };
+        let current = w
+            .current_scene()
+            .and_then(|s| s.script.as_ref())
+            .map(|p| p.as_str().to_owned());
+        for (path, module) in self.vm.loaded_modules() {
+            if w.script.scene_scripts.contains_key(&path) && current.as_deref() != Some(&path) {
+                continue;
+            }
+            for h in self.vm.module_handlers(module) {
+                take(&h);
+            }
+        }
+        let mut seen: HashSet<String> = HashSet::new();
+        for entry in w.script.objects.values() {
+            let Some(class) = entry.class else { continue };
+            let Some(class_name) = self.vm.class_name(class) else {
+                continue;
+            };
+            if !seen.insert(class_name.to_owned()) {
+                continue;
+            }
+            for h in self.vm.class_handlers(class) {
+                take(&h);
+            }
+        }
+        names
+    }
+
+    /// Does object `id` take touches: does it have a press handler (`engine-api.md` §7.1:
+    /// objects without one do not block touches)?
+    fn pressable(&self, w: &World, id: NodeId, names: &HashSet<String>) -> bool {
+        let own = w
+            .script
+            .objects
+            .get(&id)
+            .is_some_and(|e| e.mask & PRESS_BITS != 0);
+        own || w.tree.get(id).is_some_and(|n| names.contains(n.name()))
+    }
+
+    /// The objects that define `input(event)`, in tree order (a snapshot for the frame:
+    /// objects made meanwhile join next frame, like other callbacks).
+    fn input_listeners(&self, w: &World) -> Vec<NodeId> {
+        w.tree
+            .tree_order()
+            .into_iter()
+            .filter(|id| {
+                w.script
+                    .objects
+                    .get(id)
+                    .is_some_and(|e| e.mask & callback::INPUT != 0)
+            })
+            .collect()
+    }
+
+    /// `input(event)` of the scene script, then of every listener.
+    fn run_input_callbacks(&mut self, w: &mut World, ev: &InputEvent, listeners: &[NodeId]) {
+        if !self.running() {
+            return;
+        }
+        let scene = self.scene_callback("input");
+        let objects: Vec<(NodeId, Value)> = listeners
+            .iter()
+            .filter_map(|&id| Some((id, self.vm.rooted(&w.script.objects.get(&id)?.root))))
+            .collect();
+        if scene.is_none() && objects.is_empty() {
+            return;
+        }
+        let data = EventData {
+            touch: ev.finger().copied(),
+            kind: Some(ev.kind()),
+            key: match ev {
+                InputEvent::Key(k) => Some(k.clone()),
+                _ => None,
+            },
+            ..EventData::default()
+        };
+        let event = match new_event_with(&mut self.vm, w, data) {
+            Ok(v) => v,
+            Err(e) => {
+                self.report_text(w, format!("runtime error: {}", e.message));
+                return;
+            }
+        };
+        let root = self.vm.root(event);
+        let args = [event];
+        if let Some(f) = scene {
+            self.call_no_wait(w, NO_WAIT_INPUT, |vm, w| vm.call(w, f, &args));
+        }
+        for (id, object) in objects {
+            if !self.running() {
+                break;
+            }
+            if !w.tree.is_alive(id) {
+                continue;
+            }
+            self.call_no_wait(w, NO_WAIT_INPUT, |vm, w| {
+                vm.call_method(w, object, "input", &args)
+            });
+        }
+        self.vm.unroot(root);
+    }
+
+    /// Back: runs the top-level `func back()` of the scene script and of every imported file
+    /// on a fiber each (so `wait` works). Without one, Back does nothing: the game never
+    /// closes by itself (`engine-api.md` §22.3).
+    fn run_back(&mut self, w: &mut World) {
+        let current = w
+            .current_scene()
+            .and_then(|s| s.script.as_ref())
+            .map(|p| p.as_str().to_owned());
+        let mut handlers = Vec::new();
+        for (path, module) in self.vm.loaded_modules() {
+            if w.script.scene_scripts.contains_key(&path) && current.as_deref() != Some(&path) {
+                continue;
+            }
+            if let Some(f) = self.vm.module_var(module, "back") {
+                if self.vm.type_name(f) == "func" {
+                    handlers.push(f);
+                }
+            }
+        }
+        for f in handlers {
+            if !self.running() {
+                break;
+            }
+            let id = self.vm.spawn_call(f, &[], FiberOwner(Self::scene_owner(w)));
+            self.resume(w, id);
+        }
+    }
+
+    /// A finger went down: the topmost object under it that takes touches is pressed.
+    fn finger_down(&mut self, w: &mut World, f: &Finger, names: &HashSet<String>) {
+        let target = input::objects_under(&w.tree, f)
+            .into_iter()
+            .find(|&id| self.pressable(w, id, names));
+        if let Some(target) = target {
+            self.on_objects.push((f.id, target));
+            self.dispatch(w, "pressed", callback::PRESSED, target, Some(*f));
+        }
+    }
+
+    /// A finger lifted: its object is released.
+    fn finger_up(&mut self, w: &mut World, f: &Finger) {
+        if let Some(i) = self.on_objects.iter().position(|&(id, _)| id == f.id) {
+            let (_, target) = self.on_objects.remove(i);
+            if w.tree.is_alive(target) {
+                self.dispatch(w, "released", callback::RELEASED, target, Some(*f));
+            }
+        }
+    }
+
+    /// Fingers that are no longer on their object (it slid off, or the object moved away)
+    /// release it; fingers of destroyed objects just let go.
+    fn check_slide_off(&mut self, w: &mut World) {
+        for (id, target) in self.on_objects.clone() {
+            if !self.running() {
+                return;
+            }
+            let finger = w.input.finger(id).copied();
+            let on = match finger {
+                Some(f) => input::object_contains(&w.tree, target, &f),
+                None => false,
+            };
+            if on {
+                continue;
+            }
+            self.on_objects.retain(|&(i, t)| (i, t) != (id, target));
+            if let (Some(f), true) = (finger, w.tree.is_alive(target)) {
+                self.dispatch(w, "released", callback::RELEASED, target, Some(f));
+            }
+        }
+    }
+
     /// Runs the `draw()` of one object or of the scene and returns its drawings.
     fn run_draw(
         &mut self,
@@ -483,17 +696,43 @@ impl FrameHooks for ScriptHooks {
         for input in std::mem::take(&mut self.queue) {
             match input {
                 Injected::Press(name) => {
-                    self.dispatch(w, "pressed", callback::PRESSED, &name);
+                    self.dispatch_name(w, "pressed", callback::PRESSED, &name);
                     if !self.held.contains(&name) {
                         self.held.push(name);
                     }
                 }
                 Injected::Release(name) => {
                     self.held.retain(|h| *h != name);
-                    self.dispatch(w, "released", callback::RELEASED, &name);
+                    self.dispatch_name(w, "released", callback::RELEASED, &name);
                 }
             }
         }
+        let events = w.input.take_events();
+        if events.is_empty() {
+            self.check_slide_off(w);
+            return;
+        }
+        let listeners = self.input_listeners(w);
+        // Which names have press handlers, computed once for the frame's first Down.
+        let mut names: Option<HashSet<String>> = None;
+        for ev in &events {
+            if !self.running() {
+                break;
+            }
+            match ev {
+                InputEvent::Down(f) => {
+                    let names = names.get_or_insert_with(|| self.press_names(w));
+                    self.finger_down(w, f, names);
+                }
+                InputEvent::Up(f) => self.finger_up(w, f),
+                InputEvent::Move(_) | InputEvent::Key(_) => {}
+            }
+            self.run_input_callbacks(w, ev, &listeners);
+            if matches!(ev, InputEvent::Key(k) if k == KEY_BACK) && self.running() {
+                self.run_back(w);
+            }
+        }
+        self.check_slide_off(w);
     }
 
     fn hold(&mut self, w: &mut World, _dt: f64) {
@@ -502,7 +741,17 @@ impl FrameHooks for ScriptHooks {
                 self.held.retain(|h| *h != name);
                 continue;
             }
-            self.dispatch(w, "hold", callback::HOLD, &name);
+            self.dispatch_name(w, "hold", callback::HOLD, &name);
+        }
+        // One `hold` per object and step, even with several fingers on it.
+        let mut done: Vec<NodeId> = Vec::new();
+        for (id, target) in self.on_objects.clone() {
+            if done.contains(&target) || !w.tree.is_alive(target) {
+                continue;
+            }
+            done.push(target);
+            let finger = w.input.finger(id).copied();
+            self.dispatch(w, "hold", callback::HOLD, target, finger);
         }
     }
 
@@ -575,10 +824,13 @@ impl FrameHooks for ScriptHooks {
             self.vm.unroot(root);
         }
         self.held.clear();
+        self.on_objects.clear();
     }
 
     fn scene_started(&mut self, w: &mut World, entered: &[NodeId]) {
         self.held.clear();
+        // Fingers still down from the last scene press nothing here until they lift.
+        self.on_objects.clear();
         if !self.running() {
             return;
         }

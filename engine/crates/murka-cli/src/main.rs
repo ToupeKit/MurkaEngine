@@ -3,10 +3,12 @@
 //!
 //! `script` works (with imports, relative to a project root), `check` checks a project,
 //! `run` opens a window ([`window`]), `run --headless` runs a game without a window or GL,
-//! and `run --screenshot` renders offscreen ([`gpu`]) and writes a PNG.
+//! and `run --screenshot` renders offscreen ([`gpu`]) and writes a PNG; `--input FILE`
+//! plays scripted touches and keys ([`input_file`]).
 
 mod gpu;
 mod host;
+mod input_file;
 mod window;
 
 use std::ffi::OsString;
@@ -42,11 +44,14 @@ const EXIT_NO_GL: u8 = 3;
 const USAGE: &str = "\
 Usage:
   murka run [--gles] [--size WxH] [--no-vsync] [--frames N] [--no-timeout]
-            [--continue-on-error] [--save-dir DIR] <game_dir>
+            [--continue-on-error] [--save-dir DIR] [--input FILE] <game_dir>
                                run a game in a window (OpenGL 3.3 core, or OpenGL ES
                                3.0 with --gles); the window has the design size
                                fitted to the monitor unless --size; Esc or closing
-                               the window quits; --frames N quits after N frames
+                               the window quits; --frames N quits after N frames;
+                               the left mouse button is a finger (Ctrl adds a second
+                               one mirrored around the center), Backspace is Back,
+                               arrows/space/enter/letters/digits are keys
   murka run --screenshot OUT.png [--frames N] [--dt S] [--gles] [--size WxH] ...
             <game_dir>
                                run N frames (default 60) of S seconds offscreen (no
@@ -62,6 +67,11 @@ Usage:
                                engine's frame loop); print shows on stdout, errors
                                on stderr; --snapshot prints the last frame's
                                DrawList; saves stay in memory unless --save-dir
+  --input FILE                 (any run) scripted touches and keys, one per line:
+                               '<frame> down|move|up|tap X Y [FINGER]',
+                               '<frame> cancel', '<frame> key NAME'; frames count
+                               from 1, X Y are screen game coordinates (origin at the
+                               center, y up)
   murka check <game_dir>       compile all scripts and parse all scenes
   murka script [--no-timeout] [--root <dir>] <file.murka>
                                run a MurkaPL file with only the core library (5 s
@@ -107,6 +117,8 @@ struct RunOptions {
     timeout: bool,
     continue_on_error: bool,
     save_dir: Option<PathBuf>,
+    /// `--input FILE`: scripted touches and keys.
+    input: Option<PathBuf>,
 }
 
 /// `run [options] <game_dir>` (options may come in any order).
@@ -124,6 +136,7 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
         timeout: true,
         continue_on_error: false,
         save_dir: None,
+        input: None,
     };
     let mut dir = None;
     let mut args = args.iter();
@@ -173,6 +186,10 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
                     ));
                 }
                 o.dt = dt;
+            }
+            Some("--input") => {
+                let file = args.next().ok_or("'--input' needs a file")?;
+                o.input = Some(PathBuf::from(file));
             }
             Some("--save-dir") => {
                 let dir = args.next().ok_or("'--save-dir' needs a directory")?;
@@ -481,6 +498,27 @@ fn run_fiber(
     }
 }
 
+/// Reads `--input FILE` (an empty script without the option); prints why it cannot.
+fn read_input_script(o: &RunOptions) -> Option<input_file::InputScript> {
+    let Some(path) = &o.input else {
+        return Some(input_file::InputScript::default());
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("murka: {}: {e}", path.display());
+            return None;
+        }
+    };
+    match input_file::InputScript::parse(&text) {
+        Ok(script) => Some(script),
+        Err(e) => {
+            eprintln!("murka: {}: {e}", path.display());
+            None
+        }
+    }
+}
+
 /// Prints the game's log lines (errors and warnings) to stderr.
 fn print_log(game: &mut Game) {
     for line in game.take_log() {
@@ -554,6 +592,9 @@ fn run_game(o: &RunOptions) -> ExitCode {
     if let Some(out) = &o.screenshot {
         return run_screenshot(o, out);
     }
+    let Some(input) = read_input_script(o) else {
+        return ExitCode::FAILURE;
+    };
     // The window starts the game once its surface exists.
     let Some(player) = open_player(o) else {
         return ExitCode::FAILURE;
@@ -565,6 +606,7 @@ fn run_game(o: &RunOptions) -> ExitCode {
             size: o.size,
             vsync: o.vsync,
             frames: o.frames,
+            input,
         },
     )
 }
@@ -581,6 +623,9 @@ fn gl_api(o: &RunOptions) -> gpu::GlApi {
 /// last one and writes it as a PNG. Exit code 1 on script errors (the picture is still
 /// written, showing the last frame), [`EXIT_NO_GL`] when there is no OpenGL.
 fn run_screenshot(o: &RunOptions, out: &Path) -> ExitCode {
+    let Some(input) = read_input_script(o) else {
+        return ExitCode::FAILURE;
+    };
     let Some(mut player) = open_player(o) else {
         return ExitCode::FAILURE;
     };
@@ -604,10 +649,11 @@ fn run_screenshot(o: &RunOptions, out: &Path) -> ExitCode {
     }
     player.surface_changed(offscreen.width, offscreen.height);
     let mut failed = false;
-    for _ in 0..o.frames.unwrap_or(60) {
+    for frame in 1..=o.frames.unwrap_or(60) {
         if player.exit_requested() {
             break;
         }
+        input.apply(frame, player.game_mut());
         let result = player.update(o.dt);
         print_player_log(&mut player);
         if let Err(e) = result {
@@ -655,6 +701,9 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), 
 /// `murka run --headless`: runs the game for a number of frames without a window, GL or
 /// audio. Exit code 1 when a script error happened (`ARCHITECTURE.md` §14).
 fn run_headless(o: &RunOptions) -> ExitCode {
+    let Some(input) = read_input_script(o) else {
+        return ExitCode::FAILURE;
+    };
     let Some(vfs) = open_vfs(&o.dir) else {
         return ExitCode::FAILURE;
     };
@@ -672,8 +721,9 @@ fn run_headless(o: &RunOptions) -> ExitCode {
     let mut frames = 0;
     let limit = o.frames.unwrap_or(60);
     while stopped.is_none() && frames < limit && !game.exit_requested() {
-        stopped = game.frame(o.dt).err();
         frames += 1;
+        input.apply(frames, &mut game);
+        stopped = game.frame(o.dt).err();
         print_log(&mut game);
     }
     if let Err(message) = game.flush_saves() {
@@ -823,6 +873,11 @@ mod tests {
         assert!(parse(&["run", "--size", "big", "g"]).is_err());
         assert!(parse(&["run", "--screenshot"]).is_err());
         assert!(parse(&["run", "--headless", "--screenshot", "a.png", "g"]).is_err());
+        let Ok(Command::Run(o)) = parse(&["run", "--headless", "--input", "taps.txt", "g"]) else {
+            panic!("run");
+        };
+        assert_eq!(o.input, Some(PathBuf::from("taps.txt")));
+        assert!(parse(&["run", "g", "--input"]).is_err());
         assert_eq!(parse_size("720X1280"), Some((720, 1280)));
         assert_eq!(parse_size("16385x1"), None);
     }

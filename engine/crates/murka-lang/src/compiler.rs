@@ -998,6 +998,21 @@ impl Compiler<'_> {
                 } else {
                     None
                 };
+                if !self.resolver.in_function() && !func.params.is_empty() {
+                    let no_name = self
+                        .resolver
+                        .env()
+                        .host()
+                        .handler_events
+                        .iter()
+                        .any(|e| e.name == name.name && e.max_filters == 0);
+                    if no_name {
+                        self.error(
+                            name.span,
+                            format!("{0}() takes no arguments: write func {0}()", name.name),
+                        );
+                    }
+                }
                 let index = self.compile_function(name.name.clone(), func, false);
                 self.emit(Instr::Closure(index), span);
                 match slot {
@@ -3204,7 +3219,7 @@ impl Compiler<'_> {
             .host()
             .handler_events
             .iter()
-            .any(|e| e.name == name)
+            .any(|e| e.name == name && e.max_filters > 0)
     }
 
     /// Checks an event handler against the host's events and compiles its function
@@ -3234,6 +3249,9 @@ impl Compiler<'_> {
             Some(e) if handler.by_class && !e.by_class => {
                 Some(format!("the event '{event_name}' has no '.class' form"))
             }
+            Some(e) if e.max_filters == 0 && n > 0 => Some(format!(
+                "{event_name}() takes no name: write func {event_name}()"
+            )),
             Some(e) if n < usize::from(e.min_filters) || n > usize::from(e.max_filters) => {
                 let expected = if e.min_filters == e.max_filters {
                     format!("{}", e.min_filters)

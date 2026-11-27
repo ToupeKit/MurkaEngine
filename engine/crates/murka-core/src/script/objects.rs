@@ -1,7 +1,7 @@
 //! Engine classes for scripts (`docs/engine-api.md` §4, §5, §18): `GameObject`, `Text` and
 //! `Camera` (node classes), their parts (`obj.texture`, `obj.color`, `obj.body`,
-//! `obj.groundCheck`, `camera.limit`) and the value types `Texture`, `Font`, `Color` and
-//! `Event`, plus the callable helpers behind `create.class.Player(...)`.
+//! `obj.groundCheck`, `camera.limit`) and the value types `Texture`, `Font`, `Color`,
+//! `Event` and `Touch`, plus the callable helpers behind `create.class.Player(...)`.
 //!
 //! A node's VM object has the node id as its handle. Getters and setters look the node up
 //! on every access, so a destroyed object gives "object 'X' was destroyed". Properties are
@@ -17,6 +17,7 @@ use super::values::{check_not_drawing, destroyed, err, finite, number, to_proper
 use super::{EventData, NativeIds, ObjEntry, TweenTarget, modules};
 use crate::classdb::{ClassRegistry, PropValue};
 use crate::engine::World;
+use crate::input::Finger;
 use crate::node::NodeKind;
 use crate::tree::{NodeId, PropertyError};
 use crate::value::Color;
@@ -631,13 +632,79 @@ pub(crate) fn new_event(
     vm: &mut Vm<World>,
     w: &mut World,
     object: Option<NodeId>,
+    touch: Option<Finger>,
+) -> Result<Value, RuntimeError> {
+    new_event_with(
+        vm,
+        w,
+        EventData {
+            object,
+            touch,
+            ..EventData::default()
+        },
+    )
+}
+
+/// An event value with everything set (`input(event)` events).
+pub(crate) fn new_event_with(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    data: EventData,
 ) -> Result<Value, RuntimeError> {
     let class = ids(w)?.event;
-    let h = w.script.events.insert(EventData {
-        object,
-        other: None,
-    });
+    let h = w.script.events.insert(data);
     vm.new_native_object(class, NativeHandle(h))
+}
+
+/// A finger value (`touch[i]`, `event.touch`): a snapshot with `x`, `y`, `id`.
+pub(crate) fn touch_value(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    finger: Finger,
+) -> Result<Value, RuntimeError> {
+    let class = ids(w)?.touch;
+    let h = w.script.touches.insert(finger);
+    vm.new_native_object(class, NativeHandle(h))
+}
+
+fn touch_field(w: &World, r: NativeRef, field: &str) -> Result<Value, RuntimeError> {
+    let f = w
+        .script
+        .touches
+        .get(r.handle.0)
+        .ok_or_else(|| err("internal error: a finger value is gone"))?;
+    Ok(match field {
+        "x" => Value::Float(f.x),
+        "y" => Value::Float(f.y),
+        _ => Value::Int(f.id),
+    })
+}
+
+/// `event.touch`, `event.x`, `event.y`, `event.id`, `event.type`, `event.key`.
+fn event_field(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    field: &str,
+) -> Result<Value, RuntimeError> {
+    let Some(data) = w.script.events.get_mut(r.handle.0) else {
+        return Ok(Value::Nil);
+    };
+    let touch = data.touch;
+    match field {
+        "touch" => match touch {
+            Some(f) => touch_value(vm, w, f),
+            None => Ok(Value::Nil),
+        },
+        "x" => Ok(touch.map_or(Value::Nil, |f| Value::Float(f.x))),
+        "y" => Ok(touch.map_or(Value::Nil, |f| Value::Float(f.y))),
+        "id" => Ok(touch.map_or(Value::Nil, |f| Value::Int(f.id))),
+        "type" => Ok(data.kind.map_or(Value::Nil, |k| vm.intern(k))),
+        _ => match data.key.clone() {
+            Some(k) => vm.new_string(k),
+            None => Ok(Value::Nil),
+        },
+    }
 }
 
 fn event_object(
@@ -934,13 +1001,57 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
             |vm, w, r| event_object(vm, w, r, true),
             None,
         )
-        // Fingers arrive with touch input (M8); injected presses have none.
-        .property("touch", LockType::Any, |_, _, _| Ok(Value::Nil), None)
+        // Presses injected by name (tests) have no finger.
+        .property(
+            "touch",
+            LockType::Any,
+            |vm, w, r| event_field(vm, w, r, "touch"),
+            None,
+        )
+        .property(
+            "x",
+            LockType::Any,
+            |vm, w, r| event_field(vm, w, r, "x"),
+            None,
+        )
+        .property(
+            "y",
+            LockType::Any,
+            |vm, w, r| event_field(vm, w, r, "y"),
+            None,
+        )
+        .property(
+            "id",
+            LockType::Any,
+            |vm, w, r| event_field(vm, w, r, "id"),
+            None,
+        )
+        .property(
+            "type",
+            LockType::Any,
+            |vm, w, r| event_field(vm, w, r, "type"),
+            None,
+        )
+        .property(
+            "key",
+            LockType::Any,
+            |vm, w, r| event_field(vm, w, r, "key"),
+            None,
+        )
         .hooks(NativeHooks {
             finalize: Some(|w, _, h| w.script.events.remove(h.0)),
             ..NativeHooks::default()
         });
     let event = vm.register_native_class(event)?;
+    let touch = NativeClassDesc::<World>::new("Touch")
+        .property("x", LockType::Any, |_, w, r| touch_field(w, r, "x"), None)
+        .property("y", LockType::Any, |_, w, r| touch_field(w, r, "y"), None)
+        .property("id", LockType::Any, |_, w, r| touch_field(w, r, "id"), None)
+        .hooks(NativeHooks {
+            finalize: Some(|w, _, h| w.script.touches.remove(h.0)),
+            ..NativeHooks::default()
+        });
+    let touch = vm.register_native_class(touch)?;
     let maker = vm.register_native_class(NativeClassDesc::<World>::new("ClassMaker").hooks(
         NativeHooks {
             call: Some(maker_call),
@@ -969,6 +1080,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         ground_check,
         camera_limit,
         event,
+        touch,
         maker,
         class_factory,
         shape_factory,

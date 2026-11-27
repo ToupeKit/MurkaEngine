@@ -115,7 +115,7 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
     let info = vm.host_info_mut();
     info.default_base = Some("GameObject".to_owned());
     info.sound_module = Some("audio".to_owned());
-    info.module_callbacks = ["ready", "update", "physicsUpdate", "draw", "input"]
+    info.module_callbacks = ["ready", "update", "physicsUpdate", "draw", "input", "back"]
         .map(String::from)
         .to_vec();
     info.name_defining_calls = [
@@ -135,6 +135,7 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
         ("hold", 1, 1, false),
         ("released", 1, 1, false),
         ("collision", 1, 2, true),
+        ("back", 0, 0, false),
     ]
     .into_iter()
     .map(|(name, min, max, by_class)| HandlerEvent {
