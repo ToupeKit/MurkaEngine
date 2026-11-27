@@ -278,14 +278,38 @@ fn string_arith(heap: &mut Heap, op: ArithOp, a: Value, b: Value) -> Result<Valu
         }
     }
     let (ta, tb) = (type_name(heap, a), type_name(heap, b));
-    Err(with_call_note(
-        match op {
-            ArithOp::Add => format!("cannot add {ta} and {tb}"),
-            _ => format!("cannot apply '{}' to {ta} and {tb}", op.symbol()),
-        },
-        heap,
-        &[a, b],
-    ))
+    let message = match op {
+        ArithOp::Add => format!("cannot add {ta} and {tb}"),
+        _ => format!("cannot apply '{}' to {ta} and {tb}", op.symbol()),
+    };
+    if op == ArithOp::Add && is_text_and_number(ta, tb) {
+        return Err(with_text_number_note(message));
+    }
+    Err(with_call_note(message, heap, &[a, b]))
+}
+
+/// `"Score: " + 5` or `5 + " lives"`: a text and a number (or a bool), in either order.
+fn is_text_and_number(ta: &str, tb: &str) -> bool {
+    let is_number = |t: &str| matches!(t, "int" | "float" | "bool");
+    (ta == "string" && is_number(tb)) || (is_number(ta) && tb == "string")
+}
+
+/// The hint lines of a text joined with a number: `+` never turns a number into text
+/// (`docs/murkapl.md` §5.3). Hint lines ([`crate::vm::join_hints`]), never part of the
+/// `Error` object's message.
+#[cold]
+#[inline(never)]
+fn with_text_number_note(message: String) -> String {
+    crate::vm::join_hints(
+        message,
+        &[
+            "usage: f\"Score: {score}\" or \"Score: \" + str(score)".to_owned(),
+            "example: print(f\"Lives: {lives}\")".to_owned(),
+            "note: + joins two texts only: put a number into an f-string or turn it into a \
+             text with str(...)"
+                .to_owned(),
+        ],
+    )
 }
 
 /// An operator error with a function as an operand: the function was probably meant to
@@ -559,9 +583,14 @@ mod tests {
         assert_eq!(h.as_string(ab_cd).unwrap().as_str(), "abcd");
         let rep = arith(&mut h, ArithOp::Mul, a, Value::Int(3)).unwrap();
         assert_eq!(h.as_string(rep).unwrap().as_str(), "ababab");
-        assert_eq!(
-            arith(&mut h, ArithOp::Add, a, Value::Int(1)).unwrap_err(),
-            "cannot add string and int"
+        // The message, then hint lines (`vm::join_hints`) about str() and f-strings.
+        let e = arith(&mut h, ArithOp::Add, a, Value::Int(1)).unwrap_err();
+        let (message, hints) = crate::vm::split_hints(e);
+        assert_eq!(message, "cannot add string and int");
+        assert_eq!(hints.len(), 3);
+        assert!(
+            hints[0].starts_with("usage: f\"Score: {score}\""),
+            "{hints:?}"
         );
         assert_eq!(
             arith(&mut h, ArithOp::Mul, Value::Int(3), a).unwrap_err(),

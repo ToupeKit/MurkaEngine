@@ -81,7 +81,7 @@ fn menu_scene_from_fixture() {
     assert_eq!(
         snap,
         "clear #1d1d26ff design 1280x720 camera (0, 0) zoom 1\n\
-         world \"Title\" text \"Cat Runner\" font default at (0, 200) rot 0 scale 2 #ffcc00ff\n\
+         world \"Title\" text \"Cat Runner\" font default at (0, 200) size (337, 87) rot 0 scale 2 #ffcc00ff\n\
          world \"PlayButton\" rect at (0, -100) size (300, 120) rot 0 round 20 #32a836ff\n"
     );
 }
@@ -134,7 +134,7 @@ fn level_scene_instances_overrides_and_fixed_objects() {
          world \"Hero\" sprite \"sprites/player.png\" at (-200, 0) size (2, 2) rot 90 round 0 tscale 1 #ffffffff\n\
          world \"Hat\" rect at (-140, 0) size (40, 20) rot 90 round 0 #0000ffff\n\
          world \"Coin\" circle at (100, 0) r 15 #ffd700ff\n\
-         fixed \"Score\" text \"Score: 0\" font default at (-560, 320) rot 0 scale 1 #ffffff80\n"
+         fixed \"Score\" text \"Score: 0\" font default at (-560, 320) size (118, 44) rot 0 scale 1 #ffffff80\n"
     );
 
     // Leaving and coming back starts the scene fresh.

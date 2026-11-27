@@ -61,6 +61,20 @@ pub enum Space {
     Screen,
 }
 
+/// One glyph of a text: a rectangle of a glyph atlas page (`crate::text`), placed
+/// relative to the text's center.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphQuad {
+    /// The atlas page (an `R8` coverage texture).
+    pub texture_id: TextureId,
+    /// The quad's center from the text's center, before the text's rotation, y up, in the
+    /// layer's game pixels (the text's scale is applied).
+    pub offset: [f32; 2],
+    pub size: [f32; 2],
+    /// u0, v0 (top-left), u1, v1 (bottom-right) in the page.
+    pub uv: [f32; 4],
+}
+
 /// One drawing command.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawCmd {
@@ -90,7 +104,10 @@ pub enum DrawCmd {
         texture_scale: f32,
         tint: DrawColor,
     },
-    /// A text centered on `center`; `scale` 1 = 32 game pixels high.
+    /// A text centered on `center`; `scale` 1 = a font size of 32 game pixels. `size` (the
+    /// text's box, scale applied) and `glyphs` are filled in by the engine after the list
+    /// is built (`crate::text::TextSystem::prepare`), when the screen's pixel density is
+    /// known; glyphs are left out while their atlas page is not uploaded.
     Text {
         text: String,
         font: Option<ResPath>,
@@ -98,6 +115,8 @@ pub enum DrawCmd {
         rotation: f32,
         scale: f32,
         color: DrawColor,
+        size: [f32; 2],
+        glyphs: Vec<GlyphQuad>,
     },
     /// A line (`draw.line`).
     Line {
@@ -282,6 +301,8 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
             rotation,
             scale: xf.scale as f32,
             color: DrawColor::from_color(o.color, alpha),
+            size: [0.0, 0.0],
+            glyphs: Vec::new(),
         });
     }
     if let Some(texture) = &o.texture {
@@ -501,11 +522,14 @@ impl DrawList {
                     rotation,
                     scale,
                     color,
+                    size,
+                    glyphs: _,
                 } => format!(
-                    "text {text:?} font {} at {} rot {} scale {} {}",
+                    "text {text:?} font {} at {} size {} rot {} scale {} {}",
                     font.as_ref()
                         .map_or("default".to_owned(), |f| format!("{:?}", f.as_str())),
                     pair(*center),
+                    pair([size[0].round(), size[1].round()]),
                     num(*rotation),
                     num(*scale),
                     color.hex()

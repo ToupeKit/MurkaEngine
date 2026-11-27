@@ -1,6 +1,6 @@
-# Hello, MurkaEngine (milestone M6): objects moved by a script, alpha, rounding, a texture,
-# a text placeholder (real text arrives in M9), health bars drawn with draw.rect and a
-# camera that follows the cat.
+# Hello, MurkaEngine (milestones M6 and M9): objects moved by a script, alpha, rounding, a
+# texture, texts in Noto Sans (a Cyrillic title and a score), health bars drawn with
+# draw.rect and a camera that follows the cat.
 #
 #   murka run examples/hello            (Esc closes the window)
 #   murka run --gles examples/hello     (the OpenGL ES 3.0 path that Android uses)
@@ -45,6 +45,15 @@ badge.xy = -screen.width / 2 + 80, -screen.height / 2 + 80
 
 create.Text("Score", 0, screen.height / 2 - 60, 1, RGB(255, 255, 255), "Score: 0").fixed = true
 
+# A title in Russian with a second line, in the world (it moves with the camera).
+var title = create.Text("Title", 0, 220, 1.5, "#ffd27f", "Привет, мир!\nHello, world!")
+title.rotation = -3
+
+# The measured size of a text places other objects: a bar right under the score.
+create.Square("ScoreLine", 0, Score.y - Score.size[1] / 2 - 4, Score.size[0], 3).fixed = true
+ScoreLine.color = 255, 255, 255
+ScoreLine.alpha = 60
+
 create.class.Cat("Cat", 0, 0)
 camera.follow("Cat")
 camera.smooth = 0.5
@@ -71,5 +80,6 @@ while true do
     wait(1)
     score += 1
     Score.text = f"Score: {score}"
+    ScoreLine.size = Score.size[0], 3
     Moon.alpha.smooth = 40 + (score % 2) * 60, 0.8
 end

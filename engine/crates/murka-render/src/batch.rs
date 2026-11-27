@@ -6,11 +6,16 @@
 //! shape's half size and corner radius. Quads of shapes grow by one screen pixel on every
 //! side so the smoothed edge is not cut off.
 //!
+//! A text becomes one quad per glyph, sampling the glyph atlas (an `R8` texture that
+//! samples as premultiplied white × coverage, so it needs no other shader) without a shape
+//! mask. Unrotated glyphs are moved onto whole screen pixels, so the bitmaps (rasterized at
+//! the screen's real size by `murka-core`) are drawn texel for pixel and stay sharp.
+//!
 //! A batch is a run of quads with the same texture and the same space (world or screen);
 //! a new batch starts when either changes or a batch is full.
 
 use murka_core::TextureId;
-use murka_core::draw::{DrawCmd, DrawColor, DrawList, Space};
+use murka_core::draw::{DrawCmd, DrawColor, DrawList, GlyphQuad, Space};
 use murka_core::view::ViewFit;
 
 /// Most quads in one draw call: their vertices must be addressable with `u16` indices.
@@ -18,9 +23,6 @@ pub const MAX_QUADS_PER_BATCH: u32 = 16_384;
 
 /// Bytes per vertex in the vertex buffer (see [`Vertex::write`]).
 pub const VERTEX_SIZE: usize = 40;
-
-/// The height of a `Text` placeholder at scale 1 (real text arrives in M9).
-const TEXT_LINE_HEIGHT: f32 = 32.0;
 
 /// One vertex of a quad.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,6 +62,8 @@ pub enum TextureKey {
     /// The 1×1 white texture (shapes).
     White,
     Texture(TextureId),
+    /// A glyph atlas page (always sampled with linear filtering).
+    Glyphs(TextureId),
 }
 
 /// A run of quads drawn with one call.
@@ -112,6 +116,21 @@ impl Projection {
         let py = self.scale[1] * fit.viewport[3].max(1) as f32 / 2.0;
         px.min(py).max(1e-6)
     }
+
+    /// Moves `p` (game pixels of this space) to the nearest corner of a real pixel.
+    fn snap(&self, p: [f32; 2], fit: &ViewFit) -> [f32; 2] {
+        let mut out = p;
+        for axis in 0..2 {
+            let size = fit.viewport[2 + axis].max(1) as f32 / 2.0;
+            // Real pixels from the viewport's corner: p * a + b.
+            let a = self.scale[axis] * size;
+            let b = (self.offset[axis] + 1.0) * size;
+            if a.abs() > 1e-6 {
+                out[axis] = ((p[axis] * a + b).round() - b) / a;
+            }
+        }
+        out
+    }
 }
 
 /// Straight 0–1 color → premultiplied bytes.
@@ -157,19 +176,84 @@ impl Geometry {
     /// sprites of other textures are left out.
     pub fn build(list: &DrawList, fit: &ViewFit, has_texture: impl Fn(TextureId) -> bool) -> Self {
         let mut g = Geometry::default();
-        let world_pad = 1.0 / Projection::of(Space::World, list, fit).pixels_per_unit(fit);
-        let screen_pad = 1.0 / Projection::of(Space::Screen, list, fit).pixels_per_unit(fit);
+        let world = Projection::of(Space::World, list, fit);
+        let screen = Projection::of(Space::Screen, list, fit);
+        let world_pad = 1.0 / world.pixels_per_unit(fit);
+        let screen_pad = 1.0 / screen.pixels_per_unit(fit);
         for item in &list.items {
-            let pad = match item.space {
-                Space::World => world_pad,
-                Space::Screen => screen_pad,
+            let (pad, projection) = match item.space {
+                Space::World => (world_pad, &world),
+                Space::Screen => (screen_pad, &screen),
             };
+            if let DrawCmd::Text {
+                center,
+                rotation,
+                color,
+                glyphs,
+                ..
+            } = &item.cmd
+            {
+                g.push_text(
+                    item.space,
+                    projection,
+                    fit,
+                    *center,
+                    *rotation,
+                    premultiplied(*color),
+                    glyphs,
+                    &has_texture,
+                );
+                continue;
+            }
             let Some((texture, quad)) = quad_of(&item.cmd, &has_texture) else {
                 continue;
             };
             g.push(texture, item.space, &quad, pad);
         }
         g
+    }
+
+    /// One quad per glyph whose atlas page the renderer has.
+    #[allow(clippy::too_many_arguments)]
+    fn push_text(
+        &mut self,
+        space: Space,
+        projection: &Projection,
+        fit: &ViewFit,
+        center: [f32; 2],
+        rotation: f32,
+        color: [u8; 4],
+        glyphs: &[GlyphQuad],
+        has_texture: &impl Fn(TextureId) -> bool,
+    ) {
+        let rot = sin_cos_degrees(rotation);
+        let upright = rot == (0.0, 1.0);
+        let (sin, cos) = rot;
+        for glyph in glyphs {
+            if !has_texture(glyph.texture_id) {
+                continue;
+            }
+            let [ox, oy] = glyph.offset;
+            let mut c = [
+                center[0] + ox * cos + oy * sin,
+                center[1] - ox * sin + oy * cos,
+            ];
+            let half = [glyph.size[0].abs() / 2.0, glyph.size[1].abs() / 2.0];
+            if upright {
+                let corner = [c[0] - half[0], c[1] + half[1]];
+                let snapped = projection.snap(corner, fit);
+                c = [snapped[0] + half[0], snapped[1] - half[1]];
+            }
+            let quad = Quad {
+                center: c,
+                half,
+                rot,
+                radius: -1.0,
+                uv: glyph.uv,
+                color,
+            };
+            self.push(TextureKey::Glyphs(glyph.texture_id), space, &quad, 0.0);
+        }
     }
 
     fn push(&mut self, texture: TextureKey, space: Space, q: &Quad, pad: f32) {
@@ -288,35 +372,8 @@ fn quad_of(cmd: &DrawCmd, has_texture: &impl Fn(TextureId) -> bool) -> Option<(T
                 },
             )
         }
-        DrawCmd::Text {
-            text,
-            center,
-            rotation,
-            scale,
-            color,
-            ..
-        } => {
-            // Placeholder until text rendering (M9): a faint rounded box about as large as
-            // the text will be.
-            let chars = text.chars().count().max(1) as f32;
-            let h = TEXT_LINE_HEIGHT * scale.abs();
-            let w = 0.55 * h * chars;
-            let faint = DrawColor {
-                a: color.a * 0.35,
-                ..*color
-            };
-            (
-                TextureKey::White,
-                Quad {
-                    center: *center,
-                    half: [w / 2.0, h / 2.0],
-                    rot: sin_cos_degrees(*rotation),
-                    radius: h * 0.2,
-                    uv: FULL_UV,
-                    color: premultiplied(faint),
-                },
-            )
-        }
+        // Drawn glyph by glyph (`Geometry::push_text`).
+        DrawCmd::Text { .. } => return None,
         DrawCmd::Line {
             from,
             to,
@@ -479,24 +536,105 @@ mod tests {
     }
 
     #[test]
-    fn sprites_use_texture_scale_and_text_is_a_placeholder() {
+    fn sprites_use_texture_scale() {
         let g = Geometry::build(&list(vec![sprite(0)]), &fit100(), |_| true);
         assert_eq!(g.vertices[0].shape[..2], [8.0, 8.0]);
-        let text = DrawItem {
+    }
+
+    fn text(rotation: f32, glyphs: Vec<GlyphQuad>) -> DrawItem {
+        DrawItem {
             space: Space::Screen,
             node: None,
             cmd: DrawCmd::Text {
                 text: "Hi".into(),
                 font: None,
-                center: [0.0, 0.0],
-                rotation: 0.0,
+                center: [0.3, 0.0],
+                rotation,
                 scale: 1.0,
-                color: white(),
+                color: DrawColor {
+                    r: 1.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.5,
+                },
+                size: [20.0, 10.0],
+                glyphs,
             },
-        };
-        let g = Geometry::build(&list(vec![text]), &fit100(), |_| true);
-        assert_eq!(g.vertices[0].shape, [17.6, 16.0, 6.4]);
-        assert_eq!(g.vertices[0].color[3], 89);
+        }
+    }
+
+    fn glyph(page: u32, offset: [f32; 2]) -> GlyphQuad {
+        GlyphQuad {
+            texture_id: TextureId(page),
+            offset,
+            size: [6.0, 8.0],
+            uv: [0.0, 0.0, 0.25, 0.5],
+        }
+    }
+
+    #[test]
+    fn texts_draw_one_unmasked_quad_per_glyph() {
+        let item = text(
+            0.0,
+            vec![
+                glyph(7, [-4.0, 0.0]),
+                glyph(7, [4.0, 0.0]),
+                glyph(8, [0.0, 0.0]),
+            ],
+        );
+        let g = Geometry::build(&list(vec![item.clone()]), &fit100(), |id| {
+            id != TextureId(8)
+        });
+        // The glyph of the page the renderer does not have is left out.
+        assert_eq!(g.vertices.len(), 8);
+        assert_eq!(
+            g.batches,
+            vec![Batch {
+                texture: TextureKey::Glyphs(TextureId(7)),
+                space: Space::Screen,
+                first_quad: 0,
+                quads: 2,
+            }]
+        );
+        let tl = g.vertices[0];
+        // No shape mask, no padding, premultiplied color, the glyph's UV.
+        assert_eq!(tl.shape, [3.0, 4.0, -1.0]);
+        assert_eq!(tl.color, [128, 0, 0, 128]);
+        assert_eq!((tl.uv, g.vertices[2].uv), ([0.0, 0.0], [0.25, 0.5]));
+        // The text at x = 0.3 is moved onto whole pixels: the top-left corner of the first
+        // glyph is at (-6.7, 4) before and (-7, 4) after.
+        assert_eq!(tl.pos, [-7.0, 4.0]);
+        assert_eq!(g.vertices[4].pos, [1.0, 4.0]);
+    }
+
+    #[test]
+    fn rotated_texts_are_not_snapped() {
+        let g = Geometry::build(
+            &list(vec![text(90.0, vec![glyph(1, [4.0, 0.0])])]),
+            &fit100(),
+            |_| true,
+        );
+        // The glyph's center (4, 0) from (0.3, 0) turned 90° clockwise is at (0.3, -4).
+        let v = &g.vertices;
+        let cx = (v[0].pos[0] + v[2].pos[0]) / 2.0;
+        let cy = (v[0].pos[1] + v[2].pos[1]) / 2.0;
+        assert!(
+            (cx - 0.3).abs() < 1e-5 && (cy + 4.0).abs() < 1e-5,
+            "{cx} {cy}"
+        );
+    }
+
+    #[test]
+    fn snapping_follows_the_real_pixels() {
+        // 100 game pixels on 250 real ones: one game pixel is 2.5 real pixels.
+        let fit = view::fit([100, 100], [250, 250], Stretch::Keep);
+        let p = Projection::of(Space::Screen, &list(vec![]), &fit);
+        let s = p.snap([0.3, -0.1], &fit);
+        // 0.3 game pixels = 0.75 real pixels from the center (125): 125.75 rounds to 126.
+        assert!(
+            (s[0] - 0.4).abs() < 1e-5 && (s[1] - 0.0).abs() < 1e-5,
+            "{s:?}"
+        );
     }
 
     #[test]

@@ -459,6 +459,42 @@ so on GNOME/Wayland the window has no title bar.
   its `OFL.txt` next to it. It covers Latin, Cyrillic and Greek. Games may bundle their own fonts.
 - Rejected: `cosmic-text` (complete but heavy), `ab_glyph` (fine, but fontdue is simpler for an
   atlas workflow), SDF text (later, if large scaling text becomes common).
+- **Implemented (M9), `murka-core::text`:**
+  - `Font` (fontdue with `load_substitutions` off; the file's magic is checked first, so a WOFF
+    or a renamed picture gets a plain message, and parsing runs under `catch_unwind`).
+    Kerning: fontdue only reads the old `kern` table, which Noto Sans does not have, so the
+    pair adjustments of the `GPOS` `kern` feature are read with `ttf-parser` (already in the
+    tree through fontdue), cached per pair; the `kern` table is the fallback.
+  - `layout` (font units, y up, from the box center): lines at `\n`, advances + kerning, one
+    line height (`ascent − descent + lineGap` of `hhea`) apart, each line centered in the box
+    (`engine-api.md` §22.5). The box: longest line × (first ascent to last descent).
+  - `GlyphAtlas`: shelf packing (best-fitting shelf no more than 25% taller, else a new
+    shelf), 1 px empty padding per glyph, `R8` pages of 1024², page ids from
+    `TextureStore::add_generated`. The CPU copy of every page stays; changes go to the
+    renderer as row ranges (`CoverageUpload`, `Renderer::upload_coverage` →
+    `glTexSubImage2D`), a new or re-queued page goes up whole. After 4 pages the frame still
+    gets a 5th, and the next frame starts the atlas over (all glyphs are rasterized again):
+    a text whose scale or the camera zoom changes smoothly makes new sizes every frame.
+  - `TextSystem` (`World::text`): fonts by path (failures remembered and reported once), the
+    default font, the glyph cache keyed by (font, glyph, real pixels per em).
+    `World::resolve_text` measures a `Text` at scale 1 into `ObjectData::text_size` (the
+    default `size`, used by hit tests) when it is created, when a script sets `text`/`font`,
+    when its scene starts, and before drawing for anything else (`NodeKind::set` clears it).
+  - Drawing: `DrawCmd::Text` gets `size` and `glyphs` (`GlyphQuad`: atlas page, offset from
+    the text center, size, UV) from `TextSystem::prepare`, run by the engine right after the
+    list is built. Glyphs are rasterized at `32 × |scale| × real pixels per game pixel` (the
+    larger axis of the stretch fit; × camera zoom for world texts), rounded to whole pixels
+    and capped at 256 px per em (larger texts stretch those bitmaps). The batcher draws one
+    unmasked quad per glyph (`TextureKey::Glyphs`, always the linear sampler) and moves the
+    glyphs of unrotated texts onto whole screen pixels, so bitmaps map texel for pixel.
+  - Default font (`DefaultFont`): `Search` (desktop and tests) reads
+    `<folder of the program>/assets/fonts/NotoSans-Regular.ttf`, else
+    `engine/assets/fonts/NotoSans-Regular.ttf` through a path compiled in from
+    `CARGO_MANIFEST_DIR` (parsed once per process); `Data` is given by the host (Android
+    reads `assets/engine/fonts/NotoSans-Regular.ttf`, copied with `OFL.txt` by the Gradle task
+    `packEngineAssets<Variant>` of `player-core`); without a font texts are measured roughly
+    (0.55 em per character, 1.36 em per line), not drawn, and a warning says where the font
+    was looked for. The font is read at run time, never with `include_bytes!` (§17).
 
 ### 7.5 GL context loss
 
@@ -467,7 +503,14 @@ called again when the context was really lost). The renderer then forgets all GL
 without deleting them, recreates shaders and buffers, and marks every texture for re-upload; the
 resource manager re-decodes image textures from their source path and re-uploads generated
 textures from their CPU copy. Game state (scene, VM, physics) is untouched. The same path is
-exercised on desktop by a `--simulate-context-loss` debug key for testing.
+exercised on desktop for testing (`Player::simulate_context_loss`): **F9** in the `murka run`
+window, or `murka run --simulate-context-loss FRAME` (window or `--screenshot`), which treats
+the context as lost right after frame FRAME is drawn. The old `Renderer` is dropped without
+deleting its GL objects, a new one is built on the still-current context, and
+`World::requeue_textures` makes `upload_pending` decode pictures again and `upload_glyphs`
+send every glyph atlas page again from its CPU copy, exactly as after `onSurfaceCreated` on
+Android. `tests/context_loss_cli.rs` checks that the screenshot of text and a picture is the
+same with and without the loss (GL 3.3 and GL ES 3.0).
 
 ---
 
@@ -908,7 +951,7 @@ so folders starting with `_` are packed too.
 ```
 murka run <game_dir> [--size WxH] [--gles] [--debug-physics] [--save-dir DIR]
                      [--headless --frames N --fixed-dt S] [--continue-on-error]
-                     [--no-timeout]
+                     [--no-timeout] [--simulate-context-loss FRAME]
 murka check <game_dir>        compile all scripts and parse all scenes, print diagnostics
 murka script [--no-timeout] [--root <dir>] <file.murka>
                               run a MurkaPL file (and the modules it imports) with only
@@ -931,7 +974,9 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
   usage; saves in memory unless `--save-dir`) and
   `murka check <dir>` (manifest, every `.mscn` parsed and instantiated, every script
   compiled with the engine's names and ranges; diagnostics on stderr with `file:line:col`,
-  a summary on stdout). (`murka run` without `--headless` opens a window since M6, below.)
+  a summary on stdout). Since M9 `check` also rejects a string literal path of
+  `load.texture("...")` / `load.font("...")` that is not a project file
+  (`HostInfo::literal_args`), with the run-time message and hints. (`murka run` without `--headless` opens a window since M6, below.)
 - **Implemented (M6):** `murka run [--gles] [--size WxH] [--no-vsync] [--frames N] <dir>` opens a
   window (title = project name, design size scaled down to 90% of the monitor unless `--size`,
   resizable; stretch mode per manifest), vsync on, `game.fpsLimit` paced with
@@ -991,7 +1036,7 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
 | Engine | **Headless integration tests**: load a fixture project, run N frames with fixed `dt` and injected input events, assert node state, printed output and a text snapshot of the `DrawList`. | `engine/tests/projects/*`, `murka-core/tests` |
 | Physics | Wrapper behavior (a falling box comes to rest, contact events fire, units convert), FFI id-size checks. | `murka-physics` |
 | Audio | Mixer output for known inputs (silence, one voice, resampling, looping); decoding tiny generated fixtures (no third-party audio files). | `murka-audio` |
-| Renderer | Batching logic unit-tested without GL (batch splitting from a `DrawList`). GL output is tested through `murka run --screenshot` (offscreen EGL, GL 3.3 and GL ES 3.0): fixture projects draw known scenes and pixels are compared with a tolerance; skipped with a message when no EGL device exists. Manual checks with `murka run` and `murka run --gles` on `engine/examples/hello`. | `murka-render`, `murka-cli/tests/render_pixels.rs`, `engine/examples` |
+| Renderer | Batching logic unit-tested without GL (batch splitting from a `DrawList`). GL output is tested through `murka run --screenshot` (offscreen EGL, GL 3.3 and GL ES 3.0): fixture projects draw known scenes and pixels are compared with a tolerance; skipped with a message when no EGL device exists. Manual checks with `murka run` and `murka run --gles` on `engine/examples/hello`. Text: `murka-cli/tests/render_text.rs` checks that Latin and Cyrillic texts draw their color inside their measured box. | `murka-render`, `murka-cli/tests/render_pixels.rs`, `murka-cli/tests/render_text.rs`, `engine/examples` |
 | Cross builds | Both Android targets compile at every milestone (`tools/check.sh`). | |
 | 32-bit runtime | Test binaries for `armv7-linux-androideabi` built with `cargo ndk` and run on a device or emulator through `adb shell` (when a device is available): at least `murka-lang` and `murka-physics` suites. | |
 | Android | Manual smoke checklist per milestone (start, rotate, pause/resume, context loss, back, audio after headphone change), later instrumentation tests by the android-expert. | `android/` |
@@ -1021,7 +1066,8 @@ BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, BSL-1.0, CC0-1.0, Unlicen
 | `png` | 0.18 | MIT OR Apache-2.0 | murka-core, murka-cli | PNG decoding; PNG writing for `--screenshot` |
 | `zune-jpeg` | 0.5 | MIT OR Apache-2.0 OR Zlib | murka-core | JPEG decoding |
 | `zune-core` | 0.5 | MIT OR Apache-2.0 OR Zlib | murka-core | decoder options/colorspace types of `zune-jpeg` |
-| `fontdue` | 0.9 | MIT OR Apache-2.0 OR Zlib | murka-core | TTF/OTF rasterization |
+| `fontdue` | 0.9 | MIT OR Apache-2.0 OR Zlib | murka-core | TTF/OTF rasterization (+ `ttf-parser`, `hashbrown`, `allocator-api2`, `equivalent`: MIT OR Apache-2.0; `foldhash`: Zlib; `core_maths`, `libm`: MIT) |
+| `ttf-parser` | 0.25 | MIT OR Apache-2.0 | murka-core | `GPOS` pair kerning (the same version fontdue uses; features `std`, `opentype-layout`) |
 | `symphonia` | 0.6 | **MPL-2.0** | murka-audio | WAV/OGG/MP3 decoding |
 | `rtrb` | 0.4 | MIT OR Apache-2.0 | murka-audio | lock-free SPSC ring buffers |
 | `glow` | 0.18 | MIT OR Apache-2.0 OR Zlib | murka-render, murka-runtime, murka-cli | GL ES 3.0 / GL 3.3 bindings |
@@ -1108,7 +1154,7 @@ has a concrete demo or test.
 | M7 | **Android bring-up** (built; device checks pending): `murka-android`, Gradle `player-core` + `player`, GLSurfaceView, `ApkAssetVfs`, GL loader, lifecycle, context loss, logcat, `device.*`/`hardware.*`/`screen.dpi`, `game.fpsLimit`. | The same example runs on arm64-v8a and armeabi-v7a devices; survives pause/resume and rotation. |
 | M8 | **Input** (built; device checks pending): touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `touch` module, `pressed`/`hold`/`released` handlers, `input(event)`, `murka run --input`. | Two-button example on device; headless tests with injected touches. |
 | M8.5 | **Beginner error hints** (done): API docs for every native (`usage`, summary, example, notes), `usage:`/`example:`/`note:` lines under compile and runtime errors, compile-time arity/module/member checks, `xy.smooth`. | Snapshot tests of rendered messages; doc coverage test. |
-| M9 | **Text**: fontdue, glyph atlas, `Text` objects, `load.font`, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
+| M9 | **Text** (built; device checks pending): fontdue, glyph atlas, `Text` objects, `load.font`, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
 | M10 | **Physics**: `murka-box2d-sys` on all three targets, `murka-physics`, body types on `GameObject`, automatic rectangle shapes (circles for `create.Circle`), rounding, gravity percent, `jump`, `move` with collisions, `isTouching`, `isGrounded`/`groundCheck`, `collision` handlers, fixed-step sync, debug draw. (Exact texture outlines: right after v1, decision E10.) | Platformer example (jump on platforms) on device (both ABIs); headless physics tests. |
 | M11 | **Audio**: decoders, mixer, music streaming, cpal and AAudio backends, `load.audio`, `audio` module, named sounds. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |
 | M12 | **Animation (v1 scope: frame animations via `create.Animation`/`obj.animation`, `.smooth` tweens; no keyframe tracks), saves (`save`/`load.data`), scene switching and preloading, `game.restart`.** | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |

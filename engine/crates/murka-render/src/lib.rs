@@ -6,7 +6,8 @@
 //! (Android, `murka run --gles`): only the shader header differs.
 //!
 //! After a lost context (Android, M7) the renderer is dropped without [`Renderer::destroy`]
-//! and a new one is made; the texture store queues every picture again.
+//! and a new one is made; the texture store queues every picture again, and the glyph atlas
+//! every page (M9, from its CPU copy).
 
 pub mod batch;
 mod renderer;

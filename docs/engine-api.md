@@ -384,10 +384,11 @@ Objects are drawn in creation order (newer on top), objects with `fixed = true` 
 
 | Property | Your example | Notes | M |
 |----------|--------------|-------|---|
-| `text` | `MegaKrutoyTextExample.edit = "..."` | the shown text (renamed from `edit`, E11) | M9 |
+| `text` | `MegaKrutoyTextExample.edit = "..."` | the shown text (renamed from `edit`, E11); `\n` starts a new line; any other value but `nil` shows as `str()` shows it (`Score.text = score`); see §22.5 | M9 |
 | `font` | `nameText.font = load.font("path")` | default: Noto Sans | M9 |
-| `color` | `NameText.color = 255, 255, 255` | text color | M9 |
-| `scale` | 4th value of `create.Text` | text size; 1 = 32 game pixels | M9 |
+| `color` | `NameText.color = 255, 255, 255` | text color (`textColor`, `fontColor` point here) | M9 |
+| `scale` | 4th value of `create.Text` | text size; 1 = 32 game pixels (the font size); `fontSize`, `textSize`, ... point here | M9 |
+| `size` | `Score.size` | the measured text box at scale 1 (read it to place things next to a text); see §22.5 | M9 |
 
 ---
 
@@ -1266,8 +1267,6 @@ Choices made for drawing, the camera and the screen, where this document left a 
   `device.os` is `"Linux"`, `osVersion` the kernel release, `model`/`manufacturer` from DMI,
   `hardware.cpu` the first `model name` of `/proc/cpuinfo`; unknown values are `""` (`ram` 0).
   `hardware.gpu` is `GL_RENDERER` once the GL context exists (empty in headless runs).
-- **`Text` objects** show a faint rounded box of about the text's size until text rendering
-  (M9).
 - **Order and spaces** are as in §5.1 and §6.6; `fixed` objects and `draw.fixed` drawings use
   the coordinates of an unmoved camera at zoom 1.
 
@@ -1298,7 +1297,7 @@ are marked **open**):
   texture. `texture.scale` does not grow the area (it does not grow the object either).
   `alpha` does not matter: an invisible object still takes touches (a hidden touch zone).
   Objects that draw nothing (a class object without texture or shape) use their size
-  (100×100 by default). `Text` objects use their size until texts are measured (M9).
+  (100×100 by default). `Text` objects use their measured text box (§22.5).
 - **Hold and release (as §7.1 says).** `hold` runs once per physics step while the finger is on
   the object; `released` runs when the finger lifts **or is no longer on the object** (it slid
   off, or the object moved away from under it, checked every frame), and then the finger
@@ -1401,6 +1400,47 @@ are marked **open**):
 - **Docs**: `math.min`/`math.max` take several numbers or one list (`math.max(scores)`);
   `draw.*` examples are shown inside `func draw()`; the `Camera.*` examples use the `camera`
   module (a `Camera` object only exists in a scene file).
+
+## 22.5 Implementation notes (M9: text)
+
+Choices made for text, where this document left a gap (the minimal option):
+
+- **Size.** `scale` 1 is a font size of 32 game pixels (pixels per em, as in CSS `font-size`).
+  A text's `size` is its measured box at scale 1: the width of the longest line and the height
+  from the first line's ascent to the last line's descent (Noto Sans: one line at scale 1 is
+  about 44 pixels high). The drawn box is `size` times `scale`, like every object. Setting
+  `size` explicitly (`Score.size = 300, 60`) changes only the box that touches use; the text
+  is drawn as it is, centered on the object. `Score.size = nil` goes back to the measured box.
+- **Lines.** `\n` in the text starts a new line (`"\r\n"` works too); there is no automatic
+  wrapping and no alignment setting (nothing in this document defines them). Lines are
+  **centered** in the box, because the object's `x`, `y` is the center of the box. A tab is
+  as wide as 4 spaces. Characters the font does not have are drawn as the font's "missing"
+  box. No shaping: Latin, Cyrillic and Greek work; Arabic or Indic scripts and color emoji do
+  not (`ARCHITECTURE.md` §7.4).
+- **Hit testing** uses the measured box (times `scale`, turned by `rotation`), without
+  rounding. Touches do not look at the letters' shapes.
+- **Fonts.** `load.font("fonts/pixel.ttf")` reads the file at once: a missing file, a file
+  that is not a TTF/OTF font (a WOFF web font, a picture renamed to `.ttf`) or a broken font is
+  an error of that line, with the usage. A `.mscn` font that cannot be loaded stops the scene
+  like a missing picture (a warning in the editor, where the default font is used instead).
+  `obj.font = nil` goes back to Noto Sans.
+- **Values that are not texts** (user decision, M9). `Score.text = score` and the 6th argument
+  of `create.Text` take any value but `nil` and show what `print` / `str()` show: `5`, `2.5`,
+  `true`, `[1, "a"]`, `{"hp": 1}`, `<Text "Score">`, or what an object's `toString()` returns.
+  `obj.text` then reads that text (a string). `nil` is an error ("write `""` for an empty
+  text"). A `.mscn` file stays typed: there `text` is a string in quotes, as the editor
+  writes it.
+- **Wrong names.** `fontSize`, `font_size`, `textSize`, `textScale`, `letterSize`, ... on a
+  text are errors that point to `scale` (1 = 32 px letters); `textColor` / `fontColor` point to
+  `color`. `T.size = 20` explains that `size` is the touch box. An unknown property of a text
+  lists `color`, `font`, `scale` and `text`.
+- **Font values** compare by file, like textures: `load.font(p) == load.font(p)` is true
+  (one font per path).
+- **`murka check`** reports a string literal path of `load.font("...")` or
+  `load.texture("...")` that is not a project file (or has the wrong extension) as an error
+  at the call, with the run-time message and hints. Games still report it when the line runs.
+- **Kerning** comes from the font (`GPOS` pair kerning, else the old `kern` table).
+- **No `draw.text`.** §6.6 defines no text drawing call; texts are `Text` objects.
 
 ## 23. Rejected alternatives
 

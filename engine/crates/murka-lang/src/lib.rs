@@ -68,8 +68,8 @@ pub use io::{
 pub use parser::parse;
 pub use project::ProjectIndex;
 pub use resolver::{
-    Arity, CallbackParams, CompileEnv, GlobalInfo, HandlerEvent, HostInfo, NameDefiningCall,
-    NameKind, NativeClassInfo, ValueRange,
+    Arity, CallbackParams, CompileEnv, GlobalInfo, HandlerEvent, HostInfo, LiteralArgCheck,
+    LiteralCheckFn, NameDefiningCall, NameKind, NativeClassInfo, ValueRange,
 };
 pub use source::{SourceFile, SourceId, SourceLoc, SourceMap, Span};
 pub use value::{GcRef, Value};

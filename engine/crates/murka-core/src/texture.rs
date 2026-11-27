@@ -8,6 +8,10 @@
 //!
 //! No GL here: after a lost GL context the runtime calls [`TextureStore::requeue_all`], which
 //! decodes the pictures again from their files.
+//!
+//! Generated textures (the glyph atlas pages of [`crate::text`]) only take an id and a size
+//! here ([`TextureStore::add_generated`]); their owner keeps the CPU copy and queues its own
+//! uploads, also after a lost context.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -179,7 +183,8 @@ pub fn premultiply(pixels: &mut [u8]) {
 }
 
 struct Entry {
-    path: ResPath,
+    /// `None` for generated textures (no file behind them).
+    path: Option<ResPath>,
     width: u32,
     height: u32,
     /// Waiting for the renderer.
@@ -228,7 +233,7 @@ impl TextureStore {
             height: image.height,
         };
         self.entries.push(Entry {
-            path: path.clone(),
+            path: Some(path.clone()),
             width: image.width,
             height: image.height,
             pending: Some(image),
@@ -252,7 +257,22 @@ impl TextureStore {
     }
 
     pub fn path(&self, id: TextureId) -> Option<&ResPath> {
-        self.entries.get(id.0 as usize).map(|e| &e.path)
+        self.entries
+            .get(id.0 as usize)
+            .and_then(|e| e.path.as_ref())
+    }
+
+    /// An id for a texture made by the engine (a glyph atlas page). Its owner uploads the
+    /// pixels; this store never queues or re-decodes it.
+    pub fn add_generated(&mut self, width: u32, height: u32) -> Result<TextureId, String> {
+        let id = TextureId(u32::try_from(self.entries.len()).map_err(|_| "too many textures")?);
+        self.entries.push(Entry {
+            path: None,
+            width,
+            height,
+            pending: None,
+        });
+        Ok(id)
     }
 
     pub fn len(&self) -> usize {
@@ -283,13 +303,14 @@ impl TextureStore {
     pub fn requeue_all(&mut self, vfs: &dyn Vfs) -> Vec<String> {
         let mut problems = Vec::new();
         for e in &mut self.entries {
+            let Some(path) = &e.path else { continue };
             if e.pending.is_some() {
                 continue;
             }
             let decoded = vfs
-                .read(&e.path)
-                .map_err(|err| format!("cannot read the picture '{}': {err}", e.path))
-                .and_then(|bytes| decode_image(&bytes, e.path.as_str()));
+                .read(path)
+                .map_err(|err| format!("cannot read the picture '{path}': {err}"))
+                .and_then(|bytes| decode_image(&bytes, path.as_str()));
             match decoded {
                 // The object sizes were taken from the old size; keep the texture only if
                 // it still matches.
@@ -297,8 +318,7 @@ impl TextureStore {
                     e.pending = Some(image);
                 }
                 Ok(_) => problems.push(format!(
-                    "the picture '{}' changed its size while the game ran",
-                    e.path
+                    "the picture '{path}' changed its size while the game ran"
                 )),
                 Err(message) => problems.push(message),
             }
@@ -451,5 +471,16 @@ mod tests {
         assert!(store.requeue_all(&vfs).is_empty());
         assert_eq!(store.take_uploads().len(), 1);
         assert_eq!(store.path(first.id), Some(&a));
+
+        // A generated texture takes the next id and is never queued or re-decoded.
+        let page = store.add_generated(1024, 1024).unwrap();
+        assert_eq!(page, TextureId(1));
+        assert_eq!(
+            store.info(page).map(|i| (i.width, i.height)),
+            Some((1024, 1024))
+        );
+        assert_eq!(store.path(page), None);
+        assert!(store.requeue_all(&vfs).is_empty());
+        assert_eq!(store.take_uploads().len(), 1);
     }
 }

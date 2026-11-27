@@ -71,12 +71,24 @@ impl Player {
         let renderer = Renderer::new(gl)?;
         self.game.engine.world.device.gpu = renderer.gl_renderer();
         if self.renderer.replace(renderer).is_some() {
-            let vfs = self.game.world().vfs_rc();
-            let problems = self.game.engine.world.textures.requeue_all(vfs.as_ref());
+            let problems = self.game.engine.world.requeue_textures();
             self.log
                 .extend(problems.into_iter().map(|p| format!("warning: {p}\n")));
         }
         Ok(())
+    }
+
+    /// Desktop debugging of a lost GL context (`murka run --simulate-context-loss`, F9 in
+    /// the window; `docs/ARCHITECTURE.md` §7.5): the same path as Android's
+    /// `onSurfaceCreated` after a loss. The renderer forgets its GL objects without deleting
+    /// them, a new one is built on `gl` (a loader of the context that is still current) and
+    /// every texture goes up again: pictures decoded from their files, glyph atlas pages
+    /// from their CPU copy. Game state is untouched. Without a renderer it does nothing.
+    pub fn simulate_context_loss(&mut self, gl: glow::Context) -> Result<(), RenderError> {
+        if self.renderer.is_none() {
+            return Ok(());
+        }
+        self.surface_created(gl)
     }
 
     /// What the game runs on (`device.*`, `hardware.*`). `hardware.gpu` is filled in from
@@ -136,7 +148,11 @@ impl Player {
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
-        if let Err(e) = renderer.upload_pending(&mut self.game.engine.world.textures) {
+        let world = &mut self.game.engine.world;
+        if let Err(e) = renderer.upload_pending(&mut world.textures) {
+            self.log.push(format!("warning: {e}\n"));
+        }
+        if let Err(e) = renderer.upload_glyphs(&mut world.text) {
             self.log.push(format!("warning: {e}\n"));
         }
         renderer.render(self.game.engine.draw_list(), self.surface);

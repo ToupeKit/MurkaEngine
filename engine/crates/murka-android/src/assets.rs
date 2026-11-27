@@ -16,18 +16,32 @@
 //! `game/`, with `/` separators. Folders are implied by the files' paths. `exists` and `list`
 //! answer from the index; `read` opens the asset (a file missing from the index is reported
 //! as missing even if the APK has it, so the index is the single source of truth).
+//!
+//! The engine's own files are next to the game, in `assets/engine/` (copied from
+//! `engine/assets/` by the Gradle build of `player-core`): the default font
+//! [`DEFAULT_FONT_ASSET`] with its license `engine/fonts/OFL.txt`.
 
 use std::collections::BTreeSet;
 use std::io;
 
 use murka_core::vfs::DirEntry;
-use murka_core::{ResPath, Vfs};
+use murka_core::{FontData, ResPath, Vfs};
 
 /// The folder of the game inside `assets/`.
 pub const GAME_DIR: &str = "game";
 /// The index file inside `assets/`.
 pub const INDEX_FILE: &str = "game.index";
 const INDEX_HEADER: &str = "murka-index 1";
+/// The default font inside `assets/` (`docs/ARCHITECTURE.md` §7.4).
+pub const DEFAULT_FONT_ASSET: &str = "engine/fonts/NotoSans-Regular.ttf";
+
+/// The default font from the APK, or why it is missing (texts are then not drawn).
+pub fn read_default_font(source: &impl AssetSource) -> Result<FontData, String> {
+    source
+        .read(DEFAULT_FONT_ASSET)
+        .map(FontData::from)
+        .map_err(|e| format!("cannot read assets/{DEFAULT_FONT_ASSET}: {e}"))
+}
 
 /// Reads one asset by its path inside `assets/` (the `AAssetManager` on Android).
 pub trait AssetSource {
@@ -235,6 +249,16 @@ mod tests {
         assert_eq!(sprites.len(), 2);
         assert!(sprites[1].is_dir && sprites[1].path == p("sprites/ui"));
         assert!(v.list(&p("main.murka")).is_err());
+    }
+
+    #[test]
+    fn the_default_font_is_read_from_the_engine_folder() {
+        let mut files = HashMap::new();
+        files.insert(DEFAULT_FONT_ASSET.to_owned(), vec![0, 1, 0, 0]);
+        let font = read_default_font(&FakeAssets(files)).unwrap();
+        assert_eq!(font.bytes(), &[0, 1, 0, 0]);
+        let e = read_default_font(&FakeAssets(HashMap::new())).unwrap_err();
+        assert!(e.contains("engine/fonts/NotoSans-Regular.ttf"), "{e}");
     }
 
     #[test]

@@ -15,10 +15,15 @@ pub(crate) fn property_hints(class: &str, name: &str) -> Vec<String> {
     let Some(doc) = find(class).or_else(|| find("GameObject")) else {
         return Vec::new();
     };
-    vec![
+    let mut hints = vec![
         format!("usage: {}", doc.usage),
         format!("example: {}", doc.example),
-    ]
+    ];
+    if class == "Text" && name == "size" {
+        // `T.size = 20` meant bigger letters.
+        hints.push(format!("note: {TEXT_SIZE_NOTE}"));
+    }
+    hints
 }
 
 /// `usage:` and `example:` of the entry `key` (`game.paused`, `camera.zoom`).
@@ -43,6 +48,10 @@ pub(crate) fn color_hints(class: &str) -> Vec<String> {
     );
     hints
 }
+
+/// Under a wrong letter size of a text (`T.fontSize = 20`, `T.size = 20`).
+pub(crate) const TEXT_SIZE_NOTE: &str =
+    "a text's size is its touch box, measured from the letters; scale makes the letters bigger";
 
 /// Registered with the VM together with the bindings (`modules::register_modules`).
 pub(crate) static DOCS: &[Doc] = &[
@@ -225,7 +234,12 @@ pub(crate) static DOCS: &[Doc] = &[
         "load.font(path)",
         "a font (TTF or OTF)",
         "Score.font = load.font(\"fonts/pixel.ttf\")",
-    ),
+    )
+    .notes(&[
+        "the file is read at once: a missing or broken font is an error of this line",
+        "without a font, texts use Noto Sans (Latin, Cyrillic and Greek letters)",
+    ])
+    .aliases(&["typeface", "ttf", "otf"]),
     Doc::function(
         "load.audio",
         "load.audio(name, path)",
@@ -784,16 +798,36 @@ pub(crate) static DOCS: &[Doc] = &[
     Doc::property(
         "Text.text",
         "obj.text = \"...\"",
-        "the shown text",
-        "Score.text = \"Score: \" + str(score)",
+        "the shown text (numbers too)",
+        "Score.text = f\"Score: {score}\"",
     )
+    .notes(&[
+        "\\n starts a new line; obj.size is the measured size of the text",
+        "any other value shows as str(value) does: Score.text = score",
+    ])
     .aliases(&["edit", "value", "string", "label", "content"]),
+    Doc::property(
+        "Text.scale",
+        "obj.scale = factor",
+        "letter size: 1 = 32 px letters",
+        "Score.scale = 2",
+    )
+    .aliases(&["zoom"]),
+    Doc::property(
+        "Text.color",
+        "obj.color = r, g, b",
+        "the letter color",
+        "Score.color = 255, 255, 0",
+    )
+    .aliases(&["colour", "tint", "fill"]),
     Doc::property(
         "Text.font",
         "obj.font = load.font(path)",
         "the font (nil = Noto Sans)",
         "Score.font = load.font(\"pixel.ttf\")",
-    ),
+    )
+    .notes(&["a font is a .ttf or .otf file of the project, loaded with load.font(path)"])
+    .aliases(&["typeface", "fontFamily", "fontName"]),
     // ---- parts -------------------------------------------------------------------------
     Doc::property(
         "Texture.scale",
@@ -979,6 +1013,98 @@ pub(crate) static DOCS: &[Doc] = &[
         "func back() game.exit end",
     ),
     // ---- common mistakes (`murka_lang::DocKind::Mistake`) ------------------------------
+    Doc::mistake(
+        "mistake.GameObject.font",
+        "create.Text(name, x, y, scale, color, text)",
+        "only Text objects have a font: make one with create.Text(...), then set its font",
+        "create.Text(\"Title\", 0, 200, 2, RGB(255, 255, 255), \"My Game\").font = load.font(\"fonts/pixel.ttf\")",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.text",
+        "create.Text(name, x, y, scale, color, text)",
+        "only Text objects show a text: make one with create.Text(...)",
+        "create.Text(\"Score\", 0, 300, 1, RGB(255, 255, 255), \"Score: 0\")",
+    ),
+    Doc::mistake(
+        "mistake.Text.fontSize",
+        "obj.scale = factor",
+        "the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px",
+        "Score.scale = 2",
+    )
+    .notes(&[TEXT_SIZE_NOTE]),
+    Doc::mistake(
+        "mistake.Text.font_size",
+        "obj.scale = factor",
+        "the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px",
+        "Score.scale = 2",
+    )
+    .notes(&[TEXT_SIZE_NOTE]),
+    Doc::mistake(
+        "mistake.Text.fontsize",
+        "obj.scale = factor",
+        "the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px",
+        "Score.scale = 2",
+    )
+    .notes(&[TEXT_SIZE_NOTE]),
+    Doc::mistake(
+        "mistake.Text.textSize",
+        "obj.scale = factor",
+        "the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px",
+        "Score.scale = 2",
+    )
+    .notes(&[TEXT_SIZE_NOTE]),
+    Doc::mistake(
+        "mistake.Text.text_size",
+        "obj.scale = factor",
+        "the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px",
+        "Score.scale = 2",
+    )
+    .notes(&[TEXT_SIZE_NOTE]),
+    Doc::mistake(
+        "mistake.Text.textScale",
+        "obj.scale = factor",
+        "the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px",
+        "Score.scale = 2",
+    )
+    .notes(&[TEXT_SIZE_NOTE]),
+    Doc::mistake(
+        "mistake.Text.fontScale",
+        "obj.scale = factor",
+        "the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px",
+        "Score.scale = 2",
+    )
+    .notes(&[TEXT_SIZE_NOTE]),
+    Doc::mistake(
+        "mistake.Text.letterSize",
+        "obj.scale = factor",
+        "the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px",
+        "Score.scale = 2",
+    )
+    .notes(&[TEXT_SIZE_NOTE]),
+    Doc::mistake(
+        "mistake.Text.textColor",
+        "obj.color = r, g, b",
+        "the letter color of a text is its color",
+        "Score.color = 255, 255, 0",
+    ),
+    Doc::mistake(
+        "mistake.Text.text_color",
+        "obj.color = r, g, b",
+        "the letter color of a text is its color",
+        "Score.color = 255, 255, 0",
+    ),
+    Doc::mistake(
+        "mistake.Text.fontColor",
+        "obj.color = r, g, b",
+        "the letter color of a text is its color",
+        "Score.color = 255, 255, 0",
+    ),
+    Doc::mistake(
+        "mistake.Text.font_color",
+        "obj.color = r, g, b",
+        "the letter color of a text is its color",
+        "Score.color = 255, 255, 0",
+    ),
     Doc::mistake(
         "mistake.GameObject.destroy",
         "destroy.object(obj)",

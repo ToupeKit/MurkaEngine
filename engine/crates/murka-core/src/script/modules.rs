@@ -4,9 +4,11 @@
 //! `RGBA`, `dynamic`, `static`, `kinematic`), the smooth-change hook and the object-name
 //! hook.
 
+use std::rc::Rc;
+
 use murka_lang::{
-    FiberOwner, FiberResult, LockType, NativeClassDesc, NativeHandle, NativeHooks, NativeRef,
-    RuntimeError, Value, Vm,
+    FiberOwner, FiberResult, LiteralArgCheck, LockType, NativeClassDesc, NativeHandle, NativeHooks,
+    NativeRef, RuntimeError, Value, Vm,
 };
 
 use super::objects::{
@@ -24,7 +26,7 @@ use crate::engine::{EngineError, World};
 use crate::node::{NodeKind, Shape};
 use crate::tree::{NodeId, PropertyError};
 use crate::value::{Color, DataValue};
-use crate::vfs::ResPath;
+use crate::vfs::{ResPath, Vfs};
 
 fn engine_error(e: EngineError) -> RuntimeError {
     match e {
@@ -292,9 +294,13 @@ fn create_text(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Valu
     let (name, x, y) = shape_args(vm, args)?;
     let scale = arg_number(vm, args, 4)?;
     let color = arg_color(vm, w, args, 5)?;
-    let shown = match vm.as_str(args[6]) {
-        Some(s) => s.to_owned(),
-        None => vm.display(args[6]),
+    // Any value shows as `str(value)` would (`T.text = score` too); `nil` is no text.
+    let shown = match args[6] {
+        Value::Nil => {
+            return Err(RuntimeError::bad_argument(6, "a text", "nil")
+                .with_hints([objects::EMPTY_TEXT_NOTE.to_owned()]));
+        }
+        v => vm.str_value(w, v)?,
     };
     let id = w
         .create_text(&name, x, y, scale, color, &shown)
@@ -459,6 +465,10 @@ fn find_class_native(
 
 // ---- load and save -----------------------------------------------------------------------
 
+/// Under a missing file: how paths are written.
+const PATH_NOTE: &str = "note: paths are relative to the project folder and case-sensitive: \
+                         \"fonts/Pixel.ttf\" is not \"fonts/pixel.ttf\"";
+
 /// A project file for `load.*`: a valid path with the right extension that exists.
 fn resource_path(
     vm: &Vm<World>,
@@ -469,23 +479,59 @@ fn resource_path(
 ) -> Result<ResPath, RuntimeError> {
     let text = vm
         .as_str(v)
-        .map(str::to_owned)
         .ok_or_else(|| RuntimeError::bad_argument(1, "a file path in quotes", vm.type_name(v)))?;
-    let path = ResPath::new(&text).map_err(|e| err(format!("'{text}': {e}")))?;
+    project_file(w.vfs(), text, kind, what)
+        .map_err(|(message, hints)| err(message).with_usage().with_hints(hints))
+}
+
+/// The project file `text` names for `what` (`load.font`), or why it is none: the message
+/// and the hint lines under the call's usage. Shared by the call and by `murka check`,
+/// which checks literal paths ([`literal_path_checks`]).
+fn project_file(
+    vfs: &dyn Vfs,
+    text: &str,
+    kind: ResKind,
+    what: &str,
+) -> Result<ResPath, (String, Vec<String>)> {
+    let path = ResPath::new(text).map_err(|e| (format!("'{text}': {e}"), Vec::new()))?;
     let ext = path.extension().map(str::to_ascii_lowercase);
     if !ext
         .as_deref()
         .is_some_and(|e| kind.extensions().contains(&e))
     {
-        return Err(err(format!(
-            "{what} needs a {} file, got '{text}'",
-            kind.extensions().join(", ")
-        )));
+        return Err((
+            format!(
+                "{what} needs a {} file, got '{text}'",
+                kind.extensions().join(", ")
+            ),
+            Vec::new(),
+        ));
     }
-    if !w.vfs().exists(&path) {
-        return Err(err(format!("there is no file '{text}' in the project")));
+    if !vfs.exists(&path) {
+        return Err((
+            format!("there is no file '{text}' in the project"),
+            vec![PATH_NOTE.to_owned()],
+        ));
     }
     Ok(path)
+}
+
+/// The `load.*` calls whose literal path `murka check` checks against the project's files
+/// (`HostInfo::literal_args`): the same message and hints as when the call runs.
+pub(crate) fn literal_path_checks(vfs: Rc<dyn Vfs>) -> Vec<(String, LiteralArgCheck)> {
+    [
+        ("load.texture", ResKind::Texture),
+        ("load.font", ResKind::Font),
+    ]
+    .into_iter()
+    .map(|(call, kind)| {
+        let vfs = Rc::clone(&vfs);
+        let check = LiteralArgCheck::new(1, move |text| {
+            project_file(vfs.as_ref(), text, kind, call).err()
+        });
+        (call.to_owned(), check)
+    })
+    .collect()
 }
 
 fn load_texture(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
@@ -495,6 +541,14 @@ fn load_texture(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Val
 
 fn load_font(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     let path = resource_path(vm, w, args[1], ResKind::Font, "load.font")?;
+    // Loaded now, so a broken font is an error of the `load.font` line.
+    let vfs = w.vfs_rc();
+    w.text.load_font(vfs.as_ref(), &path).map_err(|m| {
+        err(m).with_usage().with_hints([
+            "note: a font is a .ttf or .otf file (web fonts like .woff must be converted first)"
+                .to_owned(),
+        ])
+    })?;
     objects::font_value(vm, w, path)
 }
 

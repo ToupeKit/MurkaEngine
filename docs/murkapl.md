@@ -436,6 +436,8 @@ From lowest to highest. All binary operators are left-associative except `**`.
 - `x in c` checks membership: an element of a list, a key of a map, a substring of a string, a value
   in a range.
 - There is no implicit string conversion: `"hp: " + 5` is an error. Use `str(5)` or an f-string.
+  The error (also `5 + " lives"`, a float or a bool with a string) shows that usage and an
+  example under it (§22.1).
 - There is no conditional (ternary) expression in v0.1. `cond and a or b` works when `a` is truthy.
 
 ### 6.2 Calls
@@ -1571,6 +1573,9 @@ main.murka:1:7: error: 'random' is a module, not a function
   random.float()?" (not an error: a variable that may hold a function is a normal
   condition). At run time "cannot add func and int", comparisons with a function and
   "cannot iterate over func" get a note about the missing `()`.
+- **A text joined with a number** (M9): "cannot add string and int" (either order; also a
+  float or a bool) gets the usage `f"Score: {score}" or "Score: " + str(score)`, an example
+  and a note that `+` joins two texts only. The `Error` object's message stays the same.
 - **Why a value is nil**: a native that returns `nil` may call `Vm::explain_nil(message)`;
   when the very next instruction fails on that `nil` (a field read or write), the error is
   the explanation: "find.object found no object named 'Nope', so it gave nil ...",

@@ -2873,11 +2873,12 @@ impl<H> Vm<H> {
             .unwrap_or_default();
         let mut docs: Vec<&Doc> = close.iter().filter_map(|c| doc_of(c)).collect();
         if docs.is_empty() {
-            // A class with only a few members (`create.shape`): show them all.
+            // A class with only a few members of its own (`create.shape`, `Text`): show
+            // them all.
             let all = native
                 .map(|n| self.host_info.docs.members(n))
                 .unwrap_or_default();
-            if all.len() <= 3 {
+            if all.len() <= crate::docs::MAX_LISTED_MEMBERS {
                 docs = all;
             }
         }

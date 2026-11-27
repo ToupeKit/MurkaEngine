@@ -19,12 +19,12 @@ use jni_sys::{
     JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jclass, jfloat,
     jint, jlong, jobject, jobjectArray, jstring,
 };
-use murka_core::DeviceInfo;
 use murka_core::manifest::Orientation;
+use murka_core::{DefaultFont, DeviceInfo};
 
 use super::asset_manager::ApkAssets;
 use super::ffi::AAssetManager_fromJava;
-use crate::assets::ApkAssetVfs;
+use crate::assets::{ApkAssetVfs, read_default_font};
 use crate::host::{Host, HostConfig};
 use crate::logcat::{self, LogcatSink};
 
@@ -204,11 +204,19 @@ extern "system" fn create(
                 ram_mb: u64::try_from(ram_mb).unwrap_or(0),
             };
             let save_dir = string(env, save_dir);
+            let default_font = match read_default_font(&assets) {
+                Ok(font) => DefaultFont::Data(font),
+                Err(e) => {
+                    logcat::write_engine_message(&format!("warning: {e}; texts are not drawn"));
+                    DefaultFont::None
+                }
+            };
             let config = HostConfig {
                 editor_run,
                 save_dir: (!save_dir.is_empty()).then(|| PathBuf::from(save_dir)),
                 device,
                 dpi: f64::from(dpi),
+                default_font,
             };
             let opened = ApkAssetVfs::open(assets).and_then(|vfs| {
                 logcat::info(&format!(

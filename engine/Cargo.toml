@@ -37,6 +37,11 @@ glow = "0.18"
 png = "0.18"
 zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 zune-core = "0.5"
+# TTF/OTF parsing and glyph rasterization (murka-core text, ARCHITECTURE.md §7.4).
+fontdue = "0.9"
+# Already in the tree through fontdue; used directly for GPOS pair kerning, which fontdue
+# does not read (it only knows the old `kern` table, and Noto Sans has none).
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
 # Desktop only (murka-cli). X11 and Wayland, no client-side decorations (they pull in a
 # font renderer); every system library is loaded at run time, so no -dev packages are needed.
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }

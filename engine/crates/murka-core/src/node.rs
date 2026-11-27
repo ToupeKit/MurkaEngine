@@ -85,6 +85,10 @@ pub struct ObjectData {
     pub texture_id: Option<TextureId>,
     /// The size of the decoded texture in pixels, the default `size` of the object.
     pub texture_size: Option<[f64; 2]>,
+    /// The measured box of a `Text` object's text at scale 1 (not a property: measured by
+    /// the world, `World::resolve_text`, and cleared when `text` or `font` change). It is
+    /// the default `size` of a text.
+    pub text_size: Option<[f64; 2]>,
 }
 
 /// The size of an object without an explicit size or texture (`engine-api.md` §5.1).
@@ -115,14 +119,17 @@ impl Default for ObjectData {
             ground_check_angle: 45.0,
             texture_id: None,
             texture_size: None,
+            text_size: None,
         }
     }
 }
 
 impl ObjectData {
-    /// `size`, or else the texture's size, or else 100×100 (`engine-api.md` §5.1).
+    /// `size`, or else the measured text (a `Text`), or else the texture's size, or else
+    /// 100×100 (`engine-api.md` §5.1, §22.5).
     pub fn effective_size(&self) -> [f64; 2] {
         self.size
+            .or(self.text_size)
             .or(self.texture_size)
             .unwrap_or(DEFAULT_OBJECT_SIZE)
     }
@@ -326,17 +333,25 @@ impl NodeKind {
             }
         }
 
-        if let NodeKind::Text(_, t) = self {
+        if let NodeKind::Text(o, t) = self {
             match name {
                 "text" => {
                     let V::Str(s) = value else {
                         return Err(SetError::WrongType);
                     };
+                    if s != t.text {
+                        // Measured again by the world (the node has no fonts).
+                        o.text_size = None;
+                    }
                     t.text = s;
                     return Ok(());
                 }
                 "font" => {
-                    t.font = opt_res(value)?;
+                    let font = opt_res(value)?;
+                    if font != t.font {
+                        o.text_size = None;
+                    }
+                    t.font = font;
                     return Ok(());
                 }
                 _ => {}

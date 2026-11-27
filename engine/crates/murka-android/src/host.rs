@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use murka_core::input::KEY_BACK;
 use murka_core::manifest::Orientation;
-use murka_core::{DeviceInfo, GameConfig, GameError, OutputSink, TouchPhase, Vfs};
+use murka_core::{DefaultFont, DeviceInfo, GameConfig, GameError, OutputSink, TouchPhase, Vfs};
 use murka_runtime::{FrameClock, FramePacer, Player};
 
 /// Script timeout of editor runs (exported games have none, `ARCHITECTURE.md` §20 D10).
@@ -31,6 +31,9 @@ pub struct HostConfig {
     pub device: DeviceInfo,
     /// Physical density (`screen.dpi`); 0 or less keeps the default.
     pub dpi: f64,
+    /// The default font: from the APK's assets on Android (`assets::read_default_font`);
+    /// desktop tests search the engine's source tree.
+    pub default_font: DefaultFont,
 }
 
 /// What the activity should do after a frame (the `drawFrame` result).
@@ -110,6 +113,7 @@ impl Host {
             stop_on_error: config.editor_run,
             script_timeout: config.editor_run.then_some(EDITOR_SCRIPT_TIMEOUT),
             save_dir: config.save_dir,
+            default_font: config.default_font,
             ..GameConfig::default()
         };
         let mut player = Player::open(vfs, game_config).map_err(|e| e.render())?;

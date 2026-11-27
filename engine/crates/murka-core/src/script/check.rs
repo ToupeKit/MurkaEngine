@@ -334,6 +334,13 @@ pub fn check_project(vfs: Box<dyn Vfs>) -> CheckReport {
     }
 
     let mut hooks = ScriptHooks::new(world, &GameConfig::default());
+    // Literal paths of `load.texture("...")` / `load.font("...")` must name project files:
+    // the run would stop at that line (only here: a game reports it when the line runs).
+    hooks
+        .vm
+        .host_info_mut()
+        .literal_args
+        .extend(modules::literal_path_checks(world.vfs_rc()));
     let compiled = compile_scripts(&mut hooks.vm, world);
     report.scripts = compiled.scripts;
     let warnings = hooks.vm.take_warnings();

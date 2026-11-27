@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use glow::HasContext;
 use murka_core::draw::DrawList;
 use murka_core::manifest::TextureFilter;
+use murka_core::text::{CoverageUpload, TextSystem};
 use murka_core::texture::{Image, TextureId, TextureStore};
 use murka_core::view::fit;
 
@@ -239,6 +240,92 @@ impl Renderer {
         Ok(())
     }
 
+    /// Uploads rows of a coverage texture (a glyph atlas page): `R8`, sampled as
+    /// `(c, c, c, c)` through the swizzle RRRR, so the sprite shader sees premultiplied white
+    /// with alpha `c`. The texture is made on its first upload.
+    pub fn upload_coverage(&mut self, up: &CoverageUpload) -> Result<(), RenderError> {
+        let (w, h) = (up.width as usize, up.height as usize);
+        let fits = up.width > 0
+            && up.height > 0
+            && u64::from(up.y) + u64::from(up.rows) <= u64::from(up.height)
+            && up.pixels.len() == w * up.rows as usize;
+        if !fits {
+            return Err(RenderError(format!(
+                "coverage texture {}: {} bytes for rows {}+{} of {}×{}",
+                up.id.0,
+                up.pixels.len(),
+                up.y,
+                up.rows,
+                up.width,
+                up.height
+            )));
+        }
+        let known = self
+            .textures
+            .get(&up.id)
+            .is_some_and(|t| t.width == up.width && t.height == up.height);
+        if !known {
+            let whole = up.y == 0 && up.rows == up.height;
+            let zeros;
+            let pixels = if whole {
+                &up.pixels
+            } else {
+                zeros = vec![0u8; w * h];
+                &zeros
+            };
+            // SAFETY: the context is current (module contract); `pixels` has exactly
+            // width × height bytes, as tex_image_2d reads for R8 rows with alignment 1.
+            let texture =
+                unsafe { create_coverage_texture(&self.gl, up.width, up.height, pixels)? };
+            if let Some(old) = self.textures.insert(
+                up.id,
+                GlTexture {
+                    texture,
+                    width: up.width,
+                    height: up.height,
+                },
+            ) {
+                // SAFETY: `old.texture` was created on this context and is no longer used.
+                unsafe { self.gl.delete_texture(old.texture) };
+            }
+            if whole {
+                return Ok(());
+            }
+        }
+        let Some(t) = self.textures.get(&up.id) else {
+            return Ok(());
+        };
+        // SAFETY: the context is current (module contract); the texture is ours and has
+        // `height` rows of `width` bytes; the slice holds exactly `rows` of them from row `y`
+        // (checked above), as tex_sub_image_2d reads with alignment 1.
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(t.texture));
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            self.gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                to_i32(up.y),
+                to_i32(up.width),
+                to_i32(up.rows),
+                glow::RED,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&up.pixels)),
+            );
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+        Ok(())
+    }
+
+    /// Uploads the glyph atlas rows that changed since the last call.
+    pub fn upload_glyphs(&mut self, text: &mut TextSystem) -> Result<(), RenderError> {
+        for up in text.take_uploads() {
+            self.upload_coverage(&up)?;
+        }
+        Ok(())
+    }
+
     /// The size of an uploaded texture.
     pub fn texture_size(&self, id: TextureId) -> Option<(u32, u32)> {
         self.textures.get(&id).map(|t| (t.width, t.height))
@@ -287,9 +374,18 @@ impl Renderer {
                     gl.enable_vertex_attrib_array(index);
                 }
                 gl.active_texture(glow::TEXTURE0);
-                gl.bind_sampler(0, Some(sampler));
+                let mut bound_sampler = None;
                 let mut space = None;
                 for batch in &geometry.batches {
+                    // Glyphs are smooth however the project samples its pictures.
+                    let wanted = match batch.texture {
+                        TextureKey::Glyphs(_) => self.linear,
+                        _ => sampler,
+                    };
+                    if bound_sampler != Some(wanted) {
+                        bound_sampler = Some(wanted);
+                        gl.bind_sampler(0, Some(wanted));
+                    }
                     if space != Some(batch.space) {
                         space = Some(batch.space);
                         let p = Projection::of(batch.space, list, &view);
@@ -303,7 +399,7 @@ impl Renderer {
                     }
                     let texture = match batch.texture {
                         TextureKey::White => self.white,
-                        TextureKey::Texture(id) => {
+                        TextureKey::Texture(id) | TextureKey::Glyphs(id) => {
                             self.textures.get(&id).map_or(self.white, |t| t.texture)
                         }
                     };
@@ -488,6 +584,53 @@ unsafe fn create_texture(
             glow::TEXTURE_WRAP_T,
             glow::CLAMP_TO_EDGE as i32,
         );
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        Ok(texture)
+    }
+}
+
+/// # Safety
+/// The context of `gl` must be current; `pixels` holds width × height bytes.
+unsafe fn create_coverage_texture(
+    gl: &glow::Context,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<glow::Texture, RenderError> {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let texture = gl.create_texture().map_err(RenderError)?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::R8 as i32,
+            to_i32(u64::from(width)),
+            to_i32(u64::from(height)),
+            0,
+            glow::RED,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(Some(pixels)),
+        );
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        // Coverage c samples as (c, c, c, c): premultiplied white (ARCHITECTURE.md §7.4).
+        for swizzle in [
+            glow::TEXTURE_SWIZZLE_R,
+            glow::TEXTURE_SWIZZLE_G,
+            glow::TEXTURE_SWIZZLE_B,
+            glow::TEXTURE_SWIZZLE_A,
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, swizzle, glow::RED as i32);
+        }
+        for (name, value) in [
+            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
+        }
         gl.bind_texture(glow::TEXTURE_2D, None);
         Ok(texture)
     }

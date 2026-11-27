@@ -26,7 +26,11 @@ cd android
 ./gradlew :player:assembleDebug -Pmurka.game=/path/to/MyGame   # another project folder
 ```
 
-The APK is `player/build/outputs/apk/debug/player-debug.apk` (debug-signed). The first build
+The APK is `player/build/outputs/apk/debug/player-debug.apk` (debug-signed). Besides the game
+in `assets/game/`, it carries the engine's own files in `assets/engine/`: `player-core`'s task
+`packEngineAssets<Variant>` copies `../engine/assets/` there (the default font
+`fonts/NotoSans-Regular.ttf` and its license `fonts/OFL.txt`, which must always ship together;
+`docs/ARCHITECTURE.md` §7.4, §17). The first build
 downloads Gradle and the Android plugin into `~/.gradle`. `../engine/tools/check.sh
 --android-apk` runs the same build after the Rust checks.
 

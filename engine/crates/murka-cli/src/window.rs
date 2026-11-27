@@ -10,6 +10,9 @@
 //!   window center, to try two fingers (pinches, two buttons at once). Touch screens send
 //!   their fingers as they are. Backspace is Android's Back (`"back"`); arrows, space,
 //!   enter, letters and digits are key events for `input(event)`.
+//! - F9 (or `--simulate-context-loss FRAME`, after that frame) acts as if the GL context
+//!   was lost: the renderer is rebuilt and every texture uploaded again, as on Android
+//!   (`ARCHITECTURE.md` §7.5).
 //! - A script error stops the game: the message goes to stderr, the last frame stays on
 //!   the screen and the title says so (an error screen comes with the editor).
 
@@ -48,6 +51,8 @@ pub struct WindowOptions {
     pub frames: Option<u64>,
     /// `--input FILE`: scripted touches and keys by frame.
     pub input: InputScript,
+    /// `--simulate-context-loss FRAME`: lose the GL context after that frame is drawn.
+    pub context_loss: Option<u64>,
 }
 
 /// The pointer id of the mouse finger, and of the mirrored second finger (Ctrl).
@@ -236,6 +241,22 @@ impl App {
         Ok(())
     }
 
+    /// F9 / `--simulate-context-loss`: the renderer is rebuilt on the same context, as if
+    /// it was new (`Player::simulate_context_loss`).
+    fn lose_context(&mut self) {
+        let Some(gl) = &self.gl else { return };
+        let loader = load_gl(&gl.context.display());
+        match self.player.simulate_context_loss(loader) {
+            Ok(()) => eprintln!(
+                "murka: simulated a lost GL context after frame {}",
+                self.frames
+            ),
+            Err(e) => eprintln!("murka: cannot set up the renderer again: {e}"),
+        }
+        gl.window.request_redraw();
+        self.print_log();
+    }
+
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
         self.print_log();
         if let Err(message) = self.player.game_mut().flush_saves() {
@@ -278,6 +299,10 @@ impl App {
             if let Err(e) = gl.surface.swap_buffers(&gl.context) {
                 eprintln!("murka: cannot show the frame: {e}");
             }
+        }
+        if self.options.context_loss == Some(self.frames) {
+            self.options.context_loss = None;
+            self.lose_context();
         }
         let done = self.options.frames.is_some_and(|n| self.frames >= n);
         if self.player.exit_requested() || done {
@@ -379,6 +404,16 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => self.quit(event_loop),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key: Key::Named(NamedKey::F9),
+                        state: ElementState::Pressed,
+                        repeat: false,
+                        ..
+                    },
+                ..
+            } => self.lose_context(),
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {

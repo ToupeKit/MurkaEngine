@@ -386,3 +386,47 @@ main.murka:1:10: runtime error: cannot iterate over func (expected a list, map, 
         ),
     ]);
 }
+
+#[test]
+fn a_text_joined_with_a_number_shows_str_and_fstrings() {
+    let hints = "  usage: f\"Score: {score}\" or \"Score: \" + str(score)\n  \
+                 example: print(f\"Lives: {lives}\")\n  \
+                 note: + joins two texts only: put a number into an f-string or turn it into a \
+                 text with str(...)\n";
+    check(&[
+        (
+            "var score = 5\nprint(\"Score: \" + score)",
+            &format!(
+                "main.murka:2:7: runtime error: cannot add string and int\n    \
+                 2 | print(\"Score: \" + score)\n      \
+                 |       ^^^^^^^^^^^^^^^^^\n{hints}  at main.murka:2 in <module>\n"
+            ),
+        ),
+        (
+            "var x = 5 + \" lives\"",
+            &format!(
+                "main.murka:1:9: runtime error: cannot add int and string\n    \
+                 1 | var x = 5 + \" lives\"\n      \
+                 |         ^^^^^^^^^^^^\n{hints}  at main.murka:1 in <module>\n"
+            ),
+        ),
+        (
+            "var t = \"x\"\nt += 2.5",
+            &format!(
+                "main.murka:2:1: runtime error: cannot add string and float\n    \
+                 2 | t += 2.5\n      \
+                 | ^^^^^^^^\n{hints}  at main.murka:2 in <module>\n"
+            ),
+        ),
+    ]);
+    // The message of the `Error` object has no hints.
+    let mut vm: Vm<()> = Vm::new(VmConfig::default());
+    let out = BufferSink::new();
+    vm.set_output(Box::new(out.clone()));
+    let src = "try\n    var x = \"a\" + 1\ncatch e\n    print(e.message)\nend\n";
+    vm.run_source(&mut (), "main.murka", src).unwrap();
+    assert_eq!(out.contents(), "cannot add string and int\n");
+    // Other operand kinds keep their message without the note.
+    let text = rendered("var x = [1] + \"a\"");
+    assert!(!text.contains("usage:"), "{text}");
+}

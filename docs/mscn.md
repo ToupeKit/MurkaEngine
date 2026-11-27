@@ -136,6 +136,13 @@ running game. Colors are written as `"#rrggbb"` when opaque with whole channels,
 `RGBA(r, g, b, a)` (alpha 0–100); `"#rgb"`, `"#rrggbbaa"`, `[r, g, b(, a)]` and `RGB(...)` are
 also read. Pairs (`size`, `offset`) are lists `[x, y]`.
 
+**Implemented (M9):** a `Text` node has `text` (a string; `\n` starts a new line) and `font`
+(`res("fonts/x.ttf")`, a TTF/OTF file; left out = Noto Sans) on top of the `GameObject`
+properties; its size is `scale` (1 = a font size of 32 pixels), there is no `font_size`. The
+font is loaded and the text measured when the scene starts: a font file that is missing or
+cannot be read stops the scene like a missing picture (a warning in the editor, which then uses
+Noto Sans). A `size` written for a `Text` sets only its touch box (`docs/engine-api.md` §22.5).
+
 ### 3.3 Script and script fields
 
 - `script = res("scripts/player.murka")` attaches a MurkaPL script (either extension).

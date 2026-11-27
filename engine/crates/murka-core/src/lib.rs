@@ -11,7 +11,7 @@
 //! [`engine::FrameHooks`] where the MurkaPL bindings plug in). Part B: [`script`], the
 //! MurkaPL engine bindings ([`Game`], [`ScriptHooks`], [`check_project`]). M6: [`texture`]
 //! (PNG/JPEG decoding and the texture store) and [`view`] (stretch modes, camera limits).
-//! M8: [`input`] (touches, keys, hit testing).
+//! M8: [`input`] (touches, keys, hit testing). M9: [`text`] (fonts, layout, glyph atlas).
 
 pub mod classdb;
 pub mod draw;
@@ -22,6 +22,7 @@ pub mod manifest;
 pub mod node;
 pub mod scene;
 pub mod script;
+pub mod text;
 pub mod texture;
 pub mod tree;
 pub mod value;
@@ -41,6 +42,7 @@ pub use manifest::Manifest;
 pub use murka_lang::OutputSink;
 pub use node::NodeKind;
 pub use script::{CheckReport, Game, GameConfig, GameError, ScriptHooks, check_project};
+pub use text::{CoverageUpload, DefaultFont, FontData, TextSystem};
 pub use texture::{TextureId, TextureInfo, TextureStore, TextureUpload};
 pub use tree::{NodeId, SceneTree};
 pub use value::{Color, DataValue};

@@ -31,6 +31,7 @@ use crate::manifest::{GameDefaults, MANIFEST_FILE, Manifest};
 use crate::node::{NodeKind, ObjectData, Shape, TextData};
 use crate::scene::{InstantiateOptions, SceneError, SceneLibrary, instantiate};
 use crate::script::ScriptState;
+use crate::text::TextSystem;
 use crate::texture::TextureStore;
 use crate::tree::{NodeId, SceneRunId, SceneTree, TreeError};
 use crate::value::Color;
@@ -207,6 +208,8 @@ pub struct World {
     pub script: ScriptState,
     /// Decoded pictures (`load.texture`, textures of objects placed in scenes).
     pub textures: TextureStore,
+    /// Fonts, text layout and the glyph atlas (`Text` objects, `load.font`).
+    pub text: TextSystem,
     pub screen: ScreenInfo,
     /// What the game runs on (`device` and `hardware` modules); the host fills it in.
     pub device: DeviceInfo,
@@ -385,6 +388,96 @@ impl World {
         }
     }
 
+    /// Measures the text of a `Text` object (if it changed since the last time), loading its
+    /// font first. A font that cannot be loaded is an error (the text is measured with the
+    /// default font meanwhile); a missing default font is a warning, once.
+    pub fn resolve_text(&mut self, id: NodeId) -> Result<(), String> {
+        let Some(NodeKind::Text(o, t)) = self.tree.get(id).map(|n| &n.kind) else {
+            return Ok(());
+        };
+        if o.text_size.is_some() {
+            return Ok(());
+        }
+        let (path, text) = (t.font.clone(), t.text.clone());
+        let mut result = Ok(());
+        let font = match &path {
+            Some(path) => match self.text.load_font(self.vfs.as_ref(), path) {
+                Ok(font) => Some(font),
+                Err(message) => {
+                    result = Err(message);
+                    self.text.default_font()
+                }
+            },
+            None => self.text.default_font(),
+        };
+        if let Some(warning) = self.text.take_missing_font_warning() {
+            self.warnings.push(warning);
+        }
+        let size = self.text.measure(font, &text);
+        if let Some(o) = self.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
+            o.text_size = Some(size);
+        }
+        result
+    }
+
+    /// Measures the texts that changed without being measured (set through paths that do
+    /// not measure, like `.mscn` values). A font that cannot be loaded is reported once.
+    fn resolve_pending_texts(&mut self) {
+        let pending = self
+            .tree
+            .find_all(|_, n| matches!(&n.kind, NodeKind::Text(o, _) if o.text_size.is_none()));
+        for id in pending {
+            let first_failure = match self.tree.get(id).map(|n| &n.kind) {
+                Some(NodeKind::Text(_, t)) => {
+                    t.font.as_ref().is_some_and(|p| !self.text.has_failed(p))
+                }
+                _ => false,
+            };
+            if let Err(message) = self.resolve_text(id) {
+                if first_failure {
+                    self.warnings.push(format!("warning: {message}\n"));
+                }
+            }
+        }
+    }
+
+    /// Real pixels per game pixel on the current surface (the larger of both axes).
+    pub fn pixels_per_unit(&self) -> f64 {
+        let d = &self.manifest.display;
+        let view = fit([d.width, d.height], self.screen.surface, d.stretch);
+        let per_axis = |pixels: i32, visible: f64| {
+            if visible > 0.0 {
+                f64::from(pixels.max(0)) / visible
+            } else {
+                1.0
+            }
+        };
+        let ppu = per_axis(view.viewport[2], view.visible[0])
+            .max(per_axis(view.viewport[3], view.visible[1]));
+        if ppu.is_finite() && ppu > 0.0 {
+            ppu
+        } else {
+            1.0
+        }
+    }
+
+    /// Lays out the texts of a built list and puts their glyphs into the atlas.
+    fn prepare_texts(&mut self, list: &mut DrawList) {
+        let ppu = self.pixels_per_unit();
+        let warnings = self
+            .text
+            .prepare(self.vfs.as_ref(), &mut self.textures, list, ppu);
+        self.warnings.extend(warnings);
+    }
+
+    /// A new GL context has no textures: queue every picture and every atlas page again.
+    /// Returns the pictures that could not be decoded again.
+    pub fn requeue_textures(&mut self) -> Vec<String> {
+        self.text.requeue_all();
+        let vfs = Rc::clone(&self.vfs);
+        self.textures.requeue_all(vfs.as_ref())
+    }
+
     /// The scene's camera: the first `Camera` node in tree order.
     pub fn camera(&self) -> Option<NodeId> {
         self.tree
@@ -510,7 +603,11 @@ impl World {
             text: text.to_owned(),
             font: None,
         };
-        self.create_object(name, NodeKind::Text(o, t))
+        let id = self.create_object(name, NodeKind::Text(o, t))?;
+        // Measured now, so `size` and touches are right on the next line; the default font
+        // cannot fail with an error (a missing one is a warning).
+        let _ = self.resolve_text(id);
+        Ok(id)
     }
 
     /// `destroy.all()`: every object of the current scene (at the end of the frame).
@@ -651,6 +748,7 @@ impl Engine {
                 game: GameSettings::from_defaults(&manifest.game),
                 script: ScriptState::default(),
                 textures: TextureStore::new(),
+                text: TextSystem::new(),
                 screen,
                 device: DeviceInfo::default(),
                 input: InputState::default(),
@@ -755,9 +853,9 @@ impl Engine {
             None => w.tree.create(name, NodeKind::Node)?,
         };
         let entered = w.tree.set_root(root)?;
-        // Pictures of placed objects are decoded now, so `ready()` sees their sizes.
+        // Pictures and fonts of placed objects are loaded now, so `ready()` sees their sizes.
         for &id in &entered {
-            if let Err(message) = w.resolve_texture(id) {
+            if let Err(message) = w.resolve_texture(id).and_then(|()| w.resolve_text(id)) {
                 if w.options.missing_resource == Severity::Error {
                     let _ = w.tree.clear_root();
                     let _ = w.tree.free_run(run);
@@ -863,6 +961,7 @@ impl Engine {
         // The camera follows after everything moved this frame.
         self.world.update_camera(scaled_dt);
         self.world.resolve_pending_textures();
+        self.world.resolve_pending_texts();
 
         // 7. DRAW
         self.stats = FrameStats {
@@ -879,6 +978,7 @@ impl Engine {
             &mut self.draw_list,
         );
         self.apply_camera_limits();
+        self.world.prepare_texts(&mut self.draw_list);
         // Touches of the next frame map through what this frame shows.
         self.world.input.set_camera(self.draw_list.camera);
         Ok(&self.draw_list)

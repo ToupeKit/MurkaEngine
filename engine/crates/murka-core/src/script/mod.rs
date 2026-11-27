@@ -182,6 +182,9 @@ pub struct GameConfig {
     pub random_seed: Option<u64>,
     /// Collect garbage on every allocation (tests of the bindings' rooting).
     pub gc_stress: bool,
+    /// Where the default font (Noto Sans) comes from: found on disk by default (desktop,
+    /// tests), read from the APK's assets by the Android host.
+    pub default_font: crate::text::DefaultFont,
 }
 
 impl Default for GameConfig {
@@ -192,6 +195,7 @@ impl Default for GameConfig {
             save_dir: None,
             random_seed: None,
             gc_stress: false,
+            default_font: crate::text::DefaultFont::Search,
         }
     }
 }
@@ -244,6 +248,10 @@ impl Game {
     /// Opens a project (reads `project.mproj`, sets up the VM). Nothing runs yet.
     pub fn open(vfs: Box<dyn Vfs>, config: GameConfig) -> Result<Game, GameError> {
         let (mut engine, warnings) = Engine::open(vfs)?;
+        engine
+            .world
+            .text
+            .set_default_font(config.default_font.clone());
         let sources = {
             let mut sources = murka_lang::SourceMap::new();
             let text = engine

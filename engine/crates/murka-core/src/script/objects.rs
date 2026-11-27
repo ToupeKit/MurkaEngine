@@ -270,21 +270,55 @@ fn set_node_prop(
         "font" => {
             let path = font_arg(vm, w, v)?;
             match w.tree.get_mut(id).map(|n| &mut n.kind) {
-                Some(NodeKind::Text(_, t)) => t.font = path,
-                _ => return Err(err("only texts have a font")),
+                Some(NodeKind::Text(o, t)) => {
+                    if t.font != path {
+                        o.text_size = None;
+                    }
+                    t.font = path;
+                }
+                _ => {
+                    return Err(err(format!(
+                        "{} has no font: only Text objects have one",
+                        class_name(w, id)
+                    ))
+                    .with_hints(super::docs::doc_hints("Text.font")));
+                }
             }
+            // `load.font` loaded the file already, so this only measures.
+            w.resolve_text(id).map_err(err)?;
         }
         _ => {
-            let data = to_property_data(vm, v).map_err(err)?;
+            let data = match name {
+                // `Score.text = score` shows what `str(score)` makes of it (numbers, bools,
+                // lists, objects; `engine-api.md` §5.2). `nil` stays an error.
+                "text" if !v.is_nil() => DataValue::Str(vm.str_value(w, v)?),
+                _ => to_property_data(vm, v).map_err(err)?,
+            };
             check_property_range(w, id, name, &data)?;
             w.tree
                 .set_property(&w.registry, id, name, &data)
-                .map_err(|e| property_error(w, id, name, e))?;
+                .map_err(|e| {
+                    let e = property_error(w, id, name, e);
+                    if name == "text" && v.is_nil() {
+                        e.with_hints([EMPTY_TEXT_NOTE.to_owned()])
+                    } else {
+                        e
+                    }
+                })?;
+            if name == "text" {
+                // Measured now, so `size` is right on the next line. A broken font of a
+                // scene object was reported when the scene started; it is not this line's
+                // error.
+                let _ = w.resolve_text(id);
+            }
         }
     }
     cancel_tweens(vm, w, id, name);
     Ok(())
 }
+
+/// Under a `nil` text (`T.text = nil`, `create.Text(..., nil)`).
+pub(crate) const EMPTY_TEXT_NOTE: &str = "note: nil is no text: write \"\" for an empty text";
 
 /// A number out of the range of property `name` (see [`check_range`]), with its usage.
 pub(crate) fn check_property_range(
@@ -621,6 +655,7 @@ pub(crate) fn texture_value(
     vm.new_native_object(class, NativeHandle(h))
 }
 
+/// The value of `load.font(path)` (the file is loaded by the caller).
 pub(crate) fn font_value(
     vm: &mut Vm<World>,
     w: &mut World,
@@ -690,6 +725,30 @@ fn texture_operator(
     Ok(Some(Value::Bool(same)))
 }
 
+/// `a == b` for fonts: the same file (`load.font` keeps one font per path), like textures.
+fn font_operator(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    op: NativeOp,
+    a: Value,
+    b: Value,
+) -> Result<Option<Value>, RuntimeError> {
+    if op != NativeOp::Eq {
+        return Ok(None);
+    }
+    let font = ids(w)?.font;
+    let is_font = |v: Value| vm.native_ref(v).is_some_and(|r| r.class == font);
+    if !(is_font(a) && is_font(b)) {
+        return Ok(None);
+    }
+    let file = |v: Value| font_arg(vm, w, v).ok().flatten();
+    let same = match (file(a), file(b)) {
+        (Some(fa), Some(fb)) => fa == fb,
+        _ => false,
+    };
+    Ok(Some(Value::Bool(same)))
+}
+
 fn font_arg(vm: &Vm<World>, w: &World, v: Value) -> Result<Option<ResPath>, RuntimeError> {
     if v.is_nil() {
         return Ok(None);
@@ -701,10 +760,15 @@ fn font_arg(vm: &Vm<World>, w: &World, v: Value) -> Result<Option<ResPath>, Runt
             .fonts
             .get(usize::try_from(r.handle.0).unwrap_or(usize::MAX))
             .cloned()),
+        None if vm.as_str(v).is_some() => Err(err(
+            "font needs a loaded font, not a file name: write font = load.font(\"fonts/my.ttf\")",
+        )
+        .with_hints(super::docs::doc_hints("Text.font"))),
         None => Err(err(format!(
             "font needs load.font(...), got {}",
             vm.type_name(v)
-        ))),
+        ))
+        .with_hints(super::docs::doc_hints("Text.font"))),
     }
 }
 
@@ -1060,7 +1124,11 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         ..NativeHooks::default()
     });
     let texture = vm.register_native_class(texture)?;
-    let font = vm.register_native_class(NativeClassDesc::<World>::new("Font"))?;
+    let font =
+        vm.register_native_class(NativeClassDesc::<World>::new("Font").hooks(NativeHooks {
+            operator: Some(font_operator),
+            ..NativeHooks::default()
+        }))?;
     let color = NativeClassDesc::<World>::new("Color")
         .property(
             "r",

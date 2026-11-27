@@ -13,6 +13,11 @@ use std::collections::HashMap;
 /// Most hint lines shown under one error (usage, variants, example and notes together).
 pub const MAX_HINT_LINES: usize = 6;
 
+/// Most members listed under `usage:` for a misspelled member with no close match (all
+/// members of a class that has this few: `Text`'s text, font, scale and color). With the
+/// `usage:` and `example:` lines this fills [`MAX_HINT_LINES`].
+pub const MAX_LISTED_MEMBERS: usize = 4;
+
 /// What a documented name is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocKind {
@@ -369,7 +374,7 @@ pub fn suggestion_hints(docs: &[&Doc]) -> Vec<String> {
         }
         many => {
             let mut lines = vec!["usage:".to_owned()];
-            lines.extend(listed(&many[..many.len().min(3)]));
+            lines.extend(listed(&many[..many.len().min(MAX_LISTED_MEMBERS)]));
             lines.extend(example_lines(many[0].example));
             lines.truncate(MAX_HINT_LINES);
             lines

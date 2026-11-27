@@ -61,6 +61,11 @@ pub struct HostInfo {
     /// Calls of engine-module members that are compile errors, by dotted path, with the
     /// message (`create.Square` when the project has a class `Square`, engine-api.md §6.1).
     pub call_errors: HashMap<String, String>,
+    /// Compile-time checks of string literal arguments of engine calls, by dotted call
+    /// path (`load.font`): `load.font("nofile.ttf")` with a file the project does not have
+    /// is an error with the run-time message, at the call (`murka check`). Empty by
+    /// default; then such calls fail only when they run.
+    pub literal_args: HashMap<String, LiteralArgCheck>,
     /// The known object names are complete (every scene and script of the project is
     /// indexed): a handler `func pressed("A")` for a name nothing defines gets a warning.
     pub object_names_complete: bool,
@@ -75,6 +80,39 @@ pub struct HostInfo {
     /// core library's, the host adds its own ([`crate::Vm::add_docs`]). Errors show usage
     /// and examples from it.
     pub docs: crate::docs::DocIndex,
+}
+
+/// The check of one literal argument of an engine call (see [`HostInfo::literal_args`]).
+#[derive(Clone)]
+pub struct LiteralArgCheck {
+    /// Which argument, from 1.
+    pub arg: usize,
+    /// The literal's text → the error message and the hint lines shown after the call's
+    /// usage, or `None` when the value is fine.
+    pub check: Rc<LiteralCheckFn>,
+}
+
+/// See [`LiteralArgCheck::check`].
+pub type LiteralCheckFn = dyn Fn(&str) -> Option<(String, Vec<String>)>;
+
+impl LiteralArgCheck {
+    pub fn new(
+        arg: usize,
+        check: impl Fn(&str) -> Option<(String, Vec<String>)> + 'static,
+    ) -> Self {
+        LiteralArgCheck {
+            arg,
+            check: Rc::new(check),
+        }
+    }
+}
+
+impl std::fmt::Debug for LiteralArgCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiteralArgCheck")
+            .field("arg", &self.arg)
+            .finish_non_exhaustive()
+    }
 }
 
 /// An engine callback and the parameters the engine calls it with (see

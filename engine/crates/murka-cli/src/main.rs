@@ -44,14 +44,16 @@ const EXIT_NO_GL: u8 = 3;
 const USAGE: &str = "\
 Usage:
   murka run [--gles] [--size WxH] [--no-vsync] [--frames N] [--no-timeout]
-            [--continue-on-error] [--save-dir DIR] [--input FILE] <game_dir>
+            [--continue-on-error] [--save-dir DIR] [--input FILE]
+            [--simulate-context-loss FRAME] <game_dir>
                                run a game in a window (OpenGL 3.3 core, or OpenGL ES
                                3.0 with --gles); the window has the design size
                                fitted to the monitor unless --size; Esc or closing
                                the window quits; --frames N quits after N frames;
                                the left mouse button is a finger (Ctrl adds a second
                                one mirrored around the center), Backspace is Back,
-                               arrows/space/enter/letters/digits are keys
+                               arrows/space/enter/letters/digits are keys, F9
+                               simulates a lost GL context
   murka run --screenshot OUT.png [--frames N] [--dt S] [--gles] [--size WxH] ...
             <game_dir>
                                run N frames (default 60) of S seconds offscreen (no
@@ -72,6 +74,11 @@ Usage:
                                '<frame> cancel', '<frame> key NAME'; frames count
                                from 1, X Y are screen game coordinates (origin at the
                                center, y up)
+  --simulate-context-loss FRAME
+                               (window or --screenshot) after frame FRAME is drawn,
+                               act as if the GL context was lost: the renderer is
+                               rebuilt and every texture (glyph atlas too) is uploaded
+                               again, as on Android; F9 does the same in the window
   murka check <game_dir>       compile all scripts and parse all scenes
   murka script [--no-timeout] [--root <dir>] <file.murka>
                                run a MurkaPL file with only the core library (5 s
@@ -119,6 +126,9 @@ struct RunOptions {
     save_dir: Option<PathBuf>,
     /// `--input FILE`: scripted touches and keys.
     input: Option<PathBuf>,
+    /// `--simulate-context-loss FRAME`: after that frame is drawn, the GL context counts as
+    /// lost and the renderer is rebuilt (`docs/ARCHITECTURE.md` §7.5).
+    context_loss: Option<u64>,
 }
 
 /// `run [options] <game_dir>` (options may come in any order).
@@ -137,6 +147,7 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
         continue_on_error: false,
         save_dir: None,
         input: None,
+        context_loss: None,
     };
     let mut dir = None;
     let mut args = args.iter();
@@ -191,6 +202,16 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
                 let file = args.next().ok_or("'--input' needs a file")?;
                 o.input = Some(PathBuf::from(file));
             }
+            Some("--simulate-context-loss") => {
+                let v = value("--simulate-context-loss")?;
+                o.context_loss =
+                    Some(v.parse().ok().filter(|&n: &u64| n >= 1).ok_or_else(|| {
+                        format!(
+                            "'--simulate-context-loss' needs a frame number (1 or more), got \
+                             '{v}'"
+                        )
+                    })?);
+            }
             Some("--save-dir") => {
                 let dir = args.next().ok_or("'--save-dir' needs a directory")?;
                 o.save_dir = Some(PathBuf::from(dir));
@@ -204,6 +225,13 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
     if o.headless && o.screenshot.is_some() {
         return Err(
             "'--headless' runs without GL, so it cannot make a '--screenshot'; use one of them"
+                .to_owned(),
+        );
+    }
+    if o.headless && o.context_loss.is_some() {
+        return Err(
+            "'--headless' runs without GL, so it has no GL context to lose; use \
+             '--simulate-context-loss' with '--screenshot' or a window"
                 .to_owned(),
         );
     }
@@ -607,6 +635,7 @@ fn run_game(o: &RunOptions) -> ExitCode {
             vsync: o.vsync,
             frames: o.frames,
             input,
+            context_loss: o.context_loss,
         },
     )
 }
@@ -662,6 +691,16 @@ fn run_screenshot(o: &RunOptions, out: &Path) -> ExitCode {
             }
             failed = true;
             break;
+        }
+        if o.context_loss == Some(frame) {
+            // Drawn first, so every texture is on the GPU when the context is "lost".
+            player.render();
+            if let Err(e) = player.simulate_context_loss(offscreen.gl()) {
+                eprintln!("murka: cannot set up the renderer again: {e}");
+                return ExitCode::FAILURE;
+            }
+            eprintln!("murka: simulated a lost GL context after frame {frame}");
+            print_player_log(&mut player);
         }
     }
     failed |= player.game().error_count() > 0;
@@ -878,6 +917,20 @@ mod tests {
         };
         assert_eq!(o.input, Some(PathBuf::from("taps.txt")));
         assert!(parse(&["run", "g", "--input"]).is_err());
+        let Ok(Command::Run(o)) = parse(&[
+            "run",
+            "--simulate-context-loss",
+            "5",
+            "--screenshot",
+            "a.png",
+            "g",
+        ]) else {
+            panic!("run");
+        };
+        assert_eq!(o.context_loss, Some(5));
+        assert!(parse(&["run", "--simulate-context-loss", "0", "g"]).is_err());
+        assert!(parse(&["run", "--simulate-context-loss", "x", "g"]).is_err());
+        assert!(parse(&["run", "--headless", "--simulate-context-loss", "1", "g"]).is_err());
         assert_eq!(parse_size("720X1280"), Some((720, 1280)));
         assert_eq!(parse_size("16385x1"), None);
     }

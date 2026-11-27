@@ -1981,6 +1981,44 @@ impl Compiler<'_> {
         self.error_hints(span, message, hints);
     }
 
+    /// [`HostInfo::literal_args`]: a literal argument the host rejects (`load.font` of a
+    /// file the project does not have) is an error at the call, with the run-time message
+    /// and hints.
+    fn check_literal_args(&mut self, callee: &Expr, args: &[Expr], span: Span) {
+        if self.resolver.env().host().literal_args.is_empty() {
+            return;
+        }
+        let Some(path) = crate::project::callee_path(callee) else {
+            return;
+        };
+        let key = path.join(".");
+        let Some(check) = self.resolver.env().host().literal_args.get(&key).cloned() else {
+            return;
+        };
+        let Some(ExprKind::Str(text)) = check
+            .arg
+            .checked_sub(1)
+            .and_then(|i| args.get(i))
+            .map(|a| &a.kind)
+        else {
+            return;
+        };
+        if !self.means_prelude(path[0]) {
+            return;
+        }
+        let Some((message, extra)) = (check.check)(text) else {
+            return;
+        };
+        let docs = &self.resolver.env().host().docs;
+        let mut hints = docs
+            .get(&key)
+            .map(|d| crate::docs::call_hints(docs, d, false, None))
+            .unwrap_or_default();
+        hints.extend(extra);
+        hints.truncate(crate::docs::MAX_HINT_LINES);
+        self.error_hints(span, message, hints);
+    }
+
     /// `random(1, 6)`: a module is not a function.
     fn check_module_call(&mut self, name: &str, span: Span) -> bool {
         if !self.is_module_name(name) || !self.means_prelude(name) {
@@ -3185,6 +3223,7 @@ impl Compiler<'_> {
                     self.check_call_error(callee);
                     self.check_module_member(object, name);
                     self.check_call_arity(callee, args.len(), span);
+                    self.check_literal_args(callee, args, span);
                     self.compile_member_object(object);
                     for arg in args {
                         self.compile_expr(arg);

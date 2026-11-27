@@ -1,6 +1,8 @@
 // player-core: the Android side of the game player (docs/ARCHITECTURE.md §13.1).
 // PlayerActivity, the GLSurfaceView glue and the JNI bridge, plus libmurka.so for both ABIs,
-// built from the Rust workspace in ../engine by cargo-ndk (task cargoNdk<Variant>).
+// built from the Rust workspace in ../engine by cargo-ndk (task cargoNdk<Variant>), and the
+// engine's own files (engine/assets: the default font with its license) in assets/engine/
+// (task packEngineAssets<Variant>).
 
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
@@ -87,6 +89,32 @@ abstract class CargoNdkBuild : DefaultTask() {
     }
 }
 
+/**
+ * Copies the engine's own files, `engine/assets/` (the default font Noto Sans and its
+ * license `fonts/OFL.txt`, docs/ARCHITECTURE.md §7.4, §17), into `assets/engine/` of every
+ * APK that uses player-core. The font is data next to the program, never compiled into
+ * libmurka.so, and its license always goes with it.
+ */
+abstract class PackEngineAssets : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val engineAssets: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun pack() {
+        val src = engineAssets.get().asFile
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        for (required in listOf("fonts/NotoSans-Regular.ttf", "fonts/OFL.txt")) {
+            require(src.resolve(required).isFile) { "engine asset $required is missing in $src" }
+        }
+        src.copyRecursively(out.resolve("engine"), overwrite = true)
+    }
+}
+
 val engineDir = rootProject.layout.projectDirectory.dir("../engine")
 
 androidComponents {
@@ -112,5 +140,16 @@ androidComponents {
             outputDir.set(layout.buildDirectory.dir("rust/${variant.name}"))
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargo, CargoNdkBuild::outputDir)
+
+        val engineAssets = tasks.register<PackEngineAssets>("packEngineAssets$name") {
+            group = "build"
+            description = "Copies engine/assets (default font + OFL.txt) into assets/engine/."
+            this.engineAssets.set(engineDir.dir("assets"))
+            outputDir.set(layout.buildDirectory.dir("murka/${variant.name}/assets"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            engineAssets,
+            PackEngineAssets::outputDir,
+        )
     }
 }
