@@ -14,14 +14,15 @@ use murka_lang::{
 };
 
 use super::values::{
-    arg_number, check_color_range, check_not_drawing, check_range, destroyed, err, finite, number,
-    out_of_range, to_property_data,
+    arg_number, arg_text, check_color_range, check_not_drawing, check_range, destroyed, err,
+    finite, number, out_of_range, to_property_data,
 };
 use super::{EventData, NativeIds, ObjEntry, TweenTarget, modules};
 use crate::classdb::{ClassRegistry, PropValue};
 use crate::engine::World;
 use crate::input::Finger;
 use crate::node::NodeKind;
+use crate::physics::JumpError;
 use crate::tree::{NodeId, PropertyError};
 use crate::value::{Color, DataValue};
 use crate::vfs::ResPath;
@@ -34,6 +35,8 @@ pub(crate) const PART_GROUND: u32 = 4;
 pub(crate) const PART_LIMIT: u32 = 5;
 /// `camera.limit` of the `camera` module (the scene's camera node is looked up on use).
 pub(crate) const PART_MODULE_LIMIT: u32 = 6;
+/// `obj.isTouching`: callable (`isTouching("Name")`) with a `class` method.
+pub(crate) const PART_TOUCHING: u32 = 7;
 
 pub(crate) fn ids(w: &World) -> Result<NativeIds, RuntimeError> {
     w.script
@@ -224,7 +227,8 @@ fn get_node_prop(
             }
         }
         "animation" => return Err(not_yet("animations are", "M12")),
-        "isGrounded" => return Err(not_yet("isGrounded needs physics, which is", "M10")),
+        "isGrounded" => return Ok(Value::Bool(w.physics.is_grounded(&w.tree, id))),
+        "isTouching" => return vm.new_native_part(ids.is_touching, r, PART_TOUCHING),
         _ => {}
     }
     let value = w
@@ -403,6 +407,16 @@ fn set_part_prop(
         return Err(err("there is no scene to put a camera in"));
     };
     let data = to_property_data(vm, v).map_err(err)?;
+    if full == "body.shape" && data == DataValue::Str("texture".to_owned()) {
+        return Err(not_yet(
+            "body.shape = \"texture\" (the exact outline of the picture) is",
+            "right after version 1",
+        )
+        .with_hints([
+            "note: use \"auto\" (a rectangle of the object's size), \"box\" or \"circle\""
+                .to_owned(),
+        ]));
+    }
     check_property_range(w, id, full, &data)?;
     w.tree
         .set_property(&w.registry, id, full, &data)
@@ -940,32 +954,124 @@ fn receiver(vm: &Vm<World>, args: &[Value]) -> Result<NativeRef, RuntimeError> {
         .ok_or_else(|| err("internal error: no object"))
 }
 
-/// `obj.move(dx, dy)`: until physics (M10) a plain move, like `x += dx; y += dy`.
+/// `obj.move(dx, dy)` (`engine-api.md` §10.4): with collisions for dynamic and kinematic
+/// objects (in the next physics step), at once for the others.
 fn object_move(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     let r = receiver(vm, args)?;
     let dx = arg_number(vm, args, 1)?;
     let dy = arg_number(vm, args, 2)?;
     check_not_drawing(w, "move")?;
     let id = node_of(w, r)?;
-    if let Some(o) = w.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
-        o.x = finite(o.x + dx);
-        o.y = finite(o.y + dy);
-    }
+    w.physics
+        .move_object(&mut w.tree, id, finite(dx), finite(dy));
     Ok(Value::Nil)
 }
 
+/// `obj.jump(speed)`: the upward speed in pixels per second (dynamic objects only).
 fn object_jump(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
-    node_of(w, receiver(vm, args)?)?;
-    Err(not_yet("jump needs physics, which is", "M10"))
+    let r = receiver(vm, args)?;
+    let speed = arg_number(vm, args, 1)?;
+    check_not_drawing(w, "jump")?;
+    let id = node_of(w, r)?;
+    match w.physics.jump(&w.tree, id, finite(speed)) {
+        Ok(()) => Ok(Value::Nil),
+        Err(JumpError::NotDynamic) => {
+            let name = w.tree.get(id).map_or("?", |n| n.name()).to_owned();
+            let what = match w
+                .tree
+                .get(id)
+                .and_then(|n| n.kind.object())
+                .and_then(|o| o.body_type)
+            {
+                Some(t) => format!("it is {}", t.as_str()),
+                None => "it has no physics (type is nil)".to_owned(),
+            };
+            Err(err(format!(
+                "jump works only on dynamic objects, and '{name}' is not: {what}"
+            ))
+            .with_hints([
+                format!(
+                    "note: write {name}.type = dynamic first (inside its class: type = dynamic)"
+                ),
+                "example: Player.type = dynamic".to_owned(),
+            ]))
+        }
+    }
 }
 
-fn object_is_touching(
+/// What `isTouching(...)` / `isTouching.class(...)` look for.
+enum TouchQuery {
+    Name(String),
+    Object(NodeId),
+    Class(String),
+}
+
+fn touching_matches(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    query: TouchQuery,
+) -> Result<Value, RuntimeError> {
+    let id = node_of(w, r)?;
+    let others = w.physics.touching(&w.tree, id);
+    let found = others.into_iter().any(|other| match &query {
+        TouchQuery::Name(name) => w.tree.get(other).is_some_and(|n| n.name() == name),
+        TouchQuery::Object(o) => other == *o,
+        TouchQuery::Class(class) => modules::is_of_class(vm, w, other, class),
+    });
+    Ok(Value::Bool(found))
+}
+
+/// `obj.isTouching("Name")` (also an object: `isTouching(Enemy)`).
+fn touching_call(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let usage = || {
+        vec![
+            "usage: obj.isTouching(name)".to_owned(),
+            "example: if Player.isTouching(\"Spikes\") then scene.reload end".to_owned(),
+            "note: by class: obj.isTouching.class(\"Platform\")".to_owned(),
+        ]
+    };
+    let [arg] = args else {
+        return Err(err(format!(
+            "isTouching() takes 1 argument but {} were given",
+            args.len()
+        ))
+        .with_hints(usage()));
+    };
+    if let Some(name) = vm.as_str(*arg) {
+        let name = name.to_owned();
+        return touching_matches(vm, w, r, TouchQuery::Name(name));
+    }
+    if let Some(other) = node_of_value(vm, w, *arg) {
+        return touching_matches(vm, w, r, TouchQuery::Object(other));
+    }
+    Err(err(format!(
+        "isTouching needs an object's name in quotes, got {}",
+        vm.type_name(*arg)
+    ))
+    .with_hints(usage()))
+}
+
+/// `obj.isTouching.class("Platform")`: touches an object of that class (or a subclass).
+fn touching_class(
     vm: &mut Vm<World>,
     w: &mut World,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    node_of(w, receiver(vm, args)?)?;
-    Err(not_yet("isTouching needs physics, which is", "M10"))
+    let r = receiver(vm, args)?;
+    let class = arg_text(vm, args, 1).map_err(|e| {
+        e.with_hints([
+            "usage: obj.isTouching.class(className)".to_owned(),
+            "example: if Player.isTouching.class(\"Enemy\") then print(\"ouch\") end".to_owned(),
+        ])
+    })?;
+    modules::check_class_exists(vm, w, &class)?;
+    touching_matches(vm, w, r, TouchQuery::Class(class))
 }
 
 // ---- create.class.X ------------------------------------------------------------------------
@@ -1103,12 +1209,12 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
     let game_object = props!(NativeClassDesc::<World>::new("GameObject");
         "name", "x", "y", "xy", "rotation", "scale", "size", "alpha", "color", "texture",
         "rounding", "shape", "fixed", "type", "gravity");
-    let game_object = read_only!(game_object; "body", "groundCheck", "animation", "isGrounded")
-        .method("move", 2, Some(2), object_move)
-        .method("jump", 1, Some(1), object_jump)
-        .method("isTouching", 1, Some(1), object_is_touching)
-        .constructor(construct_node)
-        .hooks(node_hooks);
+    let game_object = read_only!(game_object;
+        "body", "groundCheck", "animation", "isGrounded", "isTouching")
+    .method("move", 2, Some(2), object_move)
+    .method("jump", 1, Some(1), object_jump)
+    .constructor(construct_node)
+    .hooks(node_hooks);
     let game_object = vm.register_native_class(game_object)?;
     let text = props!(NativeClassDesc::<World>::new("Text").parent(game_object); "text", "font");
     let text = vm.register_native_class(text)?;
@@ -1161,7 +1267,8 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         });
     let color = vm.register_native_class(color)?;
     let body = part_props!(NativeClassDesc::<World>::new("Body");
-        "rounding" => "body.rounding", "shape" => "body.shape", "canRotate" => "body.canRotate");
+        "rounding" => "body.rounding", "shape" => "body.shape", "canRotate" => "body.canRotate",
+        "friction" => "body.friction", "bounce" => "body.bounce");
     let body = vm.register_native_class(body)?;
     let ground_check = part_props!(NativeClassDesc::<World>::new("GroundCheck");
         "distance" => "groundCheck.distance", "angle" => "groundCheck.angle");
@@ -1170,6 +1277,15 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         "left" => "limit.left", "right" => "limit.right", "top" => "limit.top",
         "bottom" => "limit.bottom");
     let camera_limit = vm.register_native_class(camera_limit)?;
+    // Named as scripts write it, so messages say `isTouching has no method 'X'`.
+    let is_touching = vm.register_native_class(
+        NativeClassDesc::<World>::new("isTouching")
+            .method("class", 1, Some(1), touching_class)
+            .hooks(NativeHooks {
+                call: Some(touching_call),
+                ..NativeHooks::default()
+            }),
+    )?;
     let event = NativeClassDesc::<World>::new("Event")
         .property(
             "object",
@@ -1264,6 +1380,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         body,
         ground_check,
         camera_limit,
+        is_touching,
         event,
         touch,
         maker,
@@ -1287,6 +1404,8 @@ mod tests {
             "body.rounding",
             "body.shape",
             "body.canRotate",
+            "body.friction",
+            "body.bounce",
             "groundCheck.distance",
             "groundCheck.angle",
             "limit.left",

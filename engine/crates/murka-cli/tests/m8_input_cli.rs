@@ -57,9 +57,10 @@ fn headless_two_buttons_with_scripted_fingers() {
     ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
-    // 10 holds left (-50), one hold right (+5).
+    // 10 holds left (-50), one hold right (+5). The player is dynamic, so since M10 it
+    // also falls (y below 300).
     assert!(
-        stdout.contains("world \"Player\" sprite \"sprites/player.jpg\" at (255, 300)"),
+        stdout.contains("world \"Player\" sprite \"sprites/player.jpg\" at (255, "),
         "{stdout}"
     );
 }

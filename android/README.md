@@ -65,3 +65,17 @@ adb logcat -s MurkaGame:V Murka:V AndroidRuntime:E
 5. Back: the game closes.
 6. Both ABIs: on a 64-bit phone the arm64 library is used; to test armeabi-v7a there, install
    with `adb install -r --abi armeabi-v7a player/build/outputs/apk/debug/player-debug.apk`.
+
+## Manual checks (M10: physics)
+
+Build the platformer example: `./gradlew :player:assembleDebug -Pmurka.game=../engine/examples/platformer`.
+
+1. It starts in landscape; the orange player stands on the ground.
+2. Hold `<` / `>`: the player walks and stops at walls; `Прыжок` jumps only from the ground
+   (platforms, the moving purple lift).
+3. Standing on the lift: it carries the player; walking into spikes shows "Ой!" and puts the
+   player back at the start; coins disappear and the counter goes up.
+4. Both thumbs at once: walk and jump at the same time (multitouch).
+5. Home and back: the game continues where it was (physics does not jump ahead).
+6. The same on armeabi-v7a (`adb install -r --abi armeabi-v7a ...`): Box2D runs its scalar
+   (non-NEON) path there; the game must behave the same.

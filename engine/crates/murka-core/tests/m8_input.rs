@@ -114,30 +114,37 @@ fn logging(name: &str) -> String {
 
 // ---- the user's two-button game ---------------------------------------------------------------
 
+/// The player is a dynamic body (M10): `move` goes through Box2D's 32-bit positions, so
+/// positions are equal up to float noise.
+#[track_caller]
+fn near(got: f64, want: f64) {
+    assert!((got - want).abs() < 0.01, "got {got}, want {want}");
+}
+
 #[test]
 fn two_buttons_move_the_player_while_a_finger_holds_them() {
     let mut r = fixture("two-buttons");
     r.out(1);
-    assert_eq!(r.x_of("Player"), 300.0);
+    near(r.x_of("Player"), 300.0);
     // InLeft is a 100×100 square at (-300, -100): touch near its corner.
     r.down(0, -340.0, -60.0);
     r.out(10);
     // One `hold` per physics step (60 Hz), 5 pixels each.
-    assert_eq!(r.x_of("Player"), 250.0);
+    near(r.x_of("Player"), 250.0);
     r.up(0, -340.0, -60.0);
     r.out(5);
-    assert_eq!(r.x_of("Player"), 250.0);
+    near(r.x_of("Player"), 250.0);
     r.down(3, -150.0, -100.0);
     r.out(4);
     r.up(3, -150.0, -100.0);
     r.out(2);
-    assert_eq!(r.x_of("Player"), 270.0);
+    near(r.x_of("Player"), 270.0);
     // Between the buttons: nothing.
     r.down(0, -225.0, -100.0);
     r.out(5);
     r.up(0, -225.0, -100.0);
     r.out(1);
-    assert_eq!(r.x_of("Player"), 270.0);
+    near(r.x_of("Player"), 270.0);
 }
 
 #[test]
@@ -148,14 +155,14 @@ fn two_buttons_with_two_fingers_at_once() {
     r.down(0, -300.0, -100.0);
     r.down(1, -150.0, -100.0);
     r.out(6);
-    assert_eq!(r.x_of("Player"), 300.0);
+    near(r.x_of("Player"), 300.0);
     // The second finger lifts; the first keeps moving the player left.
     r.up(1, -150.0, -100.0);
     r.out(4);
-    assert_eq!(r.x_of("Player"), 280.0);
+    near(r.x_of("Player"), 280.0);
     r.up(0, -300.0, -100.0);
     r.out(1);
-    assert_eq!(r.x_of("Player"), 280.0);
+    near(r.x_of("Player"), 280.0);
 }
 
 #[test]
@@ -166,10 +173,10 @@ fn surface_pixels_go_through_the_stretch_mode() {
     r.out(1);
     r.game.touch(TouchPhase::Down, 0, 30.0, 370.0);
     r.out(2);
-    assert_eq!(r.x_of("Player"), 290.0);
+    near(r.x_of("Player"), 290.0);
     r.game.touch(TouchPhase::Up, 0, 30.0, 370.0);
     r.out(1);
-    assert_eq!(r.x_of("Player"), 290.0);
+    near(r.x_of("Player"), 290.0);
 }
 
 // ---- pressed / hold / released ------------------------------------------------------------------

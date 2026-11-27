@@ -54,6 +54,7 @@ pub(crate) mod callback {
     pub const PRESSED: u32 = 1 << 5;
     pub const HOLD: u32 = 1 << 6;
     pub const RELEASED: u32 = 1 << 7;
+    pub const COLLISION: u32 = 1 << 8;
 }
 
 /// The native classes registered in the VM.
@@ -68,6 +69,7 @@ pub(crate) struct NativeIds {
     pub body: NativeClassId,
     pub ground_check: NativeClassId,
     pub camera_limit: NativeClassId,
+    pub is_touching: NativeClassId,
     pub event: NativeClassId,
     pub touch: NativeClassId,
     pub maker: NativeClassId,
@@ -185,6 +187,9 @@ pub struct GameConfig {
     /// Where the default font (Noto Sans) comes from: found on disk by default (desktop,
     /// tests), read from the APK's assets by the Android host.
     pub default_font: crate::text::DefaultFont,
+    /// Draw the outlines of the physics bodies over the game (`murka run
+    /// --debug-physics`); [`Game::set_physics_debug`] switches it while the game runs.
+    pub physics_debug: bool,
 }
 
 impl Default for GameConfig {
@@ -196,6 +201,7 @@ impl Default for GameConfig {
             random_seed: None,
             gc_stress: false,
             default_font: crate::text::DefaultFont::Search,
+            physics_debug: false,
         }
     }
 }
@@ -268,8 +274,18 @@ impl Game {
             let text = murka_lang::render_diagnostics(&warnings, &sources);
             engine.world.script.log.push(text);
         }
+        engine.world.physics.debug_draw = config.physics_debug;
         let hooks = ScriptHooks::new(&mut engine.world, &config);
         Ok(Game { engine, hooks })
+    }
+
+    /// Draws the outlines of the physics bodies over the game from the next frame on.
+    pub fn set_physics_debug(&mut self, on: bool) {
+        self.engine.world.physics.debug_draw = on;
+    }
+
+    pub fn physics_debug(&self) -> bool {
+        self.engine.world.physics.debug_draw
     }
 
     /// Where `print` writes (stdout by default).

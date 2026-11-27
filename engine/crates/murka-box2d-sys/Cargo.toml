@@ -7,8 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish.workspace = true
+# Box2D's C library is linked into this crate; only one copy may exist in a build.
+links = "box2d"
+build = "build.rs"
 
 [dependencies]
+
+[build-dependencies]
+cc.workspace = true
 
 [lints]
 workspace = true

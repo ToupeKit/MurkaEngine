@@ -1496,9 +1496,13 @@ fn many_objects_and_name_lookups_stay_fast() {
 
 #[test]
 fn stubs_for_later_milestones_say_which_milestone() {
+    // (`jump` and the other physics stubs became real in M10.)
     for (src, needle) in [
-        ("create.Square(\"A\", 0, 0, 1, 1)\nA.jump(5)\n", "M10"),
         ("load.audio(\"J\", \"j.wav\")\n", "M11"),
+        (
+            "create.Square(\"A\", 0, 0, 1, 1)\nprint(A.animation)\n",
+            "M12",
+        ),
     ] {
         let mut r = run(src);
         let e = r.err(1);

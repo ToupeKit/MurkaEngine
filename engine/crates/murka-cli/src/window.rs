@@ -10,6 +10,8 @@
 //!   window center, to try two fingers (pinches, two buttons at once). Touch screens send
 //!   their fingers as they are. Backspace is Android's Back (`"back"`); arrows, space,
 //!   enter, letters and digits are key events for `input(event)`.
+//! - F2 shows or hides the outlines of the physics bodies (`--debug-physics` starts with
+//!   them shown).
 //! - F9 (or `--simulate-context-loss FRAME`, after that frame) acts as if the GL context
 //!   was lost: the renderer is rebuilt and every texture uploaded again, as on Android
 //!   (`ARCHITECTURE.md` §7.5).
@@ -414,6 +416,20 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => self.lose_context(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key: Key::Named(NamedKey::F2),
+                        state: ElementState::Pressed,
+                        repeat: false,
+                        ..
+                    },
+                ..
+            } => {
+                let game = self.player.game_mut();
+                let on = !game.physics_debug();
+                game.set_physics_debug(on);
+            }
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {

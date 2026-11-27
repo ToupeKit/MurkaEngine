@@ -1,0 +1,213 @@
+# Платформер (milestone M10): physics from MurkaPL.
+# Прыгай по платформам, собирай монетки и доберись до флага.
+#
+# Controls: the buttons on the screen (fingers on the phone, the left mouse button on the
+# desktop). Desktop keys: space or up = jump, left/right = a short step per press (keys
+# have no "held down" state yet).
+#
+#   murka run examples/platformer
+#   murka run --debug-physics examples/platformer    (body outlines; F2 shows/hides them)
+
+var startX = -520
+var startY = -220
+global coins = 0
+var totalCoins = 0
+var won = false
+
+# ---- the player ---------------------------------------------------------------------------
+
+class Player
+    type = dynamic
+    shape = "Square"
+    size = 48, 64
+    color = 255, 140, 60
+    rounding = 12
+    var keyDir = 0
+    var keyWalk = 0             # seconds of walking left after a key press
+
+    func ready()
+        body.canRotate = false  # stays upright, like a platformer hero
+    end
+
+    func physicsUpdate(dt)
+        if keyWalk > 0 then
+            keyWalk -= dt
+            move(keyDir * 6, 0)
+        end
+        if y < -700 then        # fell out of the world
+            respawn()
+        end
+    end
+
+    func respawn()
+        xy = startX, startY
+        jump(0)                 # no falling speed left after the teleport
+    end
+end
+
+# ---- a lift that moves left and right -----------------------------------------------------
+
+class Lift
+    type = kinematic
+    shape = "Square"
+    size = 180, 24
+    color = 150, 110, 220
+    rounding = 8
+    var dir = 1
+    var leftEnd = 0
+    var rightEnd = 0
+
+    func ready()
+        body.shape = "box"      # kinematic objects collide only with a shape
+        leftEnd = x - 150
+        rightEnd = x + 150
+    end
+
+    func physicsUpdate(dt)
+        move(dir * 2, 0)        # 120 pixels per second; it carries the player
+        if x > rightEnd then dir = -1 end
+        if x < leftEnd then dir = 1 end
+    end
+end
+
+class Coin
+    type = static
+    shape = "Circle"
+    size = 32, 32
+    color = "#ffd54a"
+end
+
+# ---- the level ----------------------------------------------------------------------------
+
+func solid(obj, r, g, b)
+    obj.type = static
+    obj.color = r, g, b
+    obj.rounding = 6
+end
+
+solid(create.Square("Ground", 400, -500, 2240, 400), 120, 85, 60)   # top at y = -300
+solid(create.Square("Wall", -730, 0, 40, 1400), 120, 85, 60)
+solid(create.Square("Wall", 1530, 0, 40, 1400), 120, 85, 60)
+
+for spot in [[-250, -170, 220], [50, -60, 200], [350, 40, 200], [1000, 80, 220], [1320, 0, 220]] do
+    solid(create.Square("Platform", spot[0], spot[1], spot[2], 28), 90, 160, 80)
+end
+
+create.class.Lift("Lift", 700, -110)
+
+solid(create.Square("Spikes", 250, -288, 160, 24), 220, 50, 60)
+solid(create.Square("Spikes", 850, -288, 200, 24), 220, 50, 60)
+
+solid(create.Square("Goal", 1350, 64, 20, 100), 255, 255, 255)
+create.Text("GoalLabel", 1350, 140, 0.8, RGB(40, 60, 80), "Финиш")
+
+for spot in [[-250, -110], [50, 0], [350, 100], [700, -40], [1000, 140], [-100, -260], [580, -260]] do
+    create.class.Coin("Coin", spot[0], spot[1])
+    totalCoins += 1
+end
+
+# Things to push around.
+var crate = create.Square("Crate", -120, 100, 56, 56)
+crate.type = dynamic
+crate.color = 200, 150, 90
+crate.rounding = 4
+var ball = create.Circle("Ball", 160, 200, 26)
+ball.type = dynamic
+ball.body.bounce = 70            # a bouncy ball (percent of the speed kept in a bounce)
+ball.color = 70, 130, 230
+
+create.Text("Title", -380, -40, 1.6, "#ffffff", "Платформер")
+create.class.Player("Player", startX, startY)
+
+# ---- screen: score, message, buttons ------------------------------------------------------
+
+var leftEdge = -screen.width / 2
+var rightEdge = screen.width / 2
+var bottom = -screen.height / 2 + 90
+
+create.Text("Score", leftEdge + 170, screen.height / 2 - 40, 1, RGB(255, 255, 255), f"Монетки: 0 / {totalCoins}").fixed = true
+create.Text("Message", 0, 120, 2, RGB(255, 255, 255), "").fixed = true
+
+func button(b, label)
+    b.fixed = true
+    b.color = 255, 255, 255
+    b.alpha = 35
+    b.rounding = 28
+    create.Text(b.name + "Label", b.x, b.y, 1.2, RGB(255, 255, 255), label).fixed = true
+end
+
+button(create.Square("LeftBtn", leftEdge + 100, bottom, 140, 120), "<")
+button(create.Square("RightBtn", leftEdge + 260, bottom, 140, 120), ">")
+button(create.Square("JumpBtn", rightEdge - 140, bottom, 220, 120), "Прыжок")
+
+camera.follow("Player")
+camera.smooth = 0.25
+camera.offset = 0, -120        # the player above the buttons
+camera.limit.left = -750
+camera.limit.right = 1550
+camera.limit.bottom = -560
+
+# ---- controls -----------------------------------------------------------------------------
+
+func tryJump()
+    if Player.isGrounded then
+        Player.jump(650)
+    end
+end
+
+func hold("LeftBtn")
+    Player.move(-6, 0)          # 60 steps a second: 360 pixels per second
+end
+
+func hold("RightBtn")
+    Player.move(6, 0)
+end
+
+func pressed("JumpBtn")
+    tryJump()
+end
+
+func input(event)
+    if event.type == "key" then
+        if event.key == "space" or event.key == "up" or event.key == "w" then
+            tryJump()
+        elif event.key == "left" or event.key == "a" then
+            Player.keyDir = -1
+            Player.keyWalk = 0.25
+        elif event.key == "right" or event.key == "d" then
+            Player.keyDir = 1
+            Player.keyWalk = 0.25
+        end
+    end
+end
+
+func back()
+    game.exit
+end
+
+# ---- what touching things does --------------------------------------------------------------
+
+func collision("Player", "Coin")
+    destroy.object(event.other)
+    coins += 1
+    Score.text = f"Монетки: {coins} / {totalCoins}"
+end
+
+func collision("Player", "Spikes")
+    Message.text = "Ой!"
+    Player.respawn()
+    wait(1)
+    if not won then
+        Message.text = ""
+    end
+end
+
+func collision("Player", "Goal")
+    if not won then
+        won = true
+        Message.text = f"Победа! Монетки: {coins} / {totalCoins}"
+        wait(3)
+        coins = 0
+        scene.reload
+    end
+end

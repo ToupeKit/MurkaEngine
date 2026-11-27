@@ -32,6 +32,35 @@ impl<H> Vm<H> {
         self.heap.class(class.as_obj()?)?.native_base
     }
 
+    /// The parameter names of method `name` of a class value (inherited methods too), or
+    /// `None` when the class has no such script method. An engine callback compiled with
+    /// the hidden `event` parameter (`func pressed()` in a class) gives `["event"]`, so a
+    /// host can tell `func collision()` from `func collision(other)`.
+    pub fn method_params(&self, class: Value, name: &str) -> Option<Vec<String>> {
+        let c = self.heap.class(class.as_obj()?)?;
+        let member = c.methods.iter().find_map(|(key, member)| {
+            let text = self.heap.as_string(Value::Obj(*key))?;
+            (text.as_str() == name).then_some(member)
+        })?;
+        match self.heap.get(member.value.as_obj()?) {
+            Object::Closure(closure) => {
+                let arity = usize::from(closure.proto.arity);
+                // Slot 0 is `self`; the parameters follow.
+                Some(
+                    closure
+                        .proto
+                        .local_names
+                        .iter()
+                        .skip(1)
+                        .take(arity)
+                        .cloned()
+                        .collect(),
+                )
+            }
+            _ => None,
+        }
+    }
+
     /// Stores `value` in the field `name` of a script instance, checking the field's lock
     /// (an int becomes a float for a `float` lock). Engine properties are not reached.
     pub fn store_field(

@@ -454,6 +454,8 @@ impl ClassRegistry {
             PropertyInfo::float("body.rounding", 0.0, Unit::Pixels, "Rounds the corners of the body only.").range(Range::NON_NEGATIVE).no_smooth(),
             PropertyInfo::new("body.shape", T::Choice(BODY_SHAPES), V::Str("auto".to_owned()), "\"auto\": a rectangle (a circle for circles) for dynamic and static bodies, none for kinematic; nil = no collision.").nullable(),
             PropertyInfo::new("body.canRotate", T::Bool, V::Bool(true), "false keeps a dynamic object upright."),
+            PropertyInfo::float("body.friction", 60.0, Unit::Percent, "How much the body grips what it slides on: 0 = ice, 60 = normal, 100 = very grippy.").range(Range { min: Some(0.0), max: Some(200.0) }).no_smooth(),
+            PropertyInfo::float("body.bounce", 0.0, Unit::Percent, "Percent of the speed kept when it bounces: 0 = no bounce, 100 = bounces forever.").range(Range::PERCENT).no_smooth(),
             PropertyInfo::float("groundCheck.distance", 2.0, Unit::Pixels, "How far below the object to look for ground.").range(Range::NON_NEGATIVE).no_smooth(),
             PropertyInfo::float("groundCheck.angle", 45.0, Unit::Degrees, "Steepest ground that still counts.").range(Range { min: Some(0.0), max: Some(90.0) }).no_smooth(),
         ]);

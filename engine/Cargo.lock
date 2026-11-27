@@ -723,6 +723,9 @@ version = "0.1.0"
 [[package]]
 name = "murka-box2d-sys"
 version = "0.1.0"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "murka-cli"

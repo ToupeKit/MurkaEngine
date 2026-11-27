@@ -458,6 +458,174 @@ impl ScriptHooks {
         self.vm.unroot(ev_root);
     }
 
+    /// Does a `collision` handler's filter (a name, or a class with `.class`) match `id`?
+    fn filter_matches(
+        &self,
+        w: &World,
+        filter: murka_lang::HandlerFilter,
+        text: &str,
+        id: NodeId,
+    ) -> bool {
+        match filter {
+            murka_lang::HandlerFilter::Name => w.tree.get(id).is_some_and(|n| n.name() == text),
+            murka_lang::HandlerFilter::Class => modules::is_of_class(&self.vm, w, id, text),
+        }
+    }
+
+    /// The (object, other) orientations of a new contact `a`–`b` that a two-name (or
+    /// one-name) handler runs for: `func collision("A", "B")` once, with `event.object`
+    /// the `A`; `func collision("A")` once for every object of the pair named `A`.
+    fn collision_orientations(
+        &self,
+        w: &World,
+        h: &murka_lang::EventHandler,
+        a: NodeId,
+        b: NodeId,
+    ) -> Vec<(NodeId, NodeId)> {
+        let f = h.decl.filter;
+        match h.decl.filters.as_slice() {
+            [first] => [(a, b), (b, a)]
+                .into_iter()
+                .filter(|&(this, _)| self.filter_matches(w, f, first, this))
+                .collect(),
+            [first, second] => [(a, b), (b, a)]
+                .into_iter()
+                .find(|&(this, other)| {
+                    self.filter_matches(w, f, first, this)
+                        && self.filter_matches(w, f, second, other)
+                })
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Runs one collision handler for (`this`, `other`) on a fiber (`receiver`: the
+    /// object a class handler runs for; `owner`: who owns the fiber).
+    fn run_collision_handler(
+        &mut self,
+        w: &mut World,
+        h: &murka_lang::EventHandler,
+        receiver: Option<Value>,
+        this: NodeId,
+        other: NodeId,
+        owner: u64,
+    ) {
+        if !self.running() || !w.tree.is_alive(this) || !w.tree.is_alive(other) {
+            return;
+        }
+        let data = EventData {
+            object: Some(this),
+            other: Some(other),
+            ..EventData::default()
+        };
+        let ev = match new_event_with(&mut self.vm, w, data) {
+            Ok(v) => v,
+            Err(e) => return self.report_text(w, format!("runtime error: {}", e.message)),
+        };
+        let root = self.vm.root(ev);
+        match self.vm.spawn_handler(h, receiver, ev, FiberOwner(owner)) {
+            Ok(f) => self.resume(w, f),
+            Err(e) => self.report(w, &e),
+        }
+        self.vm.unroot(root);
+    }
+
+    /// The handlers of one new contact between `a` and `b` (`a` the older object,
+    /// `engine-api.md` §7.1, §22.6): for each of the two objects (the older first), its
+    /// class's `func collision(other)` / `func collision()` method and its one-name class
+    /// handlers (`func collision("Enemy")`, `func collision.class("Enemy")`: this object
+    /// touched that); then the handlers at the top level of the loaded files, in the order
+    /// they are written; then two-name class handlers (`func collision("A", "B")` in a
+    /// class), for every object of that class.
+    fn dispatch_collision(&mut self, w: &mut World, a: NodeId, b: NodeId) {
+        for (this, other) in [(a, b), (b, a)] {
+            if !self.running() || !w.tree.is_alive(this) || !w.tree.is_alive(other) {
+                continue;
+            }
+            let Some((class, mask, root)) = w
+                .script
+                .objects
+                .get(&this)
+                .map(|e| (e.class, e.mask, self.vm.rooted(&e.root)))
+            else {
+                continue;
+            };
+            if mask & callback::COLLISION != 0 {
+                let params = class.and_then(|c| self.vm.method_params(c, "collision"));
+                // `func collision()` has the hidden `event`; `func collision(other)` gets
+                // the other object.
+                let arg = if params.as_deref() == Some(&["event".to_owned()][..]) {
+                    let data = EventData {
+                        object: Some(this),
+                        other: Some(other),
+                        ..EventData::default()
+                    };
+                    new_event_with(&mut self.vm, w, data)
+                } else {
+                    object_value(&mut self.vm, w, other)
+                };
+                match arg {
+                    Ok(arg) => {
+                        self.spawn_method(w, root, "collision", &[arg], this.to_bits());
+                    }
+                    Err(e) => self.report_text(w, format!("runtime error: {}", e.message)),
+                }
+            }
+            let Some(class) = class else { continue };
+            for h in self.vm.class_handlers(class) {
+                if h.decl.event != "collision" || h.decl.filters.len() != 1 {
+                    continue;
+                }
+                if !w.tree.is_alive(this) || !w.tree.is_alive(other) {
+                    break;
+                }
+                if self.filter_matches(w, h.decl.filter, &h.decl.filters[0], other) {
+                    self.run_collision_handler(w, &h, Some(root), this, other, this.to_bits());
+                }
+            }
+        }
+        let current = w
+            .current_scene()
+            .and_then(|s| s.script.as_ref())
+            .map(|p| p.as_str().to_owned());
+        for (path, module) in self.vm.loaded_modules() {
+            if w.script.scene_scripts.contains_key(&path) && current.as_deref() != Some(&path) {
+                continue;
+            }
+            for h in self.vm.module_handlers(module) {
+                if h.decl.event != "collision" || !self.running() {
+                    continue;
+                }
+                for (this, other) in self.collision_orientations(w, &h, a, b) {
+                    let owner = Self::scene_owner(w);
+                    self.run_collision_handler(w, &h, None, this, other, owner);
+                }
+            }
+        }
+        for id in w.tree.tree_order() {
+            let Some((class, root)) = w
+                .script
+                .objects
+                .get(&id)
+                .and_then(|e| Some((e.class?, self.vm.rooted(&e.root))))
+            else {
+                continue;
+            };
+            for h in self.vm.class_handlers(class) {
+                if h.decl.event != "collision" || h.decl.filters.len() != 2 {
+                    continue;
+                }
+                if !self.running() || !w.tree.is_alive(id) {
+                    break;
+                }
+                for (this, other) in self.collision_orientations(w, &h, a, b) {
+                    self.run_collision_handler(w, &h, Some(root), this, other, id.to_bits());
+                }
+            }
+        }
+    }
+
     /// Names that some active press handler (`func pressed("A")`, `hold`, `released`) is
     /// written for: in the loaded files (not other scenes' scripts) and in the classes of
     /// the objects that exist.
@@ -764,6 +932,15 @@ impl FrameHooks for ScriptHooks {
             dt,
             NO_WAIT_PHYSICS,
         );
+    }
+
+    fn collisions(&mut self, w: &mut World) {
+        for (a, b) in w.physics.take_collisions() {
+            if !self.running() {
+                return;
+            }
+            self.dispatch_collision(w, a, b);
+        }
     }
 
     fn animate(&mut self, w: &mut World, dt: f64) {

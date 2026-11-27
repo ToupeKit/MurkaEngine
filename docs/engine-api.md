@@ -304,7 +304,7 @@ properties:
 |------|--------|--------------------|
 | `texture` | `obj.texture = load.texture("a.png")` | `obj.texture.scale`, `obj.texture.rounding` |
 | `color` | `obj.color = 255, 0, 0` / `"#32a836"` / `RGB(...)` / `RGBA(...)` | `obj.color.r`, `.g`, `.b`, `.a` |
-| `body` | — (the body type is `obj.type`) | `obj.body.rounding`, `obj.body.shape`, `obj.body.canRotate` |
+| `body` | — (the body type is `obj.type`) | `obj.body.rounding`, `obj.body.shape`, `obj.body.canRotate`, `obj.body.friction`, `obj.body.bounce` |
 | `animation` | — | `.play(...)`, `.stop`, `.pause`, `.resume`, `.speed`, `.loop`, `.name` |
 | `groundCheck` | — | `.distance`, `.angle` |
 | `camera.limit` | — | `.left`, `.right`, `.top`, `.bottom` |
@@ -364,18 +364,19 @@ one set from HEX (inside, every color is RGBA). [M6]
 | `color` | | fill color of shapes; tint of textures (white = no tint) | M6 |
 | `texture` | `NameObj.texture = load.texture(...)` | part, §4.2 | M6 |
 | `texture.scale` | `NameObj.texture.scale = 2` | picture size inside the object; the object's size and body do not change | M6 |
-| `rounding` | `NameObj.rounding = 20` | rounds the corners of the shape, the texture and the body (pixels); large values give a circle | M6, M10 |
+| `rounding` | `NameObj.rounding = 20` | rounds the corners of the shape, the texture and the body (pixels); large values give a circle | M6, M10 (done) |
 | `texture.rounding` | `NameObj.texture.rounding = 20` | rounds only the picture | M6 |
 | `shape` | `destroy.shape("Square")` | `"Square"`, `"Circle"` or `nil` (set by `create.Square`/`create.Circle`, can be changed) | M6 |
 | `fixed` | — (new, E11) | `true`: the object stays on the screen and ignores the camera (for buttons, score) | M6 |
-| `type` | `self.type = dynamic` | physics: `dynamic`, `static`, `kinematic` or `nil` (no physics, the default) | M10 |
-| `gravity` | `NameObj.gravity += 50` | percent of the game's gravity; 100 = normal | M10 |
-| `body.rounding`, `body.shape`, `body.canRotate` | `Name.Obj.body.rounding = 20` | §10 | M10 |
-| `jump(force)` | `self.jump(500)` | §10 | M10 |
-| `move(dx, dy)` | `move.Player.x -= 5` | move **with collisions**: `Player.move(-5, 0)`, inside a class `move(-5, 0)` (E6, §10.4) | M10 |
-| `isTouching(name)`, `isTouching.class(name)` | `Player.isTouching("platform")` | §10 | M10 |
-| `isGrounded` | `Player.isGrounded` | §10 | M10 |
-| `groundCheck.distance`, `.angle` | `Player.groundCheck.angle = 45` | §10 | M10 |
+| `type` | `self.type = dynamic` | physics: `dynamic`, `static`, `kinematic` or `nil` (no physics, the default) | M10 (done) |
+| `gravity` | `NameObj.gravity += 50` | percent of the game's gravity; 100 = normal | M10 (done) |
+| `body.rounding`, `body.shape`, `body.canRotate` | `Name.Obj.body.rounding = 20` | §10 | M10 (done) |
+| `body.friction`, `body.bounce` | — (new) | material in percent: `Ice.body.friction = 0`, `Ball.body.bounce = 80` (§10.2) | M10 (done) |
+| `jump(force)` | `self.jump(500)` | §10 | M10 (done) |
+| `move(dx, dy)` | `move.Player.x -= 5` | move **with collisions**: `Player.move(-5, 0)`, inside a class `move(-5, 0)` (E6, §10.4) | M10 (done) |
+| `isTouching(name)`, `isTouching.class(name)` | `Player.isTouching("platform")` | §10 | M10 (done) |
+| `isGrounded` | `Player.isGrounded` | §10 | M10 (done) |
+| `groundCheck.distance`, `.angle` | `Player.groundCheck.angle = 45` | §10 | M10 (done) |
 | `animation` | `Player.animation.play(...)` | §12 | M12 |
 
 Objects are drawn in creation order (newer on top), objects with `fixed = true` above all others.
@@ -786,6 +787,15 @@ slip). **Language change:** `static` is a reserved word in MurkaPL today; it bec
 - `body.canRotate = false` (E11) keeps a dynamic object upright (for players in platformers;
   Box2D `fixedRotation`).
 - Changing `size`, `scale` or `rounding` of a physics object rebuilds its shape.
+- **Material** (in percent, like gravity, alpha and volume):
+  - `body.friction` (0–200, default 60 = Box2D's 0.6): how much the body grips what it slides
+    on. `Ice.body.friction = 0` is slippery ice, 100 is very grippy. Two touching bodies grip by
+    both (Box2D mixes them as `sqrt(a * b)`), so an ice floor is slippery for everyone on it.
+  - `body.bounce` (0–100, default 0 = no bounce): the percent of the speed kept in a bounce
+    (Box2D restitution `bounce / 100`). `Ball.body.bounce = 80` comes back to about 64% of the
+    height it fell from; 100 bounces forever. Of two touching bodies the bouncier one counts.
+  - Changing either one at run time updates the body's shapes at the next step (contacts go
+    on; no new collision events). Scene files store them as `body.friction` / `body.bounce`.
 
 ### 10.3 Gravity
 
@@ -801,7 +811,7 @@ volume are percentages.
 |--------------|----------|---------|
 | `self.jump(500)` | same | sets the upward speed to 500 game pixels per second (the same jump for heavy and light objects); error if the object is not `dynamic` |
 | `Player.x = 50` | same | puts the object there at once (teleport; may go through walls) |
-| `move.Player.x -= 5` | `Player.move(-5, 0)`; inside a class `move(-5, 0)` (E6) | moves by `dx`, `dy` and **stops at walls**. Dynamic bodies: for one physics step the speed along that axis is set so the body travels that far, Box2D resolves collisions, and after the step the previous speed (falling, jumping) is restored, so the object does not keep sliding. Kinematic bodies: Box2D's mover cast (`b2World_CastMover`) stops it at the first obstacle. Objects without a body: the same as `x += dx; y += dy` |
+| `move.Player.x -= 5` | `Player.move(-5, 0)`; inside a class `move(-5, 0)` (E6) | moves by `dx`, `dy` and **stops at walls**. Dynamic and kinematic bodies: the engine casts the body's shape along the move and shortens it at the first solid surface in the way (it never presses into it, §22.6); for one physics step the speed along that axis is set so the body travels that far, and after the step the previous speed (falling, jumping) is restored, so the object does not keep sliding. A dynamic body slides along walls and pushes loose dynamic objects; a kinematic one stops at the first obstacle. Objects without a body: the same as `x += dx; y += dy` |
 | `Player.isTouching("platform")` | same | `true` if it touches an object with this name now |
 | `Player.isTouching.class("Platform")` | same | `true` if it touches an object of this class now |
 | `Player.isGrounded` | same | `true` if it stands on something |
@@ -812,7 +822,8 @@ Your example `if Player.isTouching.class("Platform")` needs `then` at the end (d
 
 `isTouching` uses Box2D's contact list of the body; `isGrounded` casts the body's shape downward by
 `groundCheck.distance` and checks the hit surface's normal against `groundCheck.angle`. Both are
-cheap. Collision handlers (§7) use Box2D contact begin events after each step. [all M10]
+cheap. Collision handlers (§7) use Box2D contact begin events after each step. [all M10, done;
+details and the gaps filled in §22.6]
 
 ---
 
@@ -1236,7 +1247,7 @@ Choices made while connecting MurkaPL to the headless engine, where this documen
   `device`/`hardware` (M7) and `create.Animation`/`obj.animation` (M12) raise "... not
   available yet (Mx)" (`camera.follow` works since M6); `move(dx, dy)` moves without
   collisions until M10; the `camera` module works on the scene's first `Camera` node (one is
-  added when a script sets something).
+  added when a script sets something). (Physics is in since M10, §22.6.)
 
 ## 22.2 Implementation notes (M6)
 
@@ -1441,6 +1452,120 @@ Choices made for text, where this document left a gap (the minimal option):
   at the call, with the run-time message and hints. Games still report it when the line runs.
 - **Kerning** comes from the font (`GPOS` pair kerning, else the old `kern` table).
 - **No `draw.text`.** §6.6 defines no text drawing call; texts are `Text` objects.
+
+## 22.6 Implementation notes (M10: physics)
+
+Choices made for physics, where this document left a gap (the simplest beginner-friendly
+option):
+
+- **When a body exists.** An object gets its body at the next physics step after `type` is
+  set (also from a class body or a scene file), or at once when `move`, `jump`, `isTouching`
+  or `isGrounded` is used. `type = nil` removes it. Leaving a scene ends its physics world
+  (every scene starts with an empty one); a destroyed object stops colliding at once.
+- **Automatic shape** (`body.shape = "auto"`, E10): a rectangle of the object's `size` times
+  its `scale` (a `Text` uses its measured box); a circle (diameter: the smaller side) for an
+  object whose `shape` is `"Circle"`, also when it has a texture. The corners are rounded by
+  the larger of `rounding` and `body.rounding`; half the smaller side or more gives a capsule
+  (or a circle for a square). Changing any of these rebuilds the shape at the next step.
+  Objects smaller than 2×2 pixels collide as 2×2.
+- **Kinematic objects** have no shape with `"auto"` (as §10.1 says): write
+  `body.shape = "box"` (or `"circle"`) to make them collide. Box2D lets static and kinematic
+  objects touch only dynamic ones, so collision handlers and `isTouching` always involve a
+  dynamic object.
+- **`body.shape = "texture"`** is a run-time error "... is not available yet (right after
+  version 1)" with a note listing `"auto"`, `"box"`, `"circle"`; a scene file with it uses
+  `"auto"`.
+- **`body.shape = nil`** on a dynamic object: it has no collision but still falls (it gets
+  a mass of 1 kg), through everything.
+- **Material.** Density is Box2D's 1 kg/m² for every body (no API in v1). Friction and
+  bounce are `body.friction` (percent, 0–200, default 60 = Box2D's 0.6) and `body.bounce`
+  (percent, 0–100, default 0), §10.2. The range of `body.friction` goes to 200 (Box2D friction
+  2) because two bodies grip by `sqrt(a * b)`: a grippy 200 on a normal 60 floor is about 110.
+  Out of range: a compile error for literals (L15), a run-time error when the run stops on
+  errors, the nearest allowed value in exported games and in scene files. `physicsMaterial`,
+  `restitution`, `bounciness` (also as `body.restitution`) and `obj.friction`/`obj.bounce`
+  are errors that show these properties.
+- **Units.** 100 pixels are one Box2D meter (`physics.pixelsPerMeter` in `project.mproj`);
+  gravity 100 is 980 pixels/s² down at any `pixelsPerMeter`; `game.gravity` changes wake
+  sleeping objects. `obj.gravity` is the body's gravity scale (`obj.gravity / 100`).
+- **Teleports.** Setting `x`, `y`, `xy` or `rotation` of a physics object (also through a
+  smooth change) puts its body there before the next step; its speed stays (`jump(0)` stops
+  a fall). A dynamic object's `rotation` keeps counting whole turns (720 after two), and
+  `body.canRotate = false` leaves `rotation` alone.
+- **`move(dx, dy)`.** Dynamic and kinematic objects move in the **next physics step**: moves
+  add up until then, the speed of the moved axes is set so the body travels that far, and the
+  previous speed of those axes comes back after the step (friction may shorten the way a
+  little). So `x` read right after `move` is still the old position. Static objects and
+  objects without physics move at once, like `x += dx`.
+- **`move` never presses into things** (decision of the M10 fixes). Before the step the
+  engine casts the body's shape along the whole move of that step and shortens it at the
+  first solid surface in the way (half a pixel before it, Box2D's contact distance). Solid
+  is a static or kinematic object, or a dynamic one that is itself stuck behind something
+  solid along the move (checked through up to three objects in a row); a loose dynamic
+  object in the way is pushed. An axis whose move a surface stopped keeps the body's own
+  speed for that step instead of getting a speed, so Box2D can let the object slide down a
+  wall, round a corner, or be pushed by a lift that comes toward it.
+  - Why: setting a speed into a wall every step makes Box2D push back with an unlimited
+    force. Friction then holds a player that walks into a wall in the air up (it sticks to
+    the wall), and a crate squeezed between the player and a wall is pushed out upward and
+    throws the player up. With the cast, `move` never builds up a force against anything,
+    whatever `body.friction` is.
+  - A dynamic object slides along the surface with the rest of the move, on the axes it was
+    asked to move only: `move(5, 0)` into a wall stops sideways (and it falls as usual),
+    `move(5, 5)` with `game.gravity = 0` slides along the wall (top-down games).
+  - While a dynamic object moves only sideways (`dy` is 0), ground it could stand on (a
+    surface no steeper than its `groundCheck.angle`) does not stop it: Box2D lifts it, so it
+    still walks up ramps and steps lower than its rounded corners.
+  - A kinematic object moves only up to the first solid surface (it does not slide): a shape
+    it overlaps at the start does not stop it, so it can move away. While it moves, it pushes
+    and carries dynamic objects (a lift), but it stops at one that is stuck (a lift never
+    crushes an object against a wall or a ceiling).
+  - Trade-off: pushing is all or nothing. A crate is pushed at full speed until it is stuck,
+    then the pusher stops at it; a row of more than three loose objects against a wall is
+    pushed with an unlimited force again (rare in beginner games). Zero friction at side
+    contacts and capping the push force were the other options: the first breaks a user's
+    own `body.friction` and lifts carrying the player, the second makes pushing feel heavy
+    and still sticks at walls.
+- **`jump(speed)`** sets the upward speed in pixels per second and keeps the sideways
+  speed. On an object that is not dynamic it is the error "jump works only on dynamic
+  objects, and 'X' is not: it is static" (or "it has no physics") with a note to write
+  `X.type = dynamic`. It does not check the ground: write `if isGrounded then jump(500) end`.
+- **`isTouching(name)`** also takes an object (`isTouching(Enemy)`); `isTouching.class(name)`
+  counts subclasses and the engine classes (`"GameObject"`, `"Text"`), and an unknown class is
+  the error of `find.class`. Both mean "the shapes touch now" (Box2D contact points); an
+  object without a body touches nothing.
+- **`isGrounded`** is true when the object touches something whose surface faces up within
+  `groundCheck.angle` (a wall does not count), or when its shape cast `groundCheck.distance`
+  pixels down hits such a surface. `false` without a body.
+- **Collision handlers** run after the step in which two objects start touching (a bounce
+  that separates and touches again runs them again). For each new contact, the older object
+  first: the two objects' own class handlers (`func collision(other)` / `func collision()`,
+  then `func collision("Name")` and `func collision.class("Name")` of their classes, "this
+  object touched that one"), then the handlers at the top level of the loaded files in the
+  order they are written, then two-name handlers written in classes (`func collision("A",
+  "B")` in a class means the same as at the top level and runs once for every object of the
+  class, like `func pressed("A")` in a class). A top-level `func collision("Coin")` runs once
+  for each object of the pair named `Coin`; `func collision("A", "B")` runs once, with
+  `event.object` the `A` and `event.other` the `B` (also when `A` and `B` are the same name).
+  In a class, `func collision()` gets the hidden `event` (`event.object` is the object,
+  `event.other` the other one); a method with a parameter, `func collision(other)`, gets the
+  other object. Handlers run on fibers, so `wait` works in them. An object destroyed in a
+  handler is skipped by the following handlers of the same step and collides no more.
+- **Pause and slow motion.** `game.paused` stops physics steps (and so collisions);
+  `game.timeScale` changes how many fixed steps of 1/60 s a frame has (§17).
+- **Children of objects** (from scene files) have their body in world coordinates; what the
+  body does is written back into the parent's space.
+- **Debug outlines.** `murka run --debug-physics` (and F2 in the window) draws the outline of
+  every body over the game in Box2D's colors (static green, kinematic blue, moving pink, sleeping
+  bodies gray); there is no script API for it.
+- **Habits from other engines.** `Player.velocity`, `addForce`, `applyImpulse`, `rigidbody`,
+  `gravityScale`, `fixedRotation`, `isOnFloor`/`is_on_floor` and similar names are errors that
+  show the MurkaPL way (`move`, `jump`, `type`, `gravity`, `body.canRotate`, `isGrounded`). A
+  function or method named like another engine's callback (`onCollisionEnter`,
+  `OnTriggerEnter2D`, `_physics_process`, `FixedUpdate`, `_process`, `Start`, ...) is a
+  compile warning "the engine never calls 'onCollisionEnter': write func collision(other)
+  ...", and `func onCollisionEnter("A")` is "unknown event 'onCollisionEnter' (this engine's
+  event is collision)" with the usage.
 
 ## 23. Rejected alternatives
 

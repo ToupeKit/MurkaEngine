@@ -20,7 +20,7 @@ use super::values::{
     from_data, number, text, to_property_data, to_save_data,
 };
 use super::{Tween, TweenTarget, callback};
-use crate::classdb::{ClassKind, ClassRegistry, PropValue, ResKind};
+use crate::classdb::{ClassId, ClassKind, ClassRegistry, PropValue, ResKind};
 use crate::draw::{DrawCmd, DrawColor};
 use crate::engine::{EngineError, World};
 use crate::node::{NodeKind, Shape};
@@ -128,6 +128,48 @@ fn class_chain_has(vm: &Vm<World>, class: Value, name: &str) -> bool {
     false
 }
 
+/// The engine node class named `name` (`GameObject`, `Text`, `Camera`), if it is one.
+fn engine_class(w: &World, name: &str) -> Option<ClassId> {
+    w.registry
+        .id(name)
+        .filter(|&c| w.registry.class(c).kind == ClassKind::Node && c != ClassRegistry::NODE)
+}
+
+/// "there is no class named 'X' in the project" unless `name` is an engine class or a
+/// class of the project.
+pub(crate) fn check_class_exists(
+    vm: &mut Vm<World>,
+    w: &World,
+    name: &str,
+) -> Result<(), RuntimeError> {
+    if engine_class(w, name).is_none() && !project_has_class(vm, name) {
+        return Err(err(format!(
+            "there is no class named '{name}' in the project"
+        )));
+    }
+    Ok(())
+}
+
+/// Is object `id` of class `name` (a script class or `GameObject`/`Text`/`Camera`, with
+/// subclasses)?
+pub(crate) fn is_of_class(vm: &Vm<World>, w: &World, id: NodeId, name: &str) -> bool {
+    let Some(node) = w.tree.get(id) else {
+        return false;
+    };
+    if !is_object(w, id) {
+        return false;
+    }
+    match engine_class(w, name) {
+        Some(c) => w.registry.is_subclass(node.class(), c),
+        None => w
+            .script
+            .objects
+            .get(&id)
+            .and_then(|e| e.class)
+            .is_some_and(|class| class_chain_has(vm, class, name)),
+    }
+}
+
 /// The objects of class `name` (a script class or `GameObject`/`Text`/`Camera`, with
 /// subclasses) in the current scene, in tree order.
 fn objects_of_class(
@@ -135,29 +177,8 @@ fn objects_of_class(
     w: &World,
     name: &str,
 ) -> Result<Vec<NodeId>, RuntimeError> {
-    let engine = w
-        .registry
-        .id(name)
-        .filter(|&c| w.registry.class(c).kind == ClassKind::Node && c != ClassRegistry::NODE);
-    if engine.is_none() && !project_has_class(vm, name) {
-        return Err(err(format!(
-            "there is no class named '{name}' in the project"
-        )));
-    }
-    Ok(w.tree.find_all(|id, node| {
-        if !is_object(w, id) {
-            return false;
-        }
-        match engine {
-            Some(c) => w.registry.is_subclass(node.class(), c),
-            None => w
-                .script
-                .objects
-                .get(&id)
-                .and_then(|e| e.class)
-                .is_some_and(|class| class_chain_has(vm, class, name)),
-        }
-    }))
+    check_class_exists(vm, w, name)?;
+    Ok(w.tree.find_all(|id, _| is_of_class(vm, w, id, name)))
 }
 
 // ---- create ------------------------------------------------------------------------------

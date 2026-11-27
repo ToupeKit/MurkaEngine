@@ -25,10 +25,14 @@ use std::rc::Rc;
 use murka_lang::{Diagnostic, Severity, SourceMap, render_diagnostics};
 
 use crate::classdb::ClassRegistry;
-use crate::draw::{DrawColor, DrawHooks, DrawList, DrawSink, build_draw_list, global_position};
+use crate::draw::{
+    DrawCmd, DrawColor, DrawHooks, DrawItem, DrawList, DrawSink, Space, build_draw_list,
+    global_position,
+};
 use crate::input::{InputState, ViewMapping};
 use crate::manifest::{GameDefaults, MANIFEST_FILE, Manifest};
 use crate::node::{NodeKind, ObjectData, Shape, TextData};
+use crate::physics::ScenePhysics;
 use crate::scene::{InstantiateOptions, SceneError, SceneLibrary, instantiate};
 use crate::script::ScriptState;
 use crate::text::TextSystem;
@@ -215,6 +219,8 @@ pub struct World {
     pub device: DeviceInfo,
     /// Touches and keys (`touch` module, `pressed`/`hold`/`released`, `input(event)`).
     pub input: InputState,
+    /// The Box2D world of the running scene and the bodies of its objects.
+    pub physics: ScenePhysics,
     manifest: Manifest,
     vfs: Rc<dyn Vfs>,
     library: SceneLibrary,
@@ -527,6 +533,16 @@ impl World {
         }
     }
 
+    /// One fixed physics step: bodies follow the objects, Box2D steps, moved bodies write
+    /// back (`crate::physics`). The `collision` handlers run after it.
+    pub(crate) fn step_physics(&mut self, dt: f64) {
+        self.physics.sync(&self.tree, self.game.gravity);
+        self.physics.step(&mut self.tree, dt);
+        if let Some(message) = self.physics.take_failure() {
+            self.warnings.push(format!("warning: {message}\n"));
+        }
+    }
+
     /// Adds a detached node to the current scene (as the newest object, drawn on top).
     /// Returns the nodes that entered the tree, children first (for `ready()`).
     pub fn add_object(&mut self, id: NodeId) -> Result<Vec<NodeId>, EngineError> {
@@ -752,6 +768,7 @@ impl Engine {
                 screen,
                 device: DeviceInfo::default(),
                 input: InputState::default(),
+                physics: ScenePhysics::new(manifest.physics.pixels_per_meter),
                 manifest,
                 vfs: Rc::from(vfs),
                 library: SceneLibrary::new(),
@@ -817,6 +834,8 @@ impl Engine {
             }
         }
         self.accumulator = 0.0;
+        // Every scene has its own physics world (`ARCHITECTURE.md` §8.3).
+        self.world.physics.reset();
         let run = self.world.tree.begin_run();
         let w = &mut self.world;
         let root = match &entry.file {
@@ -919,7 +938,7 @@ impl Engine {
             hooks.hold(&mut self.world, fixed_dt);
             if !self.world.game.paused {
                 hooks.physics_update(&mut self.world, fixed_dt);
-                // M10: push script-moved bodies, step Box2D, pull transforms.
+                self.world.step_physics(fixed_dt);
                 self.physics_steps += 1;
                 hooks.collisions(&mut self.world);
             }
@@ -942,6 +961,7 @@ impl Engine {
         // 5. FLUSH: destroyed objects, scene change, saves.
         let freed = self.world.tree.flush();
         if !freed.is_empty() {
+            self.world.physics.forget(&freed);
             hooks.nodes_freed(&mut self.world, &freed);
         }
         match self.world.pending.take() {
@@ -979,9 +999,38 @@ impl Engine {
         );
         self.apply_camera_limits();
         self.world.prepare_texts(&mut self.draw_list);
+        if self.world.physics.debug_draw {
+            self.add_physics_outlines();
+        }
         // Touches of the next frame map through what this frame shows.
         self.world.input.set_camera(self.draw_list.camera);
         Ok(&self.draw_list)
+    }
+
+    /// `murka run --debug-physics`: the outline of every body, on top of everything, as
+    /// lines in world space (2 screen pixels wide at any zoom).
+    fn add_physics_outlines(&mut self) {
+        let zoom = f64::from(self.draw_list.camera.zoom);
+        let width = if zoom > 0.0 { (2.0 / zoom) as f32 } else { 2.0 };
+        for line in self.world.physics.debug_lines() {
+            let c = line.color;
+            let color = DrawColor {
+                r: ((c >> 16) & 0xff) as f32 / 255.0,
+                g: ((c >> 8) & 0xff) as f32 / 255.0,
+                b: (c & 0xff) as f32 / 255.0,
+                a: 1.0,
+            };
+            self.draw_list.items.push(DrawItem {
+                space: Space::World,
+                node: None,
+                cmd: DrawCmd::Line {
+                    from: [line.from[0] as f32, line.from[1] as f32],
+                    to: [line.to[0] as f32, line.to[1] as f32],
+                    width,
+                    color,
+                },
+            });
+        }
     }
 
     /// The camera never shows beyond `camera.limit` (also when it is not following).

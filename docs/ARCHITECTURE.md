@@ -529,6 +529,14 @@ same with and without the loss (GL 3.3 and GL ES 3.0).
   flags. AVX2 is not enabled (portability).
 - `b2SetAssertFcn` installs a Rust `extern "C"` handler that logs `file:line` and aborts (never
   unwinds across FFI).
+- **Implemented (M10):** `build.rs` compiles `vendor/box2d/src/*.c` (sorted) plus
+  `csrc/layout.c` with `cc`: `-std=c17`, `-ffp-contract=off`, `-O2`, `NDEBUG` only in release
+  builds (Box2D's asserts stay on in debug builds and go to the abort handler, which is
+  `b2SetAssertCallback` in v3.2.0). The vendored tree also needs the two `.inl` files of
+  `src/` (`contact_solver_wide.inl`, `recording_ops.inl`, unmodified from the same tag).
+  `csrc/layout.c` reports `sizeof`/`_Alignof` of every bound struct as the target's C
+  compiler sees them; the crate's tests compare them with the Rust bindings (the armv7
+  check runs wherever the test binary runs).
 
 ### 8.2 Bindings: pre-generated
 
@@ -544,6 +552,10 @@ same with and without the loss (GL 3.3 and GL ES 3.0).
   replaced by hand-written size checks for the fixed-size id types (`b2BodyId`, `b2ShapeId`, ...),
   run on desktop and on armv7.
 - `static inline` math helpers in Box2D headers are not bound; Rust uses `glam` for math.
+  **Implemented (M10):** no `glam` yet: `murka-physics` uses `[f64; 2]` and Box2D's exported
+  deterministic `b2ComputeCosSin`/`b2Atan2` for rotations. `tools/gen-box2d-bindings.sh`
+  runs bindgen with `--rust-edition 2024`, `--use-core`, `--default-enum-style consts`,
+  `--no-layout-tests`, allowlist `b2.*`/`B2_.*` (`--check` verifies the committed file).
 
 ### 8.3 Mapping to nodes
 
@@ -573,6 +585,39 @@ same with and without the loss (GL 3.3 and GL ES 3.0).
   Render interpolation for high refresh rate displays (90/120 Hz) is a later improvement.
 - **Debug draw**: `b2World_Draw` callbacks fill a debug `DrawList` layer, toggled by
   `murka run --debug-physics` and an editor run option.
+- **Implemented (M10)** (details and gap decisions: `engine-api.md` §22.6):
+  - `murka-physics`: `PhysicsWorld` (owns a `b2WorldId`, destroyed on drop), `Body` handles
+    (every call checks `b2Body_IsValid`, so stale handles are no-ops), `BodySettings`,
+    `ShapeSettings`/`Geometry` (rounded box → `b2MakeRoundedBox`, a capsule or a circle when
+    the rounding reaches half the smaller side), contact/sensor/move events copied after each
+    step, `contacts`, `cast_body` (`b2World_CastShape` with the body's own shapes),
+    `debug_lines`. Units at the boundary: pixels, y up, clockwise degrees.
+  - `murka-core::physics::ScenePhysics` lives in `World::physics`, one per scene run
+    (`Engine::start_scene` resets it, which destroys the Box2D world). The Box2D world is made
+    when the first object gets a body. Body user data is a `u32` slot of a side table.
+  - Each fixed step (`World::step_physics`, after `physicsUpdate`): **sync** (tree order:
+    make, update or remove bodies from `type`, `gravity`, `body.canRotate`, the shape and
+    the material (`body.friction`/`body.bounce` → `b2Shape_SetFriction`/`SetRestitution`);
+    compare the world pose with the pose remembered after the last step and teleport on a
+    difference; apply `game.gravity`), **pending moves** are limited by a shape cast
+    (`ScenePhysics::limit_move`: up to the first solid surface, sliding for dynamic bodies,
+    loose dynamic bodies pushed; `engine-api.md` §22.6) and become one-step speeds of the
+    axes still moving (a stopped axis keeps the body's own speed), `b2World_Step`
+    (4 sub-steps, `workerCount = 1`), speeds of moved axes restored, move events written back
+    (parent space; continuous rotation), contact begin events → `(older, newer)` object
+    pairs for `FrameHooks::collisions`.
+  - Destroyed objects lose their body at the next sync (so they stop colliding within the
+    frame); freed nodes are forgotten in FLUSH.
+  - Box2D's world table is global and unlocked, so `murka-physics` serializes
+    `b2CreateWorld`/`b2DestroyWorld` with a mutex (tests and editor checks make worlds on
+    several threads; everything else touches only its own world). A dynamic body without
+    shapes gets 1 kg so gravity still moves it. Rotations read back use Rust's exact `atan2`
+    (Box2D's `b2Atan2` is an approximation), and a move event that only returns the 32-bit
+    rounding of where the body was put is not written back, so resting and teleported
+    objects keep their exact values.
+  - Debug overlay: `Engine` appends the outlines as `DrawCmd::Line` items (world space,
+    2 screen pixels wide) at the end of the `DrawList` when `world.physics.debug_draw` is set
+    (`GameConfig::physics_debug`, `murka run --debug-physics`, F2 in the window).
 
 ---
 
@@ -989,6 +1034,9 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
   framebuffer object, so it needs no window or display server (Mesa offers its software
   renderer as a device too). Exit code **3** means "no OpenGL available"; the renderer pixel
   tests (`murka-cli/tests/render_pixels.rs`) skip on it.
+- **Implemented (M10):** `--debug-physics` for every `run` (window, `--headless`
+  `--snapshot`, `--screenshot`): the outlines of the physics bodies over the game; F2 shows
+  or hides them in the window.
 - **Implemented (M8):** `--input FILE` for every `run` (window, `--headless`,
   `--screenshot`): one action per line, `<frame> down|move|up|tap X Y [FINGER]`,
   `<frame> cancel`, `<frame> key NAME` (`#` comments; frames count from 1 and the actions
@@ -1034,7 +1082,7 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
 | MurkaPL | Unit tests per stage (lexer, parser, resolver, compiler, VM). **Data-driven script tests**: `.murka`/`.mpl` files with `# expect: <output>`, `# expect-error: <line>: <message>`, `# expect-runtime-error: ...` annotations, run by a Rust harness with a test host that captures `print`. A `gc-stress` feature collects on every allocation; the suite runs in both modes. | `murka-lang/tests/scripts/**`, `murka-lang/tests/scripts.rs` |
 | Scene format | Parse/write round-trip and canonical-form golden tests; error diagnostics with positions. | `murka-core` |
 | Engine | **Headless integration tests**: load a fixture project, run N frames with fixed `dt` and injected input events, assert node state, printed output and a text snapshot of the `DrawList`. | `engine/tests/projects/*`, `murka-core/tests` |
-| Physics | Wrapper behavior (a falling box comes to rest, contact events fire, units convert), FFI id-size checks. | `murka-physics` |
+| Physics | Wrapper behavior (a falling box comes to rest, contact events fire, units convert), FFI id-size checks. **M10:** struct layouts against `csrc/layout.c`; headless game tests (landing, `isGrounded`, jump height, collision handler order and `event.other`, destroy in a handler, scene switch, pause/`timeScale`, kinematic `move`, determinism); `--debug-physics` screenshot. | `murka-box2d-sys`, `murka-physics`, `murka-core/tests/m10_physics.rs`, `murka-cli/tests/m10_physics_cli.rs` |
 | Audio | Mixer output for known inputs (silence, one voice, resampling, looping); decoding tiny generated fixtures (no third-party audio files). | `murka-audio` |
 | Renderer | Batching logic unit-tested without GL (batch splitting from a `DrawList`). GL output is tested through `murka run --screenshot` (offscreen EGL, GL 3.3 and GL ES 3.0): fixture projects draw known scenes and pixels are compared with a tolerance; skipped with a message when no EGL device exists. Manual checks with `murka run` and `murka run --gles` on `engine/examples/hello`. Text: `murka-cli/tests/render_text.rs` checks that Latin and Cyrillic texts draw their color inside their measured box. | `murka-render`, `murka-cli/tests/render_pixels.rs`, `murka-cli/tests/render_text.rs`, `engine/examples` |
 | Cross builds | Both Android targets compile at every milestone (`tools/check.sh`). | |
@@ -1059,7 +1107,7 @@ BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, BSL-1.0, CC0-1.0, Unlicen
 | Dependency | Version | License | Used in | Purpose |
 |------------|---------|---------|---------|---------|
 | Box2D (C, vendored) | 3.2.0 | MIT | murka-box2d-sys | physics |
-| `cc` | 1.x | MIT OR Apache-2.0 | murka-box2d-sys (build) | compile Box2D |
+| `cc` | 1.x | MIT OR Apache-2.0 | murka-box2d-sys (build) | compile Box2D (+ `find-msvc-tools`, `jobserver`, `shlex`, `libc`: MIT OR Apache-2.0, already in the tree) |
 | `glam` | 0.34 | MIT OR Apache-2.0 | core, render, physics | vector/matrix math (has 3D types too) |
 | `indexmap` | 2.x | Apache-2.0 OR MIT | murka-lang | insertion-ordered maps |
 | `log` | 0.4 | MIT OR Apache-2.0 | all | logging facade |
@@ -1155,7 +1203,7 @@ has a concrete demo or test.
 | M8 | **Input** (built; device checks pending): touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `touch` module, `pressed`/`hold`/`released` handlers, `input(event)`, `murka run --input`. | Two-button example on device; headless tests with injected touches. |
 | M8.5 | **Beginner error hints** (done): API docs for every native (`usage`, summary, example, notes), `usage:`/`example:`/`note:` lines under compile and runtime errors, compile-time arity/module/member checks, `xy.smooth`. | Snapshot tests of rendered messages; doc coverage test. |
 | M9 | **Text** (built; device checks pending): fontdue, glyph atlas, `Text` objects, `load.font`, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
-| M10 | **Physics**: `murka-box2d-sys` on all three targets, `murka-physics`, body types on `GameObject`, automatic rectangle shapes (circles for `create.Circle`), rounding, gravity percent, `jump`, `move` with collisions, `isTouching`, `isGrounded`/`groundCheck`, `collision` handlers, fixed-step sync, debug draw. (Exact texture outlines: right after v1, decision E10.) | Platformer example (jump on platforms) on device (both ABIs); headless physics tests. |
+| M10 | **Physics** (built; device checks pending): `murka-box2d-sys` on all three targets, `murka-physics`, body types on `GameObject`, automatic rectangle shapes (circles for `create.Circle`), rounding, gravity percent, `jump`, `move` with collisions, `isTouching`, `isGrounded`/`groundCheck`, `collision` handlers, fixed-step sync, debug draw. (Exact texture outlines: right after v1, decision E10.) | Platformer example (jump on platforms) on device (both ABIs); headless physics tests. |
 | M11 | **Audio**: decoders, mixer, music streaming, cpal and AAudio backends, `load.audio`, `audio` module, named sounds. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |
 | M12 | **Animation (v1 scope: frame animations via `create.Animation`/`obj.animation`, `.smooth` tweens; no keyframe tracks), saves (`save`/`load.data`), scene switching and preloading, `game.restart`.** | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |
 | M13 | **Editor skeleton** (Compose M3): project registry and new-project dialog (name, extension, orientation, storage backend), `ProjectStorage` with internal and shared-folder (SAF) backends + run-mirror sync, project zip import/export, file browser, asset import, code editor with diagnostics from Rust, run in `:game` process with error screen, log console. | Create one internal and one shared-folder project on the phone, write a script, run it, see errors with line numbers; export a project to zip and import it back. |

@@ -45,7 +45,7 @@ const USAGE: &str = "\
 Usage:
   murka run [--gles] [--size WxH] [--no-vsync] [--frames N] [--no-timeout]
             [--continue-on-error] [--save-dir DIR] [--input FILE]
-            [--simulate-context-loss FRAME] <game_dir>
+            [--simulate-context-loss FRAME] [--debug-physics] <game_dir>
                                run a game in a window (OpenGL 3.3 core, or OpenGL ES
                                3.0 with --gles); the window has the design size
                                fitted to the monitor unless --size; Esc or closing
@@ -53,7 +53,8 @@ Usage:
                                the left mouse button is a finger (Ctrl adds a second
                                one mirrored around the center), Backspace is Back,
                                arrows/space/enter/letters/digits are keys, F9
-                               simulates a lost GL context
+                               simulates a lost GL context, F2 shows or hides the
+                               physics outlines
   murka run --screenshot OUT.png [--frames N] [--dt S] [--gles] [--size WxH] ...
             <game_dir>
                                run N frames (default 60) of S seconds offscreen (no
@@ -74,6 +75,8 @@ Usage:
                                '<frame> cancel', '<frame> key NAME'; frames count
                                from 1, X Y are screen game coordinates (origin at the
                                center, y up)
+  --debug-physics              (any run) draw the outline of every physics body over
+                               the game (also in --snapshot and --screenshot)
   --simulate-context-loss FRAME
                                (window or --screenshot) after frame FRAME is drawn,
                                act as if the GL context was lost: the renderer is
@@ -129,6 +132,8 @@ struct RunOptions {
     /// `--simulate-context-loss FRAME`: after that frame is drawn, the GL context counts as
     /// lost and the renderer is rebuilt (`docs/ARCHITECTURE.md` §7.5).
     context_loss: Option<u64>,
+    /// `--debug-physics`: outlines of the physics bodies.
+    debug_physics: bool,
 }
 
 /// `run [options] <game_dir>` (options may come in any order).
@@ -148,6 +153,7 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
         save_dir: None,
         input: None,
         context_loss: None,
+        debug_physics: false,
     };
     let mut dir = None;
     let mut args = args.iter();
@@ -173,6 +179,7 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
                 })?);
             }
             Some("--snapshot") => o.snapshot = true,
+            Some("--debug-physics") => o.debug_physics = true,
             Some("--no-timeout") => o.timeout = false,
             Some("--continue-on-error") => o.continue_on_error = true,
             Some("--frames") => {
@@ -559,6 +566,7 @@ fn game_config(o: &RunOptions) -> GameConfig {
         stop_on_error: !o.continue_on_error,
         script_timeout: o.timeout.then_some(SCRIPT_TIMEOUT),
         save_dir: o.save_dir.clone(),
+        physics_debug: o.debug_physics,
         ..GameConfig::default()
     }
 }
@@ -872,7 +880,13 @@ mod tests {
             panic!("run");
         };
         assert!(!o.headless && o.snapshot && !o.timeout && o.continue_on_error);
+        assert!(!o.debug_physics);
         assert_eq!((o.dt, o.save_dir), (0.5, Some(PathBuf::from("s"))));
+        let Ok(Command::Run(o)) = parse(&["run", "--debug-physics", "--headless", "g"]) else {
+            panic!("run --debug-physics");
+        };
+        assert!(o.debug_physics && o.headless);
+        assert!(game_config(&o).physics_debug);
         assert!(parse(&["run", "g", "--frames", "x"]).is_err());
         assert!(parse(&["run", "g", "--dt", "-1"]).is_err());
         assert!(parse(&["run", "g", "--dt", "0"]).is_err());

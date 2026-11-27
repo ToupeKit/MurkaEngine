@@ -1566,6 +1566,16 @@ main.murka:1:7: error: 'random' is a module, not a function
   methods) are compile errors at the header: "update takes one parameter: func
   update(dt)", "draw takes no parameters: func draw()". Default values may cover the
   difference.
+- **Callback names of other engines** (`HostInfo::callback_habits`, M10): a top-level
+  function or class method named like a callback this host never calls
+  (`onCollisionEnter`, `_physics_process`, `FixedUpdate`, `Start`, ...) is a compile
+  **warning** with the host's text ("the engine never calls 'onCollisionEnter': write func
+  collision(other) ..."). A handler with an unknown event that has a `mistake.handler.<name>`
+  doc (`func onCollisionEnter("A")`) is an error with that doc's summary and usage instead
+  of a "did you mean" guess. `Vm::method_params(class, name)` gives a host the parameter
+  names of a script method (`["event"]` for a callback with the hidden `event`), so the
+  engine can call `func collision(other)` with the other object and `func collision()`
+  with the event (`engine-api.md` §22.6).
 - **A function used as a value** where a value is expected: a built-in function (by path,
   `random.float`, `math.floor`, `range`, when the name surely means the built-in) as a
   condition (also under `not`/`and`/`or`), an operand of an operator or the list of a

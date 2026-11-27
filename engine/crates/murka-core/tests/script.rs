@@ -125,27 +125,35 @@ fn x_of(game: &Game, name: &str) -> f64 {
 
 // ---- fixtures ----------------------------------------------------------------------------
 
+/// The two-button player is a dynamic body (M10): `move` goes through Box2D's 32-bit
+/// positions, so its position is equal up to float noise.
+#[track_caller]
+fn near(got: f64, want: f64) {
+    assert!((got - want).abs() < 0.01, "got {got}, want {want}");
+}
+
 #[test]
 fn two_buttons_with_injected_holds() {
     let (mut game, _) = open_dir("two-buttons");
     game.start().unwrap();
     frames(&mut game, 1);
-    assert_eq!(x_of(&game, "Player"), 300.0);
+    near(x_of(&game, "Player"), 300.0);
     // One `hold` per physics step (60 Hz): 10 frames of 1/60 s move by 10 * 5 pixels.
     game.press("InLeft");
     frames(&mut game, 10);
-    assert_eq!(x_of(&game, "Player"), 250.0);
+    near(x_of(&game, "Player"), 250.0);
     game.release("InLeft");
     game.press("InRight");
     frames(&mut game, 4);
     game.release("InRight");
     frames(&mut game, 3);
     // The release frame runs no hold: the press frames moved 4 steps.
-    assert_eq!(x_of(&game, "Player"), 270.0);
+    near(x_of(&game, "Player"), 270.0);
+    // 18 frames of falling (it is dynamic and nothing holds it up since M10).
     assert_eq!(
         game.snapshot(),
         "clear #1d1d26ff design 720x1280 camera (0, 0) zoom 1\n\
-         world \"Player\" sprite \"sprites/player.jpg\" at (270, 300) size (8, 8) rot 0 \
+         world \"Player\" sprite \"sprites/player.jpg\" at (270, 255.288) size (8, 8) rot 0 \
          round 0 tscale 1 #ffffffff\n\
          world \"InLeft\" rect at (-300, -100) size (100, 100) rot 0 round 0 #ffffffff\n\
          world \"InRight\" rect at (-150, -100) size (100, 100) rot 0 round 0 #ffffffff\n"
@@ -381,12 +389,8 @@ fn create_square_with_a_square_class_is_unclear() {
 
 #[test]
 fn later_milestones_say_so() {
+    // (`jump` and `isGrounded` work since M10: tests/m10_physics.rs.)
     for (code, milestone) in [
-        ("create.Square(\"A\", 0, 0, 1, 1)\nA.jump(5)\n", "M10"),
-        (
-            "create.Square(\"A\", 0, 0, 1, 1)\nprint(A.isGrounded)\n",
-            "M10",
-        ),
         ("load.audio(\"Jump\", \"jump.wav\")\n", "M11"),
         ("create.Animation(\"Run\", \"a.png\")\n", "M12"),
     ] {

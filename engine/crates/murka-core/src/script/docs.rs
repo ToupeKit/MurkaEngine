@@ -12,7 +12,15 @@ pub(crate) fn property_hints(class: &str, name: &str) -> Vec<String> {
         let key = format!("{c}.{name}");
         DOCS.iter().find(|d| d.name == key)
     };
-    let Some(doc) = find(class).or_else(|| find("GameObject")) else {
+    // A part's property (`body.friction`) is documented under its part (`Body.friction`).
+    let part = || {
+        let (part, member) = name.split_once('.')?;
+        let mut chars = part.chars();
+        let first = chars.next()?.to_ascii_uppercase();
+        let key = format!("{first}{}.{member}", chars.as_str());
+        DOCS.iter().find(|d| d.name == key)
+    };
+    let Some(doc) = find(class).or_else(|| find("GameObject")).or_else(part) else {
         return Vec::new();
     };
     let mut hints = vec![
@@ -86,19 +94,28 @@ pub(crate) static DOCS: &[Doc] = &[
         "obj.type = dynamic",
         "a physics body that falls and is pushed",
         "type = dynamic",
-    ),
+    )
+    .notes(&["it gets a rectangle of its size (a circle for create.Circle) to collide with"])
+    .aliases(&["Dynamic", "DYNAMIC", "rigid"]),
     Doc::constant(
         "static",
         "obj.type = static",
         "a physics body that never moves",
         "Ground.type = static",
-    ),
+    )
+    .notes(&["floors, walls and platforms: they stop dynamic objects"])
+    .aliases(&["Static", "STATIC", "solid"]),
     Doc::constant(
         "kinematic",
         "obj.type = kinematic",
         "a physics body moved only by code",
         "Lift.type = kinematic",
-    ),
+    )
+    .notes(&[
+        "it collides only after you set its shape: Lift.body.shape = \"box\"",
+        "move it with Lift.move(dx, dy); it pushes dynamic objects and carries them",
+    ])
+    .aliases(&["Kinematic", "KINEMATIC"]),
     // ---- create ------------------------------------------------------------------------
     Doc::module(
         "create",
@@ -742,16 +759,22 @@ pub(crate) static DOCS: &[Doc] = &[
         "the physics body type",
         "Player.type = dynamic",
     )
-    .aliases(&["body", "physics"]),
+    .notes(&[
+        "dynamic falls and collides, static never moves, kinematic is moved by code; nil = no physics",
+        "inside a class body: type = dynamic",
+    ])
+    .aliases(&["physics", "bodyType", "physicsType"]),
     Doc::property(
         "GameObject.gravity",
         "obj.gravity = percent",
         "percent of the game's gravity; 100 = normal",
         "Balloon.gravity = -20",
-    ),
+    )
+    .notes(&["0 floats, 300 falls three times as hard, below 0 rises"])
+    .aliases(&["gravityScale", "gravity_scale", "weight"]),
     Doc::property(
         "GameObject.body",
-        "obj.body.rounding / .shape / .canRotate",
+        "obj.body.rounding / .shape / .canRotate / .friction / .bounce",
         "physics body settings",
         "Player.body.canRotate = false",
     ),
@@ -760,7 +783,8 @@ pub(crate) static DOCS: &[Doc] = &[
         "obj.groundCheck.distance / .angle",
         "how isGrounded looks for ground",
         "Player.groundCheck.angle = 45",
-    ),
+    )
+    .notes(&["distance: pixels below the object (default 2); angle: the steepest ground in degrees (default 45)"]),
     Doc::property(
         "GameObject.animation",
         "obj.animation.play(name)",
@@ -770,31 +794,59 @@ pub(crate) static DOCS: &[Doc] = &[
     Doc::property(
         "GameObject.isGrounded",
         "obj.isGrounded",
-        "true when standing on something (M10)",
+        "true while it stands on something",
         "if isGrounded then jump(500) end",
     )
-    .aliases(&["grounded", "onGround", "isOnGround"]),
+    .notes(&[
+        "it needs physics: type = dynamic, and a static floor below",
+        "walls do not count: see obj.groundCheck.angle",
+    ])
+    .aliases(&[
+        "grounded",
+        "onGround",
+        "isOnGround",
+        "isOnFloor",
+        "is_on_floor",
+        "onFloor",
+        "is_grounded",
+        "isGround",
+    ]),
     Doc::method(
         "GameObject.move",
         "obj.move(dx, dy)",
-        "moves by dx, dy (stops at walls with physics)",
+        "moves by dx, dy pixels and stops at walls",
         "Player.move(-5, 0)",
     )
-    .aliases(&["moveBy", "walk", "go"]),
+    .notes(&[
+        "obj.x = ... puts it somewhere at once (through walls); move(dx, dy) collides",
+        "in hold() or physicsUpdate(dt) it runs 60 times a second: move(5, 0) is 300 px/s",
+    ])
+    .aliases(&["moveBy", "walk", "go", "translate", "moveAndSlide", "move_and_slide", "moveAndCollide"]),
     Doc::method(
         "GameObject.jump",
-        "obj.jump(force)",
-        "jumps up (M10)",
+        "obj.jump(speed)",
+        "jumps: sets the upward speed in pixels per second",
         "Player.jump(500)",
     )
-    .aliases(&["hop"]),
+    .notes(&[
+        "only dynamic objects jump: Player.type = dynamic",
+        "jump only from the ground: if Player.isGrounded then Player.jump(500) end",
+    ])
+    .aliases(&["hop", "leap"]),
     Doc::method(
         "GameObject.isTouching",
         "obj.isTouching(name)",
-        "true while touching that object (M10)",
+        "true while touching an object with that name",
         "if Player.isTouching(\"Spikes\") then scene.reload end",
     )
-    .aliases(&["touching", "collides", "isColliding"]),
+    .notes(&["by class: obj.isTouching.class(\"Platform\")"])
+    .aliases(&["touching", "collides", "isColliding", "collidesWith", "isCollidingWith", "overlaps"]),
+    Doc::method(
+        "isTouching.class",
+        "obj.isTouching.class(className)",
+        "true while touching an object of that class",
+        "if Player.isTouching.class(\"Enemy\") then print(\"ouch\") end",
+    ),
     Doc::property(
         "Text.text",
         "obj.text = \"...\"",
@@ -870,19 +922,49 @@ pub(crate) static DOCS: &[Doc] = &[
         "obj.body.rounding = pixels",
         "rounds only the body",
         "Player.body.rounding = 10",
-    ),
+    )
+    .notes(&["half the smaller side or more gives a capsule (or a circle)"]),
     Doc::property(
         "Body.shape",
-        "obj.body.shape = \"auto\" / nil",
+        "obj.body.shape = \"auto\" / \"box\" / \"circle\" / nil",
         "the collision shape",
         "Ghost.body.shape = nil",
-    ),
+    )
+    .notes(&[
+        "\"auto\": a rectangle of the object's size (a circle for create.Circle); kinematic objects have none",
+        "nil: no collision at all",
+    ])
+    .aliases(&["collider", "hitbox", "collision"]),
     Doc::property(
         "Body.canRotate",
         "obj.body.canRotate = true / false",
         "false keeps a dynamic object upright",
         "Player.body.canRotate = false",
-    ),
+    )
+    .aliases(&["fixedRotation", "freezeRotation", "lockRotation", "rotates"]),
+    Doc::property(
+        "Body.friction",
+        "obj.body.friction = 0..200",
+        "how much the body grips what it slides on, in percent",
+        "Ground.body.friction = 0",
+    )
+    .notes(&[
+        "0 = slippery ice, 60 = normal (the default), 100 = very grippy, up to 200",
+        "two touching bodies grip by both: an ice floor (0) is slippery for everyone",
+        "walking with move works with any friction: it never presses into walls",
+    ])
+    .aliases(&["grip", "slippery", "slipperiness"]),
+    Doc::property(
+        "Body.bounce",
+        "obj.body.bounce = 0..100",
+        "percent of the speed a body keeps when it bounces off something",
+        "Ball.body.bounce = 80",
+    )
+    .notes(&[
+        "0 = no bounce (the default), 80 = bounces back to about 64% of the height, 100 = bounces forever",
+        "of two touching bodies, the bouncier one counts",
+    ])
+    .aliases(&["elasticity", "bouncy", "springy"]),
     Doc::property(
         "GroundCheck.distance",
         "obj.groundCheck.distance = pixels",
@@ -1005,7 +1087,15 @@ pub(crate) static DOCS: &[Doc] = &[
         "two objects started touching",
         "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
     )
-    .notes(&["by class: func collision.class(\"Player\", \"Enemy\") ... end"]),
+    .notes(&[
+        "by class: func collision.class(\"Player\", \"Enemy\") ... end",
+        "inside a class: func collision(other) ... end (this object touched other)",
+        "event.object is the first one, event.other the one it touched",
+    ])
+    .variants(&[
+        "func collision(\"Coin\") ... end",
+        "func collision.class(\"Enemy\") ... end",
+    ]),
     Doc::handler(
         "handler.back",
         "func back() ... end",
@@ -1013,6 +1103,726 @@ pub(crate) static DOCS: &[Doc] = &[
         "func back() game.exit end",
     ),
     // ---- common mistakes (`murka_lang::DocKind::Mistake`) ------------------------------
+    Doc::mistake(
+        "mistake.GameObject.velocity",
+        "obj.move(dx, dy)",
+        "there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps",
+        "Player.move(5, 0)",
+    )
+    .notes(&["in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second", "jump: Player.jump(500)"]),
+    Doc::mistake(
+        "mistake.GameObject.linearVelocity",
+        "obj.move(dx, dy)",
+        "there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps",
+        "Player.move(5, 0)",
+    )
+    .notes(&["in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second", "jump: Player.jump(500)"]),
+    Doc::mistake(
+        "mistake.GameObject.linear_velocity",
+        "obj.move(dx, dy)",
+        "there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps",
+        "Player.move(5, 0)",
+    )
+    .notes(&["in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second", "jump: Player.jump(500)"]),
+    Doc::mistake(
+        "mistake.GameObject.vel",
+        "obj.move(dx, dy)",
+        "there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps",
+        "Player.move(5, 0)",
+    )
+    .notes(&["in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second", "jump: Player.jump(500)"]),
+    Doc::mistake(
+        "mistake.GameObject.setVelocity",
+        "obj.move(dx, dy)",
+        "there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps",
+        "Player.move(5, 0)",
+    )
+    .notes(&["in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second", "jump: Player.jump(500)"]),
+    Doc::mistake(
+        "mistake.GameObject.setLinearVelocity",
+        "obj.move(dx, dy)",
+        "there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps",
+        "Player.move(5, 0)",
+    )
+    .notes(&["in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second", "jump: Player.jump(500)"]),
+    Doc::mistake(
+        "mistake.GameObject.speedX",
+        "obj.move(dx, dy)",
+        "there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps",
+        "Player.move(5, 0)",
+    )
+    .notes(&["in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second", "jump: Player.jump(500)"]),
+    Doc::mistake(
+        "mistake.GameObject.speedY",
+        "obj.move(dx, dy)",
+        "there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps",
+        "Player.move(5, 0)",
+    )
+    .notes(&["in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second", "jump: Player.jump(500)"]),
+    Doc::mistake(
+        "mistake.GameObject.vx",
+        "obj.move(dx, dy)",
+        "there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps",
+        "Player.move(5, 0)",
+    )
+    .notes(&["in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second", "jump: Player.jump(500)"]),
+    Doc::mistake(
+        "mistake.GameObject.vy",
+        "obj.move(dx, dy)",
+        "there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps",
+        "Player.move(5, 0)",
+    )
+    .notes(&["in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second", "jump: Player.jump(500)"]),
+    Doc::mistake(
+        "mistake.GameObject.addForce",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["to move sideways: Player.move(5, 0)"]),
+    Doc::mistake(
+        "mistake.GameObject.applyForce",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["to move sideways: Player.move(5, 0)"]),
+    Doc::mistake(
+        "mistake.GameObject.applyCentralForce",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["to move sideways: Player.move(5, 0)"]),
+    Doc::mistake(
+        "mistake.GameObject.applyImpulse",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["to move sideways: Player.move(5, 0)"]),
+    Doc::mistake(
+        "mistake.GameObject.applyLinearImpulse",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["to move sideways: Player.move(5, 0)"]),
+    Doc::mistake(
+        "mistake.GameObject.applyCentralImpulse",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["to move sideways: Player.move(5, 0)"]),
+    Doc::mistake(
+        "mistake.GameObject.addImpulse",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["to move sideways: Player.move(5, 0)"]),
+    Doc::mistake(
+        "mistake.GameObject.impulse",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["to move sideways: Player.move(5, 0)"]),
+    Doc::mistake(
+        "mistake.GameObject.force",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["to move sideways: Player.move(5, 0)"]),
+    Doc::mistake(
+        "mistake.GameObject.push",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["to move sideways: Player.move(5, 0)"]),
+    Doc::mistake(
+        "mistake.GameObject.rigidbody",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.rigidBody",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.Rigidbody",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.RigidBody",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.rigidbody2d",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.Rigidbody2D",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.physicsBody",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.collider",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.addRigidbody",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.addBody",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.setBody",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.isKinematic",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.isStatic",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.isDynamic",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.bodyType",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    )
+    .notes(&["the collision shape: obj.body.shape = \"auto\" (or \"box\", \"circle\", nil)"]),
+    Doc::mistake(
+        "mistake.GameObject.physicsMaterial",
+        "obj.body.friction = 0..200",
+        "a body's material is obj.body.friction (0 = ice, 60 = normal, 100 = grippy) and obj.body.bounce (0..100)",
+        "Ground.body.friction = 0",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.material",
+        "obj.body.friction = 0..200",
+        "a body's material is obj.body.friction (0 = ice, 60 = normal, 100 = grippy) and obj.body.bounce (0..100)",
+        "Ground.body.friction = 0",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.friction",
+        "obj.body.friction = 0..200",
+        "a body's material is obj.body.friction (0 = ice, 60 = normal, 100 = grippy) and obj.body.bounce (0..100)",
+        "Ground.body.friction = 0",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.restitution",
+        "obj.body.bounce = 0..100",
+        "how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever",
+        "Ball.body.bounce = 80",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.bounciness",
+        "obj.body.bounce = 0..100",
+        "how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever",
+        "Ball.body.bounce = 80",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.bounce",
+        "obj.body.bounce = 0..100",
+        "how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever",
+        "Ball.body.bounce = 80",
+    ),
+    Doc::mistake(
+        "mistake.Body.physicsMaterial",
+        "obj.body.friction = 0..200",
+        "a body's material is obj.body.friction (0 = ice, 60 = normal, 100 = grippy) and obj.body.bounce (0..100)",
+        "Ground.body.friction = 0",
+    ),
+    Doc::mistake(
+        "mistake.Body.material",
+        "obj.body.friction = 0..200",
+        "a body's material is obj.body.friction (0 = ice, 60 = normal, 100 = grippy) and obj.body.bounce (0..100)",
+        "Ground.body.friction = 0",
+    ),
+    Doc::mistake(
+        "mistake.Body.restitution",
+        "obj.body.bounce = 0..100",
+        "how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever",
+        "Ball.body.bounce = 80",
+    ),
+    Doc::mistake(
+        "mistake.Body.bounciness",
+        "obj.body.bounce = 0..100",
+        "how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever",
+        "Ball.body.bounce = 80",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.gravityScale",
+        "obj.gravity = percent",
+        "the gravity of one object is obj.gravity in percent: 100 = normal, 0 = floats",
+        "Balloon.gravity = 0",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.gravity_scale",
+        "obj.gravity = percent",
+        "the gravity of one object is obj.gravity in percent: 100 = normal, 0 = floats",
+        "Balloon.gravity = 0",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.setGravityScale",
+        "obj.gravity = percent",
+        "the gravity of one object is obj.gravity in percent: 100 = normal, 0 = floats",
+        "Balloon.gravity = 0",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.useGravity",
+        "obj.gravity = percent",
+        "the gravity of one object is obj.gravity in percent: 100 = normal, 0 = floats",
+        "Balloon.gravity = 0",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.fixedRotation",
+        "obj.body.canRotate = false",
+        "to keep an object upright write obj.body.canRotate = false",
+        "Player.body.canRotate = false",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.freezeRotation",
+        "obj.body.canRotate = false",
+        "to keep an object upright write obj.body.canRotate = false",
+        "Player.body.canRotate = false",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.lockRotation",
+        "obj.body.canRotate = false",
+        "to keep an object upright write obj.body.canRotate = false",
+        "Player.body.canRotate = false",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.setFixedRotation",
+        "obj.body.canRotate = false",
+        "to keep an object upright write obj.body.canRotate = false",
+        "Player.body.canRotate = false",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.isOnFloor",
+        "obj.isGrounded",
+        "standing on something is obj.isGrounded",
+        "if Player.isGrounded then Player.jump(500) end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.is_on_floor",
+        "obj.isGrounded",
+        "standing on something is obj.isGrounded",
+        "if Player.isGrounded then Player.jump(500) end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.onFloor",
+        "obj.isGrounded",
+        "standing on something is obj.isGrounded",
+        "if Player.isGrounded then Player.jump(500) end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.isOnGround",
+        "obj.isGrounded",
+        "standing on something is obj.isGrounded",
+        "if Player.isGrounded then Player.jump(500) end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.is_grounded",
+        "obj.isGrounded",
+        "standing on something is obj.isGrounded",
+        "if Player.isGrounded then Player.jump(500) end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.grounded",
+        "obj.isGrounded",
+        "standing on something is obj.isGrounded",
+        "if Player.isGrounded then Player.jump(500) end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.collidesWith",
+        "obj.isTouching(name)",
+        "touching another object is obj.isTouching(name)",
+        "if Player.isTouching(\"Spikes\") then scene.reload end",
+    )
+    .notes(&["by class: obj.isTouching.class(\"Platform\")"]),
+    Doc::mistake(
+        "mistake.GameObject.isCollidingWith",
+        "obj.isTouching(name)",
+        "touching another object is obj.isTouching(name)",
+        "if Player.isTouching(\"Spikes\") then scene.reload end",
+    )
+    .notes(&["by class: obj.isTouching.class(\"Platform\")"]),
+    Doc::mistake(
+        "mistake.GameObject.isColliding",
+        "obj.isTouching(name)",
+        "touching another object is obj.isTouching(name)",
+        "if Player.isTouching(\"Spikes\") then scene.reload end",
+    )
+    .notes(&["by class: obj.isTouching.class(\"Platform\")"]),
+    Doc::mistake(
+        "mistake.GameObject.overlaps",
+        "obj.isTouching(name)",
+        "touching another object is obj.isTouching(name)",
+        "if Player.isTouching(\"Spikes\") then scene.reload end",
+    )
+    .notes(&["by class: obj.isTouching.class(\"Platform\")"]),
+    Doc::mistake(
+        "mistake.GameObject.touches",
+        "obj.isTouching(name)",
+        "touching another object is obj.isTouching(name)",
+        "if Player.isTouching(\"Spikes\") then scene.reload end",
+    )
+    .notes(&["by class: obj.isTouching.class(\"Platform\")"]),
+    Doc::mistake(
+        "mistake.GameObject.hitTest",
+        "obj.isTouching(name)",
+        "touching another object is obj.isTouching(name)",
+        "if Player.isTouching(\"Spikes\") then scene.reload end",
+    )
+    .notes(&["by class: obj.isTouching.class(\"Platform\")"]),
+    Doc::mistake(
+        "mistake.name.addForce",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["inside a class: jump(500), move(5, 0)"]),
+    Doc::mistake(
+        "mistake.name.applyForce",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["inside a class: jump(500), move(5, 0)"]),
+    Doc::mistake(
+        "mistake.name.applyImpulse",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["inside a class: jump(500), move(5, 0)"]),
+    Doc::mistake(
+        "mistake.name.applyLinearImpulse",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["inside a class: jump(500), move(5, 0)"]),
+    Doc::mistake(
+        "mistake.name.setVelocity",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["inside a class: jump(500), move(5, 0)"]),
+    Doc::mistake(
+        "mistake.name.impulse",
+        "obj.jump(speed)",
+        "there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up",
+        "Player.jump(500)",
+    )
+    .notes(&["inside a class: jump(500), move(5, 0)"]),
+    Doc::mistake(
+        "mistake.name.is_on_floor",
+        "isGrounded",
+        "standing on something is isGrounded (obj.isGrounded outside the class)",
+        "if isGrounded then jump(500) end",
+    ),
+    Doc::mistake(
+        "mistake.name.isOnFloor",
+        "isGrounded",
+        "standing on something is isGrounded (obj.isGrounded outside the class)",
+        "if isGrounded then jump(500) end",
+    ),
+    Doc::mistake(
+        "mistake.name.is_grounded",
+        "isGrounded",
+        "standing on something is isGrounded (obj.isGrounded outside the class)",
+        "if isGrounded then jump(500) end",
+    ),
+    Doc::mistake(
+        "mistake.name.onFloor",
+        "isGrounded",
+        "standing on something is isGrounded (obj.isGrounded outside the class)",
+        "if isGrounded then jump(500) end",
+    ),
+    Doc::mistake(
+        "mistake.name.move_and_slide",
+        "move(dx, dy)",
+        "moving with collisions is move(dx, dy) (obj.move(dx, dy) outside the class)",
+        "move(5, 0)",
+    ),
+    Doc::mistake(
+        "mistake.name.moveAndSlide",
+        "move(dx, dy)",
+        "moving with collisions is move(dx, dy) (obj.move(dx, dy) outside the class)",
+        "move(5, 0)",
+    ),
+    Doc::mistake(
+        "mistake.name.moveAndCollide",
+        "move(dx, dy)",
+        "moving with collisions is move(dx, dy) (obj.move(dx, dy) outside the class)",
+        "move(5, 0)",
+    ),
+    Doc::mistake(
+        "mistake.name.move_and_collide",
+        "move(dx, dy)",
+        "moving with collisions is move(dx, dy) (obj.move(dx, dy) outside the class)",
+        "move(5, 0)",
+    ),
+    Doc::mistake(
+        "mistake.name.Rigidbody2D",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    ),
+    Doc::mistake(
+        "mistake.name.RigidBody2D",
+        "obj.type = dynamic",
+        "the physics body is the object's type: dynamic, static, kinematic or nil",
+        "Player.type = dynamic",
+    ),
+    Doc::mistake(
+        "mistake.name.Physics",
+        "game.gravity = percent",
+        "physics settings are game.gravity and the objects' type",
+        "game.gravity = 50",
+    ),
+    Doc::mistake(
+        "mistake.handler.onCollisionEnter",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.OnCollisionEnter",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.onCollisionEnter2D",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.OnCollisionEnter2D",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.onCollision",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.OnCollision",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.onTriggerEnter",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.OnTriggerEnter",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.OnTriggerEnter2D",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.beginContact",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.BeginContact",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.onBeginContact",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.onContact",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.onCollide",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.collide",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.collisionEnter",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.bodyEntered",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler._on_body_entered",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.on_body_entered",
+        "func collision(\"Name\") ... end",
+        "this engine's event is collision",
+        "func collision(\"Player\", \"Coin\") destroy.object(event.other) end",
+    )
+    .notes(&["inside a class: func collision(other) ... end"]),
+    Doc::mistake(
+        "mistake.handler.onClick",
+        "func pressed(\"Name\") ... end",
+        "this engine's event for a tap is pressed",
+        "func pressed(\"PlayButton\") scene.switch(\"Level1\") end",
+    ),
+    Doc::mistake(
+        "mistake.handler.OnClick",
+        "func pressed(\"Name\") ... end",
+        "this engine's event for a tap is pressed",
+        "func pressed(\"PlayButton\") scene.switch(\"Level1\") end",
+    ),
+    Doc::mistake(
+        "mistake.handler.onTap",
+        "func pressed(\"Name\") ... end",
+        "this engine's event for a tap is pressed",
+        "func pressed(\"PlayButton\") scene.switch(\"Level1\") end",
+    ),
+    Doc::mistake(
+        "mistake.handler.onTouch",
+        "func pressed(\"Name\") ... end",
+        "this engine's event for a tap is pressed",
+        "func pressed(\"PlayButton\") scene.switch(\"Level1\") end",
+    ),
+    Doc::mistake(
+        "mistake.handler.click",
+        "func pressed(\"Name\") ... end",
+        "this engine's event for a tap is pressed",
+        "func pressed(\"PlayButton\") scene.switch(\"Level1\") end",
+    ),
+    Doc::mistake(
+        "mistake.handler.tap",
+        "func pressed(\"Name\") ... end",
+        "this engine's event for a tap is pressed",
+        "func pressed(\"PlayButton\") scene.switch(\"Level1\") end",
+    ),
+    Doc::mistake(
+        "mistake.handler.onMouseDown",
+        "func pressed(\"Name\") ... end",
+        "this engine's event for a tap is pressed",
+        "func pressed(\"PlayButton\") scene.switch(\"Level1\") end",
+    ),
+    Doc::mistake(
+        "mistake.handler.OnMouseDown",
+        "func pressed(\"Name\") ... end",
+        "this engine's event for a tap is pressed",
+        "func pressed(\"PlayButton\") scene.switch(\"Level1\") end",
+    ),
     Doc::mistake(
         "mistake.GameObject.font",
         "create.Text(name, x, y, scale, color, text)",

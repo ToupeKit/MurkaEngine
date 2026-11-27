@@ -1023,6 +1023,7 @@ impl Compiler<'_> {
                 }
                 if !self.resolver.in_function() {
                     self.check_callback_params(name, func, false);
+                    self.check_callback_habit(&name.name, name.span);
                 }
                 let index = self.compile_function(name.name.clone(), func, false);
                 self.emit(Instr::Closure(index), span);
@@ -2528,6 +2529,7 @@ impl Compiler<'_> {
             match member {
                 ClassMember::Method { name: method, func } => {
                     self.check_renamed_method(&method.name, method.span);
+                    self.check_callback_habit(&method.name, method.span);
                     self.check_callback_params(method, func, true);
                     // `func pressed()` in a class: an engine callback with the hidden
                     // `event` parameter (engine-api.md §7.1).
@@ -3583,7 +3585,23 @@ impl Compiler<'_> {
                 if let Some(s) = suggestion {
                     doc_event = s;
                 }
-                Some(format!("unknown event '{event_name}'{hint}"))
+                // `func onCollisionEnter("A")`: a habit from another engine, documented as
+                // `mistake.handler.<name>`.
+                let habit = self
+                    .resolver
+                    .env()
+                    .host()
+                    .docs
+                    .mistake("handler", event_name);
+                match habit {
+                    Some(doc) => {
+                        let message = format!("unknown event '{event_name}' ({})", doc.summary);
+                        let hints = crate::docs::mistake_hints(doc);
+                        self.error_hints(handler.event.span, message, hints);
+                        return None;
+                    }
+                    None => Some(format!("unknown event '{event_name}'{hint}")),
+                }
             }
             Some(e) if handler.by_class && !e.by_class => {
                 Some(format!("the event '{event_name}' has no '.class' form"))
@@ -3672,6 +3690,22 @@ impl Compiler<'_> {
 
     /// A warning for a method that still uses a name from before the camelCase renames
     /// (engine-api.md §20 L13): the VM and the engine call only the new names.
+    /// `func onCollisionEnter(other)`: a callback name of another engine, which the host
+    /// never calls ([`crate::resolver::HostInfo::callback_habits`]).
+    fn check_callback_habit(&mut self, name: &str, span: Span) {
+        let Some(message) = self
+            .resolver
+            .env()
+            .host()
+            .callback_habits
+            .get(name)
+            .cloned()
+        else {
+            return;
+        };
+        self.warn(span, message);
+    }
+
     fn check_renamed_method(&mut self, name: &str, span: Span) {
         let new = match name {
             "to_string" => "toString",

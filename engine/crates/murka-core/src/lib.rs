@@ -12,6 +12,7 @@
 //! MurkaPL engine bindings ([`Game`], [`ScriptHooks`], [`check_project`]). M6: [`texture`]
 //! (PNG/JPEG decoding and the texture store) and [`view`] (stretch modes, camera limits).
 //! M8: [`input`] (touches, keys, hit testing). M9: [`text`] (fonts, layout, glyph atlas).
+//! M10: [`physics`] (the Box2D world of a scene, bodies of objects, `move`/`jump`).
 
 pub mod classdb;
 pub mod draw;
@@ -20,6 +21,7 @@ pub mod format;
 pub mod input;
 pub mod manifest;
 pub mod node;
+pub mod physics;
 pub mod scene;
 pub mod script;
 pub mod text;
@@ -31,7 +33,6 @@ pub mod view;
 
 // Keep the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
 use murka_audio as _;
-use murka_physics as _;
 
 pub use classdb::{ClassId, ClassRegistry, PropValue};
 pub use draw::{DrawCmd, DrawList};

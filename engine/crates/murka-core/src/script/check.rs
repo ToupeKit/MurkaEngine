@@ -153,6 +153,7 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
         by_class,
     })
     .collect();
+    info.callback_habits = callback_habits();
     info.host_names = host_names;
     info.object_names_complete = true;
     info.call_ranges = call_ranges(&ranges);
@@ -185,6 +186,91 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
             ));
         }
     }
+}
+
+/// Callback names of other engines that this one never calls, with what to write instead
+/// (a warning at the `func` line, `engine-api.md` §22.6).
+fn callback_habits() -> HashMap<String, String> {
+    let collision = "write func collision(other) in a class (this object touched other), or \
+                     func collision(\"Name\") at the top level";
+    let groups: [(&[&str], &str); 6] = [
+        (
+            &[
+                "onCollisionEnter",
+                "OnCollisionEnter",
+                "onCollisionEnter2D",
+                "OnCollisionEnter2D",
+                "onCollision",
+                "OnCollision",
+                "onTriggerEnter",
+                "OnTriggerEnter",
+                "OnTriggerEnter2D",
+                "onTriggerEnter2D",
+                "beginContact",
+                "BeginContact",
+                "onBeginContact",
+                "onContact",
+                "onCollide",
+                "_on_body_entered",
+                "on_body_entered",
+                "_on_area_entered",
+            ],
+            collision,
+        ),
+        (
+            &[
+                "_physics_process",
+                "physics_process",
+                "physicsProcess",
+                "fixedUpdate",
+                "FixedUpdate",
+                "onPhysicsUpdate",
+            ],
+            "write func physicsUpdate(dt): it runs 60 times a second",
+        ),
+        (
+            &["_process", "Update", "onUpdate", "_update"],
+            "write func update(dt): it runs every frame",
+        ),
+        (
+            &[
+                "_ready",
+                "Start",
+                "Awake",
+                "onReady",
+                "onCreate",
+                "_init_scene",
+            ],
+            "write func ready(): it runs once when the object starts",
+        ),
+        (
+            &["_draw", "onDraw", "OnGUI"],
+            "write func draw(): it runs every frame",
+        ),
+        (
+            &[
+                "onClick",
+                "OnClick",
+                "onTap",
+                "onTouch",
+                "OnMouseDown",
+                "onMouseDown",
+                "_on_pressed",
+            ],
+            "write func pressed() in a class (this object was tapped), or \
+             func pressed(\"Name\") at the top level",
+        ),
+    ];
+    let mut out = HashMap::new();
+    for (names, what) in groups {
+        for name in names {
+            out.insert(
+                (*name).to_owned(),
+                format!("the engine never calls '{name}': {what}"),
+            );
+        }
+    }
+    out
 }
 
 /// The result of compiling every script of a project.

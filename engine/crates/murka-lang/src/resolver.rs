@@ -61,6 +61,11 @@ pub struct HostInfo {
     /// Calls of engine-module members that are compile errors, by dotted path, with the
     /// message (`create.Square` when the project has a class `Square`, engine-api.md §6.1).
     pub call_errors: HashMap<String, String>,
+    /// Function and method names that other engines call automatically but this host does
+    /// not (`onCollisionEnter`, `_physics_process`), with the warning that says what to
+    /// write instead. A top-level function or class method with such a name is a compile
+    /// warning (it would silently never run).
+    pub callback_habits: HashMap<String, String>,
     /// Compile-time checks of string literal arguments of engine calls, by dotted call
     /// path (`load.font`): `load.font("nofile.ttf")` with a file the project does not have
     /// is an error with the run-time message, at the call (`murka check`). Empty by

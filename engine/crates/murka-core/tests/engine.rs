@@ -189,6 +189,9 @@ impl FrameHooks for TwoButtonsScript {
             y: 300.0,
             texture: Some(ResPath::new("sprites/player.jpg").unwrap()),
             body_type: Some(BodyType::Dynamic),
+            // A dynamic body really falls since M10; without gravity it stays where the
+            // buttons put it, which is what this test is about.
+            gravity: 0.0,
             ..ObjectData::default()
         };
         world

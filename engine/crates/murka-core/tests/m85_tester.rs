@@ -11,7 +11,7 @@ const MANIFEST: &str = "mproj 1\nname = \"T\"\npackage = \"com.example.t\"\nmain
     Level1: {script: res(\"e.murka\")}, Level2: {script: res(\"e.murka\")}}\n";
 
 const PRELUDE: &str = "\
-create.Square(\"Player\", 0, 0, 50, 50)\n\
+create.Square(\"Player\", 0, 0, 50, 50).type = dynamic\n\
 create.Square(\"Wall\", 0, 0, 50, 50)\n\
 create.Square(\"Coin\", 0, 0, 50, 50)\n\
 create.Square(\"Button\", 0, 0, 50, 50)\n\
@@ -119,8 +119,9 @@ fn every_documented_example_runs() {
             || ex.contains("move(")
             || ex.contains("isGrounded")
         {
+            // A dynamic object, so `jump(500)` examples can jump (M10).
             format!(
-                "{prelude}class K\n    func ready()\n        {ex}\n    end\nend\ncreate.class.K(\"K\", 0, 0)\n"
+                "{prelude}class K\n    type = dynamic\n    func ready()\n        {ex}\n    end\nend\ncreate.class.K(\"K\", 0, 0)\n"
             )
         } else if ex.starts_with("draw.") {
             format!("{prelude}func draw()\n    {ex}\nend\n")
@@ -198,6 +199,8 @@ fn documented_arity_matches_the_natives() {
             format!("stats.{m}")
         } else if let Some(m) = d.name.strip_prefix("GameObject.") {
             format!("Player.{m}")
+        } else if let Some(m) = d.name.strip_prefix("isTouching.") {
+            format!("Player.isTouching.{m}")
         } else if d.name.starts_with("Texture.")
             || d.name == "create.Scene"
             || d.name == "wait"

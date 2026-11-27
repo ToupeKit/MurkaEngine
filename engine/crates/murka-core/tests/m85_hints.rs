@@ -232,7 +232,7 @@ main.murka:2:1: runtime error: GameObject has no property 'opacity' (did you mea
 main.murka:6:1: runtime error: Player has no method 'jmup' (did you mean 'jump'?)
     6 | P.jmup()
       | ^^^^^^^^
-  usage: obj.jump(force)
+  usage: obj.jump(speed)
   example: Player.jump(500)
   at main.murka:6 in <module>
 ",
@@ -307,6 +307,8 @@ main.murka:1:6: error: the event 'collision' takes 1 to 2 name(s) in quotes, fou
   usage: func collision(\"A\", \"B\") ... end
   example: func collision(\"Player\", \"Coin\") destroy.object(event.other) end
   note: by class: func collision.class(\"Player\", \"Enemy\") ... end
+  note: inside a class: func collision(other) ... end (this object touched other)
+  note: event.object is the first one, event.other the one it touched
 ",
         ),
     ]);
