@@ -1,8 +1,12 @@
 //! `murka`, the desktop runner: runs games in a window (`run`), checks projects (`check`) and
 //! runs standalone MurkaPL files (`script`). See `docs/ARCHITECTURE.md` §14.
 //!
-//! `script` works (with imports, relative to a project root), `check` checks a project and
-//! `run --headless` runs a game without a window (the window arrives in M6).
+//! `script` works (with imports, relative to a project root), `check` checks a project,
+//! `run` opens a window ([`window`]), `run --headless` runs a game without a window or GL,
+//! and `run --screenshot` renders offscreen ([`gpu`]) and writes a PNG.
+
+mod gpu;
+mod window;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -15,9 +19,11 @@ use murka_lang::{
     VmConfig, render_diagnostics,
 };
 
-// Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
+// Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them
+// (cpal output, M11).
 use murka_audio as _;
-use murka_runtime as _;
+use murka_render as _;
+use murka_runtime::Player;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -29,17 +35,32 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(5);
 /// spin).
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
+/// Exit code of `--screenshot` when no OpenGL context can be made (tests skip on it).
+const EXIT_NO_GL: u8 = 3;
+
 const USAGE: &str = "\
 Usage:
+  murka run [--gles] [--size WxH] [--no-vsync] [--frames N] [--no-timeout]
+            [--continue-on-error] [--save-dir DIR] <game_dir>
+                               run a game in a window (OpenGL 3.3 core, or OpenGL ES
+                               3.0 with --gles); the window has the design size
+                               fitted to the monitor unless --size; Esc or closing
+                               the window quits; --frames N quits after N frames
+  murka run --screenshot OUT.png [--frames N] [--dt S] [--gles] [--size WxH] ...
+            <game_dir>
+                               run N frames (default 60) of S seconds offscreen (no
+                               window or display needed) and write the last frame
+                               as a PNG of the design size (or --size); exit code 3
+                               when no OpenGL is available
   murka run --headless [--frames N] [--dt S] [--snapshot] [--no-timeout]
             [--continue-on-error] [--save-dir DIR] <game_dir>
-                               run a game without a window for N frames (default 60)
-                               of S seconds (default 1/60; S must be more than 0, and a
-                               frame longer than 0.1 s counts as 0.1 s, as in the
-                               engine's frame loop); print shows on stdout,
-                               errors on stderr; --snapshot prints the last frame's
+                               run a game without a window or GL for N frames
+                               (default 60) of S seconds (default 1/60;
+                               S must be more than 0, and a frame
+                               longer than 0.1 s counts as 0.1 s, as in the
+                               engine's frame loop); print shows on stdout, errors
+                               on stderr; --snapshot prints the last frame's
                                DrawList; saves stay in memory unless --save-dir
-                               (a window comes in M6)
   murka check <game_dir>       compile all scripts and parse all scenes
   murka script [--no-timeout] [--root <dir>] <file.murka>
                                run a MurkaPL file with only the core library (5 s
@@ -72,7 +93,14 @@ enum Command {
 struct RunOptions {
     dir: PathBuf,
     headless: bool,
-    frames: u64,
+    /// `None`: 60 for `--headless` and `--screenshot`, until closed for a window.
+    frames: Option<u64>,
+    /// `--screenshot OUT.png`.
+    screenshot: Option<PathBuf>,
+    gles: bool,
+    /// `--size WxH` in real pixels.
+    size: Option<(u32, u32)>,
+    vsync: bool,
     dt: f64,
     snapshot: bool,
     timeout: bool,
@@ -85,7 +113,11 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
     let mut o = RunOptions {
         dir: PathBuf::new(),
         headless: false,
-        frames: 60,
+        frames: None,
+        screenshot: None,
+        gles: false,
+        size: None,
+        vsync: true,
         dt: 1.0 / 60.0,
         snapshot: false,
         timeout: true,
@@ -103,14 +135,27 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
         };
         match arg.to_str() {
             Some("--headless") => o.headless = true,
+            Some("--gles") => o.gles = true,
+            Some("--no-vsync") => o.vsync = false,
+            Some("--screenshot") => {
+                let path = args.next().ok_or("'--screenshot' needs a file name")?;
+                o.screenshot = Some(PathBuf::from(path));
+            }
+            Some("--size") => {
+                let v = value("--size")?;
+                o.size = Some(parse_size(&v).ok_or_else(|| {
+                    format!("'--size' needs WIDTHxHEIGHT in pixels (like 720x1280), got '{v}'")
+                })?);
+            }
             Some("--snapshot") => o.snapshot = true,
             Some("--no-timeout") => o.timeout = false,
             Some("--continue-on-error") => o.continue_on_error = true,
             Some("--frames") => {
                 let v = value("--frames")?;
-                o.frames = v
-                    .parse()
-                    .map_err(|_| format!("'--frames' needs a whole number, got '{v}'"))?;
+                o.frames = Some(
+                    v.parse()
+                        .map_err(|_| format!("'--frames' needs a whole number, got '{v}'"))?,
+                );
             }
             Some("-h" | "--help") => return Ok(Command::Help),
             Some(flag @ ("--dt" | "--fixed-dt")) => {
@@ -138,7 +183,21 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
         }
     }
     o.dir = dir.ok_or("'run' needs <game_dir>")?;
+    if o.headless && o.screenshot.is_some() {
+        return Err(
+            "'--headless' runs without GL, so it cannot make a '--screenshot'; use one of them"
+                .to_owned(),
+        );
+    }
     Ok(Command::Run(o))
+}
+
+/// `720x1280` → (720, 1280); both at least 1 and at most 16384.
+fn parse_size(text: &str) -> Option<(u32, u32)> {
+    let (w, h) = text.split_once(['x', 'X'])?;
+    let (w, h) = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
+    let ok = |v: u32| (1..=16_384).contains(&v);
+    (ok(w) && ok(h)).then_some((w, h))
 }
 
 /// Parses the arguments after the program name. Hand-written on purpose (no `clap`, §14).
@@ -428,27 +487,176 @@ fn print_log(game: &mut Game) {
     }
 }
 
-/// `murka run --headless`: runs the game for a number of frames without a window, GL or
-/// audio. Exit code 1 when a script error happened (`ARCHITECTURE.md` §14).
-fn run_game(o: &RunOptions) -> ExitCode {
-    if !o.headless {
-        eprintln!("murka: running in a window is not available yet (M6); use --headless");
-        return ExitCode::FAILURE;
-    }
-    let vfs = match DirVfs::new(&o.dir) {
-        Ok(vfs) => vfs,
-        Err(e) => {
-            eprintln!("murka: {}: {e}", o.dir.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    let config = GameConfig {
+fn game_config(o: &RunOptions) -> GameConfig {
+    GameConfig {
         stop_on_error: !o.continue_on_error,
         script_timeout: o.timeout.then_some(SCRIPT_TIMEOUT),
         save_dir: o.save_dir.clone(),
         ..GameConfig::default()
+    }
+}
+
+fn open_vfs(dir: &Path) -> Option<DirVfs> {
+    match DirVfs::new(dir) {
+        Ok(vfs) => Some(vfs),
+        Err(e) => {
+            eprintln!("murka: {}: {e}", dir.display());
+            None
+        }
+    }
+}
+
+/// Prints the player's log lines (errors and warnings) to stderr.
+fn print_player_log(player: &mut Player) {
+    for line in player.take_log() {
+        eprint!("{line}");
+    }
+}
+
+/// Opens a game for a window or a screenshot; prints why it could not. Nothing runs until
+/// [`start_player`]: the surface size must be known first, so the scene script and
+/// `ready()` see the real `screen.width`/`height`.
+fn open_player(o: &RunOptions) -> Option<Player> {
+    let vfs = open_vfs(&o.dir)?;
+    let mut player = match Player::open(Box::new(vfs), game_config(o)) {
+        Ok(player) => player,
+        Err(e) => {
+            eprint!("{}", e.render());
+            return None;
+        }
     };
-    let mut game = match Game::open(Box::new(vfs), config) {
+    player.game_mut().set_output(Box::new(StdoutSink));
+    Some(player)
+}
+
+/// Starts the main scene; prints why it could not.
+pub(crate) fn start_player(player: &mut Player) -> bool {
+    let started = player.start();
+    print_player_log(player);
+    match started {
+        Ok(()) => true,
+        // Script errors were printed with the log.
+        Err(murka_core::GameError::Script(_)) => false,
+        Err(e) => {
+            eprint!("{}", e.render());
+            false
+        }
+    }
+}
+
+/// `murka run`: a window, a screenshot, or a headless run.
+fn run_game(o: &RunOptions) -> ExitCode {
+    if o.headless {
+        return run_headless(o);
+    }
+    if let Some(out) = &o.screenshot {
+        return run_screenshot(o, out);
+    }
+    // The window starts the game once its surface exists.
+    let Some(player) = open_player(o) else {
+        return ExitCode::FAILURE;
+    };
+    window::run(
+        player,
+        window::WindowOptions {
+            api: gl_api(o),
+            size: o.size,
+            vsync: o.vsync,
+            frames: o.frames,
+        },
+    )
+}
+
+fn gl_api(o: &RunOptions) -> gpu::GlApi {
+    if o.gles {
+        gpu::GlApi::Gles30
+    } else {
+        gpu::GlApi::Gl33
+    }
+}
+
+/// `murka run --screenshot OUT.png`: runs N frames of a fixed `dt` offscreen, renders the
+/// last one and writes it as a PNG. Exit code 1 on script errors (the picture is still
+/// written, showing the last frame), [`EXIT_NO_GL`] when there is no OpenGL.
+fn run_screenshot(o: &RunOptions, out: &Path) -> ExitCode {
+    let Some(mut player) = open_player(o) else {
+        return ExitCode::FAILURE;
+    };
+    let [dw, dh] = player.design_size();
+    let (width, height) = o.size.unwrap_or((dw, dh));
+    player.surface_changed(width, height);
+    if !start_player(&mut player) {
+        return ExitCode::FAILURE;
+    }
+    let api = gl_api(o);
+    let offscreen = match gpu::Offscreen::new(api, width, height) {
+        Ok(offscreen) => offscreen,
+        Err(e) => {
+            eprintln!("murka: no {} for --screenshot: {e}", api.name());
+            return ExitCode::from(EXIT_NO_GL);
+        }
+    };
+    if let Err(e) = player.surface_created(offscreen.gl()) {
+        eprintln!("murka: cannot set up the renderer: {e}");
+        return ExitCode::from(EXIT_NO_GL);
+    }
+    player.surface_changed(offscreen.width, offscreen.height);
+    let mut failed = false;
+    for _ in 0..o.frames.unwrap_or(60) {
+        if player.exit_requested() {
+            break;
+        }
+        let result = player.update(o.dt);
+        print_player_log(&mut player);
+        if let Err(e) = result {
+            if !matches!(e, murka_core::GameError::Script(_)) {
+                eprint!("{}", e.render());
+            }
+            failed = true;
+            break;
+        }
+    }
+    failed |= player.game().error_count() > 0;
+    player.render();
+    print_player_log(&mut player);
+    let pixels = player.read_pixels().unwrap_or_default();
+    player.shutdown();
+    drop(offscreen);
+    if let Err(e) = write_png(out, width, height, &pixels) {
+        eprintln!("murka: cannot write {}: {e}", out.display());
+        return ExitCode::FAILURE;
+    }
+    if let Err(message) = player.game_mut().flush_saves() {
+        eprintln!("murka: {message}");
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Writes RGBA8 rows (from the top) as a PNG file.
+fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
+    if pixels.len() != (width as usize) * (height as usize) * 4 {
+        return Err("no picture was rendered".to_owned());
+    }
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(pixels).map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())
+}
+
+/// `murka run --headless`: runs the game for a number of frames without a window, GL or
+/// audio. Exit code 1 when a script error happened (`ARCHITECTURE.md` §14).
+fn run_headless(o: &RunOptions) -> ExitCode {
+    let Some(vfs) = open_vfs(&o.dir) else {
+        return ExitCode::FAILURE;
+    };
+    let mut game = match Game::open(Box::new(vfs), game_config(o)) {
         Ok(game) => game,
         Err(e) => {
             eprint!("{}", e.render());
@@ -459,7 +667,8 @@ fn run_game(o: &RunOptions) -> ExitCode {
     let mut stopped = game.start().err();
     print_log(&mut game);
     let mut frames = 0;
-    while stopped.is_none() && frames < o.frames && !game.exit_requested() {
+    let limit = o.frames.unwrap_or(60);
+    while stopped.is_none() && frames < limit && !game.exit_requested() {
         stopped = game.frame(o.dt).err();
         frames += 1;
         print_log(&mut game);
@@ -555,7 +764,7 @@ mod tests {
         };
         assert_eq!(
             (o.dir.as_path(), o.headless, o.frames),
-            (Path::new("game"), true, 3)
+            (Path::new("game"), true, Some(3))
         );
         let Ok(Command::Run(o)) = parse(&[
             "run",
@@ -587,6 +796,48 @@ mod tests {
                 root: None,
             })
         );
+    }
+
+    #[test]
+    fn parses_window_and_screenshot_options() {
+        let Ok(Command::Run(o)) = parse(&[
+            "run",
+            "--gles",
+            "--size",
+            "320x200",
+            "--no-vsync",
+            "--screenshot",
+            "out.png",
+            "g",
+        ]) else {
+            panic!("run");
+        };
+        assert!(o.gles && !o.vsync && !o.headless);
+        assert_eq!(o.size, Some((320, 200)));
+        assert_eq!(o.screenshot, Some(PathBuf::from("out.png")));
+        assert_eq!(o.frames, None);
+        assert!(parse(&["run", "--size", "0x10", "g"]).is_err());
+        assert!(parse(&["run", "--size", "big", "g"]).is_err());
+        assert!(parse(&["run", "--screenshot"]).is_err());
+        assert!(parse(&["run", "--headless", "--screenshot", "a.png", "g"]).is_err());
+        assert_eq!(parse_size("720X1280"), Some((720, 1280)));
+        assert_eq!(parse_size("16385x1"), None);
+    }
+
+    #[test]
+    fn writes_png_files() {
+        let path = std::env::temp_dir().join(format!("murka-cli-png-{}.png", std::process::id()));
+        write_png(&path, 2, 1, &[255, 0, 0, 255, 0, 0, 255, 128]).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!((info.width, info.height), (2, 1));
+        assert_eq!(buf, vec![255, 0, 0, 255, 0, 0, 255, 128]);
+        assert!(write_png(Path::new("x.png"), 2, 2, &[]).is_err());
     }
 
     #[test]

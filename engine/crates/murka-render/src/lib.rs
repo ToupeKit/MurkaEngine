@@ -1,10 +1,17 @@
-//! OpenGL ES 3.0 / GL 3.3 renderer: GL resources, shaders, sprite batching, texture upload
-//! and context-loss recovery.
+//! OpenGL ES 3.0 / GL 3.3 renderer (`docs/ARCHITECTURE.md` §7): shaders, batching, textures.
 //!
-//! It only consumes a `DrawList` from `murka-core`; no game logic. Empty skeleton (milestone M0).
+//! It only consumes a [`murka_core::DrawList`]; there is no game logic here. [`batch`] turns
+//! the list into quads and draw batches without GL (unit-tested), [`Renderer`] owns the GL
+//! objects of one context. The same code runs on desktop GL 3.3 core and on GL ES 3.0
+//! (Android, `murka run --gles`): only the shader header differs.
+//!
+//! After a lost context (Android, M7) the renderer is dropped without [`Renderer::destroy`]
+//! and a new one is made; the texture store queues every picture again.
 
-// Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
-use murka_core as _;
+pub mod batch;
+mod renderer;
+
+pub use renderer::{RenderError, Renderer};
 
 /// Version of this crate (shared by the whole workspace).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

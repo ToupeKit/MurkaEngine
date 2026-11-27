@@ -1643,7 +1643,7 @@ impl Compiler<'_> {
                 }
                 let key = self.range_key(object, &name.name);
                 self.check_range(&key, value);
-                self.compile_expr(object);
+                self.compile_member_object(object);
                 let k = self.string_constant(&name.name);
                 self.emit(Instr::SetField(k), target.span);
             }
@@ -1970,7 +1970,7 @@ impl Compiler<'_> {
                     return;
                 };
                 let k = self.string_constant(&name.name);
-                self.compile_expr(object);
+                self.compile_member_object(object);
                 self.emit(Instr::SetLocal(t_obj), object.span);
                 self.emit(Instr::GetLocal(t_obj), target.span);
                 self.emit(Instr::GetField(k), target.span);
@@ -2562,6 +2562,30 @@ impl Compiler<'_> {
     /// `is`, the callee of a direct call), a class that is also an object name means the
     /// class.
     fn compile_name_as(&mut self, name: &str, span: Span, class_only: bool) -> bool {
+        self.compile_name_with(name, span, class_only, false)
+    }
+
+    /// Compiles the object of a member access `object.name`. A bare name there is read
+    /// like any other name, except that a built-in used this way (`draw.rect(...)` in a class
+    /// with `func draw()`) gives no hidden-method warning: a method has no members, so the
+    /// built-in is the only possible meaning.
+    fn compile_member_object(&mut self, object: &Expr) {
+        match &object.kind {
+            ExprKind::Name(name) => {
+                self.compile_name_with(name, object.span, false, true);
+            }
+            _ => self.compile_expr(object),
+        }
+    }
+
+    /// [`Self::compile_name_as`]; `member_base` = `name` is the object of a member access.
+    fn compile_name_with(
+        &mut self,
+        name: &str,
+        span: Span,
+        class_only: bool,
+        member_base: bool,
+    ) -> bool {
         let result = self.resolver.resolve_local(name);
         match self.check(result, span) {
             None => return false,
@@ -2576,7 +2600,7 @@ impl Compiler<'_> {
             return false;
         };
         if matches!(binding, Some(Binding::Prelude(_))) {
-            self.warn_hidden_member(name, span);
+            self.warn_hidden_member(name, span, member_base);
         }
         match binding {
             Some(Binding::Module(i)) if !class_only && self.is_class_and_object(name, i) => {
@@ -2651,8 +2675,10 @@ impl Compiler<'_> {
 
     /// A bare read or call of a built-in name in a method of a class that declares a method
     /// or field of the same name: the built-in wins (murkapl.md §9.4), which is easy to miss.
-    /// Engine-base properties are not reported (`type` is a common property).
-    fn warn_hidden_member(&mut self, name: &str, span: Span) {
+    /// Engine-base properties are not reported (`type` is a common property), and neither is
+    /// a member access on the built-in when the member is a method (`draw.rect(...)` inside
+    /// `func draw()`): `object.x` can mean a field's `x`, but a method has no members.
+    fn warn_hidden_member(&mut self, name: &str, span: Span, member_base: bool) {
         let Some(ctx) = &self.class_ctx else {
             return;
         };
@@ -2661,6 +2687,7 @@ impl Compiler<'_> {
         };
         let class = ctx.name.clone();
         let what = match kind {
+            MemberKind::Method if member_base => return,
             MemberKind::Method => "method",
             MemberKind::Field => "field",
             _ => return,
@@ -2857,7 +2884,7 @@ impl Compiler<'_> {
                 // `obj.name(args)` calls the method directly, without a bound method value.
                 if let ExprKind::Field { object, name } = &callee.kind {
                     self.check_call_error(callee);
-                    self.compile_expr(object);
+                    self.compile_member_object(object);
                     for arg in args {
                         self.compile_expr(arg);
                     }
@@ -2955,7 +2982,7 @@ impl Compiler<'_> {
                 }
             }
             ExprKind::Field { object, name } => {
-                self.compile_expr(object);
+                self.compile_member_object(object);
                 let k = self.string_constant(&name.name);
                 self.emit(Instr::GetField(k), span);
             }
@@ -3159,7 +3186,7 @@ impl Compiler<'_> {
         let key = self.range_key(object, &property.name);
         let items: Vec<&Expr> = targets.iter().collect();
         self.check_range_items(&key, &items);
-        self.compile_expr(object);
+        self.compile_member_object(object);
         for target in targets {
             self.compile_expr(target);
         }
@@ -3798,6 +3825,36 @@ mod tests {
             "class Q\n  func len(x) return x end\n  func go(print) self.len(print) end\nend",
         );
         assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    }
+
+    #[test]
+    fn member_access_on_a_builtin_named_like_a_method_does_not_warn() {
+        // Like `draw.rect(...)` inside `func draw()`: a method has no members, so `math.x`
+        // can only be the built-in module (engine-api.md §6.6, murkapl.md §9.4).
+        let compile_ok = |text: &str| {
+            let module = parse(SourceId(0), text).unwrap();
+            compile(&module, &CompileEnv::new(["math"])).unwrap()
+        };
+        let m = compile_ok(
+            "class Q\n  func math() return 1 end\n  \
+             func go()\n    var a = math.floor(1.5)\n    var b = math.pi\n  end\nend",
+        );
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+        // A bare use still warns, and so does a member access when the member is a field.
+        let m = compile_ok(
+            "class Q\n  func math() return 1 end\n  func go() return math end\nend\n\
+             class R\n  var math = 1\n  func go() return math.pi end\nend",
+        );
+        let msgs: Vec<&str> = m.warnings.iter().map(|w| w.message.as_str()).collect();
+        assert_eq!(
+            msgs,
+            vec![
+                "'math' here is the built-in math, not the method Q.math: write self.math \
+                 to use the method",
+                "'math' here is the built-in math, not the field R.math: write self.math \
+                 to use the field",
+            ]
+        );
     }
 
     #[test]

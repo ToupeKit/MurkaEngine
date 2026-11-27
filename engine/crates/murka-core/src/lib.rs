@@ -9,7 +9,8 @@
 //! [`node`] and [`tree`] (scene tree), [`scene`] (loading and instantiating scenes),
 //! [`draw`] (`DrawList`) and [`engine`] (frame loop and scene switching, with
 //! [`engine::FrameHooks`] where the MurkaPL bindings plug in). Part B: [`script`], the
-//! MurkaPL engine bindings ([`Game`], [`ScriptHooks`], [`check_project`]).
+//! MurkaPL engine bindings ([`Game`], [`ScriptHooks`], [`check_project`]). M6: [`texture`]
+//! (PNG/JPEG decoding and the texture store) and [`view`] (stretch modes, camera limits).
 
 pub mod classdb;
 pub mod draw;
@@ -19,9 +20,11 @@ pub mod manifest;
 pub mod node;
 pub mod scene;
 pub mod script;
+pub mod texture;
 pub mod tree;
 pub mod value;
 pub mod vfs;
+pub mod view;
 
 // Keep the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
 use murka_audio as _;
@@ -33,9 +36,11 @@ pub use engine::{Engine, EngineError, FrameHooks, NoHooks, World};
 pub use manifest::Manifest;
 pub use node::NodeKind;
 pub use script::{CheckReport, Game, GameConfig, GameError, ScriptHooks, check_project};
+pub use texture::{TextureId, TextureInfo, TextureStore, TextureUpload};
 pub use tree::{NodeId, SceneTree};
 pub use value::{Color, DataValue};
 pub use vfs::{DirVfs, MemoryVfs, ResPath, Vfs};
+pub use view::{ViewFit, fit};
 
 /// Version of this crate (shared by the whole workspace).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

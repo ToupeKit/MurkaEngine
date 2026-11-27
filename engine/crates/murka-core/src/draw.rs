@@ -11,7 +11,9 @@
 
 use std::fmt::Write as _;
 
-use crate::node::{DEFAULT_OBJECT_SIZE, NodeKind, ObjectData, Shape};
+use crate::manifest::{Stretch, TextureFilter};
+use crate::node::{NodeKind, ObjectData, Shape};
+use crate::texture::TextureId;
 use crate::tree::{NodeId, SceneTree};
 use crate::value::Color;
 use crate::vfs::ResPath;
@@ -77,8 +79,10 @@ pub enum DrawCmd {
         color: DrawColor,
     },
     /// A texture stretched over `size` around `center`, then scaled by `texture_scale`.
+    /// `texture_id` is `None` while the picture is not decoded (nothing is drawn then).
     Sprite {
         texture: ResPath,
+        texture_id: Option<TextureId>,
         center: [f32; 2],
         size: [f32; 2],
         rotation: f32,
@@ -137,6 +141,10 @@ pub struct DrawList {
     pub clear_color: DrawColor,
     /// Design size in game pixels.
     pub design_size: [u32; 2],
+    /// How the design size is fitted to the screen ([`crate::view::fit`]).
+    pub stretch: Stretch,
+    /// How textures are sampled (the project's `rendering.defaultFilter`).
+    pub filter: TextureFilter,
     pub camera: CameraView,
     pub items: Vec<DrawItem>,
 }
@@ -146,6 +154,8 @@ impl Default for DrawList {
         DrawList {
             clear_color: DrawColor::from_color(Color::BLACK, 1.0),
             design_size: [720, 1280],
+            stretch: Stretch::Expand,
+            filter: TextureFilter::Linear,
             camera: CameraView::default(),
             items: Vec::new(),
         }
@@ -259,8 +269,10 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
     }
     let alpha = o.alpha / 100.0;
     let center = [xf.x as f32, xf.y as f32];
-    let [w, h] = o.size.unwrap_or(DEFAULT_OBJECT_SIZE);
+    let [w, h] = o.effective_size();
     let size = [(w * xf.scale) as f32, (h * xf.scale) as f32];
+    // Rounding is in the object's own pixels, so it grows with the object's scale.
+    let scaled = |r: f64| (r * xf.scale.abs()) as f32;
     let rotation = xf.rotation as f32;
     if let NodeKind::Text(_, t) = kind {
         return Some(DrawCmd::Text {
@@ -273,14 +285,13 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
         });
     }
     if let Some(texture) = &o.texture {
-        // The size of a textured object without `size` is the texture's size; textures are
-        // decoded in M6, until then the default size stands in.
         return Some(DrawCmd::Sprite {
             texture: texture.clone(),
+            texture_id: o.texture_id,
             center,
             size,
             rotation,
-            rounding: o.texture_rounding.max(o.rounding) as f32,
+            rounding: scaled(o.texture_rounding.max(o.rounding)),
             texture_scale: o.texture_scale as f32,
             tint: DrawColor::from_color(o.color, alpha),
         });
@@ -291,7 +302,7 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
             center,
             size,
             rotation,
-            rounding: o.rounding as f32,
+            rounding: scaled(o.rounding),
             color,
         }),
         Shape::Circle => Some(DrawCmd::Circle {
@@ -300,6 +311,26 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
             color,
         }),
     }
+}
+
+/// The position of an object in the world (through the transforms of the objects it is a
+/// child of), or `None` if it is not an object.
+pub fn global_position(tree: &SceneTree, id: NodeId) -> Option<[f64; 2]> {
+    let own = Xform::of(tree.get(id)?.kind.object()?);
+    let mut chain = vec![own];
+    let mut parent = tree.get(id).and_then(|n| n.parent());
+    while let Some(p) = parent {
+        let node = tree.get(p)?;
+        if let Some(o) = node.kind.object() {
+            chain.push(Xform::of(o));
+        }
+        parent = node.parent();
+    }
+    let world = chain
+        .into_iter()
+        .rev()
+        .fold(Xform::IDENTITY, |outer, inner| outer.then(inner));
+    Some([world.x, world.y])
 }
 
 /// Builds the frame's items from the tree (`list`'s header fields are left as they are).
@@ -440,6 +471,7 @@ impl DrawList {
                 }
                 DrawCmd::Sprite {
                     texture,
+                    texture_id: _,
                     center,
                     size,
                     rotation,

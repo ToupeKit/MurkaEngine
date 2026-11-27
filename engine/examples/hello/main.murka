@@ -1,0 +1,75 @@
+# Hello, MurkaEngine (milestone M6): objects moved by a script, alpha, rounding, a texture,
+# a text placeholder (real text arrives in M9), health bars drawn with draw.rect and a
+# camera that follows the cat.
+#
+#   murka run examples/hello            (Esc closes the window)
+#   murka run --gles examples/hello     (the OpenGL ES 3.0 path that Android uses)
+
+class Cat
+    texture = load.texture("cat.png")
+    scale = 2
+    var speed = 260
+    var health = 100
+
+    func update(dt)
+        x += speed * dt
+        if x > 1000 or x < -1000 then
+            speed = -speed
+        end
+        y = -60 + math.abs(math.sin(x / 90)) * 70
+        rotation = math.sin(x / 60) * 12
+        health = 50 + math.sin(x / 200) * 50
+    end
+end
+
+create.Square("Ground", 0, -240, 2600, 80).color = 70, 90, 60
+
+# Blocks with more rounding and less transparency from left to right.
+for i in range(9) do
+    var block = create.Square(f"Block{i}", -1040 + i * 260, -130, 120, 120)
+    block.rounding = i * 8
+    block.alpha = 30 + i * 8
+    block.color = 250 - i * 20, 120 + i * 15, 220
+end
+
+create.Circle("Moon", 0, 0, 70).color = "#f6e7a1"
+Moon.fixed = true
+Moon.xy = screen.width / 2 - 120, screen.height / 2 - 110
+
+# The picture again, small and with rounded corners, as a badge on the screen.
+var badge = create.Square("Badge", 0, 0, 96, 96)
+badge.texture = load.texture("cat.png")
+badge.texture.rounding = 24
+badge.fixed = true
+badge.xy = -screen.width / 2 + 80, -screen.height / 2 + 80
+
+create.Text("Score", 0, screen.height / 2 - 60, 1, RGB(255, 255, 255), "Score: 0").fixed = true
+
+create.class.Cat("Cat", 0, 0)
+camera.follow("Cat")
+camera.smooth = 0.5
+camera.offset = 0, 100
+camera.limit.left = -1300
+camera.limit.right = 1300
+
+# The scene's drawings: a health bar above the cat (in the world, it moves with the cat)
+# and a fixed one in the top-left corner of the screen.
+func draw()
+    draw.rect(Cat.x - 64, Cat.y + 90, 128, 12, RGB(40, 40, 50))
+    draw.rect(Cat.x - 64, Cat.y + 90, Cat.health * 1.28, 12, RGB(90, 220, 110))
+
+    draw.fixed = true
+    var left = -screen.width / 2 + 30
+    var top = screen.height / 2 - 30
+    draw.rect(left, top, 300, 24, RGB(40, 40, 50))
+    draw.rect(left, top, Cat.health * 3, 24, RGB(90, 220, 110))
+    draw.line(left, top - 34, left + 300, top - 34, 3, RGBA(255, 255, 255, 40))
+end
+
+var score = 0
+while true do
+    wait(1)
+    score += 1
+    Score.text = f"Score: {score}"
+    Moon.alpha.smooth = 40 + (score % 2) * 60, 0.8
+end

@@ -794,7 +794,10 @@ end
   Reading or calling a built-in name in a method of a class that declares a method or field of
   the same name compiles with a warning (`'wait' here is the built-in wait, not the method
   Q.wait: write self.wait to use the method`); engine-base properties such as `type` give no
-  warning.
+  warning, and neither does a member access on the built-in when the class member is a method
+  (`draw.rect(...)` inside `func draw()`: a method has no members, so only the built-in fits).
+  A member access when the member is a field (`camera.x` in a class with `var camera`) still
+  warns.
 - Compile errors for stores: `cannot assign to 'jump': it is a method of Cube`, `cannot assign
   to constant 'K'`, `cannot assign to 'isGrounded': it is a read-only property of Cube`.
 - A parent the compiler cannot find (for example a class value made at run time) adds no

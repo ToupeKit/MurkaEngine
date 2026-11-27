@@ -32,6 +32,18 @@ murka-core = { path = "crates/murka-core" }
 murka-render = { path = "crates/murka-render" }
 murka-runtime = { path = "crates/murka-runtime" }
 
+# Third-party crates (licenses: docs/ARCHITECTURE.md §17, enforced by deny.toml).
+glow = "0.18"
+png = "0.18"
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+zune-core = "0.5"
+# Desktop only (murka-cli). X11 and Wayland, no client-side decorations (they pull in a
+# font renderer); every system library is loaded at run time, so no -dev packages are needed.
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
+glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
+glutin-winit = { version = "0.5", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
+raw-window-handle = "0.6"
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

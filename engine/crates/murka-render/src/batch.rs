@@ -1,0 +1,551 @@
+//! Turning a `DrawList` into quads and draw batches, without GL (`ARCHITECTURE.md` §7.3).
+//!
+//! Every command becomes one quad. Shapes (rectangles, rounded rectangles, circles, lines)
+//! are drawn by a signed distance function in the fragment shader, which also smooths their
+//! edges; for that each vertex carries its position inside the shape (`local`) and the
+//! shape's half size and corner radius. Quads of shapes grow by one screen pixel on every
+//! side so the smoothed edge is not cut off.
+//!
+//! A batch is a run of quads with the same texture and the same space (world or screen);
+//! a new batch starts when either changes or a batch is full.
+
+use murka_core::TextureId;
+use murka_core::draw::{DrawCmd, DrawColor, DrawList, Space};
+use murka_core::view::ViewFit;
+
+/// Most quads in one draw call: their vertices must be addressable with `u16` indices.
+pub const MAX_QUADS_PER_BATCH: u32 = 16_384;
+
+/// Bytes per vertex in the vertex buffer (see [`Vertex::write`]).
+pub const VERTEX_SIZE: usize = 40;
+
+/// The height of a `Text` placeholder at scale 1 (real text arrives in M9).
+const TEXT_LINE_HEIGHT: f32 = 32.0;
+
+/// One vertex of a quad.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vertex {
+    /// Game pixels in the layer's space (world or screen), y up.
+    pub pos: [f32; 2],
+    pub uv: [f32; 2],
+    /// Position inside the shape, relative to its center, unrotated.
+    pub local: [f32; 2],
+    /// Half width, half height and corner radius of the shape; a negative radius turns the
+    /// shape mask off.
+    pub shape: [f32; 3],
+    /// Premultiplied RGBA.
+    pub color: [u8; 4],
+}
+
+impl Vertex {
+    /// Appends the vertex in the buffer layout: 9 native-endian `f32` (pos, uv, local,
+    /// shape), then 4 color bytes.
+    pub fn write(&self, out: &mut Vec<u8>) {
+        for v in self
+            .pos
+            .iter()
+            .chain(&self.uv)
+            .chain(&self.local)
+            .chain(&self.shape)
+        {
+            out.extend_from_slice(&v.to_ne_bytes());
+        }
+        out.extend_from_slice(&self.color);
+    }
+}
+
+/// What a batch samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextureKey {
+    /// The 1×1 white texture (shapes).
+    White,
+    Texture(TextureId),
+}
+
+/// A run of quads drawn with one call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Batch {
+    pub texture: TextureKey,
+    pub space: Space,
+    pub first_quad: u32,
+    pub quads: u32,
+}
+
+/// The quads and batches of one frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Geometry {
+    /// Four per quad: top-left, top-right, bottom-right, bottom-left.
+    pub vertices: Vec<Vertex>,
+    pub batches: Vec<Batch>,
+}
+
+/// The view transform of a space: `ndc = pos * scale + offset`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Projection {
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+impl Projection {
+    /// World space shows what the camera sees; screen space is an unmoved camera.
+    pub fn of(space: Space, list: &DrawList, fit: &ViewFit) -> Projection {
+        let (x, y, zoom) = match space {
+            Space::World => (list.camera.x, list.camera.y, list.camera.zoom),
+            Space::Screen => (0.0, 0.0, 1.0),
+        };
+        let zoom = if zoom.is_finite() && zoom > 0.0 {
+            zoom
+        } else {
+            1.0
+        };
+        let sx = 2.0 * zoom / (fit.visible[0].max(1.0) as f32);
+        let sy = 2.0 * zoom / (fit.visible[1].max(1.0) as f32);
+        Projection {
+            scale: [sx, sy],
+            offset: [-x * sx, -y * sy],
+        }
+    }
+
+    /// Real pixels per game pixel (the smaller of both axes).
+    fn pixels_per_unit(&self, fit: &ViewFit) -> f32 {
+        let px = self.scale[0] * fit.viewport[2].max(1) as f32 / 2.0;
+        let py = self.scale[1] * fit.viewport[3].max(1) as f32 / 2.0;
+        px.min(py).max(1e-6)
+    }
+}
+
+/// Straight 0–1 color → premultiplied bytes.
+pub fn premultiplied(c: DrawColor) -> [u8; 4] {
+    let a = c.a.clamp(0.0, 1.0);
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [byte(c.r * a), byte(c.g * a), byte(c.b * a), byte(a)]
+}
+
+/// `sin` and `cos` of a clockwise angle in degrees, exact for quarter turns.
+fn sin_cos_degrees(degrees: f32) -> (f32, f32) {
+    let turned = degrees.rem_euclid(360.0);
+    if turned == 0.0 {
+        return (0.0, 1.0);
+    }
+    if turned == 90.0 {
+        return (1.0, 0.0);
+    }
+    if turned == 180.0 {
+        return (0.0, -1.0);
+    }
+    if turned == 270.0 {
+        return (-1.0, 0.0);
+    }
+    degrees.to_radians().sin_cos()
+}
+
+/// One quad to add.
+struct Quad {
+    center: [f32; 2],
+    half: [f32; 2],
+    /// Clockwise rotation as (sin, cos).
+    rot: (f32, f32),
+    /// Corner radius; negative = no shape mask (and no padding).
+    radius: f32,
+    /// u0, v0 (top-left), u1, v1 (bottom-right).
+    uv: [f32; 4],
+    color: [u8; 4],
+}
+
+impl Geometry {
+    /// Builds the frame's quads. `has_texture` tells which textures the renderer has;
+    /// sprites of other textures are left out.
+    pub fn build(list: &DrawList, fit: &ViewFit, has_texture: impl Fn(TextureId) -> bool) -> Self {
+        let mut g = Geometry::default();
+        let world_pad = 1.0 / Projection::of(Space::World, list, fit).pixels_per_unit(fit);
+        let screen_pad = 1.0 / Projection::of(Space::Screen, list, fit).pixels_per_unit(fit);
+        for item in &list.items {
+            let pad = match item.space {
+                Space::World => world_pad,
+                Space::Screen => screen_pad,
+            };
+            let Some((texture, quad)) = quad_of(&item.cmd, &has_texture) else {
+                continue;
+            };
+            g.push(texture, item.space, &quad, pad);
+        }
+        g
+    }
+
+    fn push(&mut self, texture: TextureKey, space: Space, q: &Quad, pad: f32) {
+        let [hx, hy] = q.half;
+        if !(hx > 0.0 && hy > 0.0 && hx.is_finite() && hy.is_finite()) || q.color[3] == 0 {
+            return;
+        }
+        let pad = if q.radius < 0.0 { 0.0 } else { pad };
+        let radius = if q.radius < 0.0 {
+            -1.0
+        } else {
+            q.radius.min(hx).min(hy)
+        };
+        let (sin, cos) = q.rot;
+        let [u0, v0, u1, v1] = q.uv;
+        // Corners in the shape's own frame: top-left, top-right, bottom-right, bottom-left.
+        let (ex, ey) = (hx + pad, hy + pad);
+        for (lx, ly) in [(-ex, ey), (ex, ey), (ex, -ey), (-ex, -ey)] {
+            // Clockwise rotation with y up: local +x turns towards -y.
+            let x = q.center[0] + lx * cos + ly * sin;
+            let y = q.center[1] - lx * sin + ly * cos;
+            let u = u0 + (lx + hx) / (2.0 * hx) * (u1 - u0);
+            let v = v0 + (hy - ly) / (2.0 * hy) * (v1 - v0);
+            self.vertices.push(Vertex {
+                pos: [x, y],
+                uv: [u, v],
+                local: [lx, ly],
+                shape: [hx, hy, radius],
+                color: q.color,
+            });
+        }
+        let quad_index = (self.vertices.len() / 4 - 1) as u32;
+        match self.batches.last_mut() {
+            Some(b)
+                if b.texture == texture && b.space == space && b.quads < MAX_QUADS_PER_BATCH =>
+            {
+                b.quads += 1;
+            }
+            _ => self.batches.push(Batch {
+                texture,
+                space,
+                first_quad: quad_index,
+                quads: 1,
+            }),
+        }
+    }
+
+    /// The vertex buffer contents.
+    pub fn vertex_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.vertices.len() * VERTEX_SIZE);
+        for v in &self.vertices {
+            v.write(&mut out);
+        }
+        out
+    }
+}
+
+const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+fn quad_of(cmd: &DrawCmd, has_texture: &impl Fn(TextureId) -> bool) -> Option<(TextureKey, Quad)> {
+    Some(match cmd {
+        DrawCmd::Rect {
+            center,
+            size,
+            rotation,
+            rounding,
+            color,
+        } => (
+            TextureKey::White,
+            Quad {
+                center: *center,
+                half: [size[0].abs() / 2.0, size[1].abs() / 2.0],
+                rot: sin_cos_degrees(*rotation),
+                radius: rounding.max(0.0),
+                uv: FULL_UV,
+                color: premultiplied(*color),
+            },
+        ),
+        DrawCmd::Circle {
+            center,
+            radius,
+            color,
+        } => (
+            TextureKey::White,
+            Quad {
+                center: *center,
+                half: [radius.abs(), radius.abs()],
+                rot: (0.0, 1.0),
+                radius: radius.abs(),
+                uv: FULL_UV,
+                color: premultiplied(*color),
+            },
+        ),
+        DrawCmd::Sprite {
+            texture_id,
+            center,
+            size,
+            rotation,
+            rounding,
+            texture_scale,
+            tint,
+            ..
+        } => {
+            let id = (*texture_id).filter(|&id| has_texture(id))?;
+            // `texture.scale` sizes the picture inside the object; the object stays as big.
+            let s = texture_scale.abs();
+            (
+                TextureKey::Texture(id),
+                Quad {
+                    center: *center,
+                    half: [size[0].abs() * s / 2.0, size[1].abs() * s / 2.0],
+                    rot: sin_cos_degrees(*rotation),
+                    radius: rounding.max(0.0),
+                    uv: FULL_UV,
+                    color: premultiplied(*tint),
+                },
+            )
+        }
+        DrawCmd::Text {
+            text,
+            center,
+            rotation,
+            scale,
+            color,
+            ..
+        } => {
+            // Placeholder until text rendering (M9): a faint rounded box about as large as
+            // the text will be.
+            let chars = text.chars().count().max(1) as f32;
+            let h = TEXT_LINE_HEIGHT * scale.abs();
+            let w = 0.55 * h * chars;
+            let faint = DrawColor {
+                a: color.a * 0.35,
+                ..*color
+            };
+            (
+                TextureKey::White,
+                Quad {
+                    center: *center,
+                    half: [w / 2.0, h / 2.0],
+                    rot: sin_cos_degrees(*rotation),
+                    radius: h * 0.2,
+                    uv: FULL_UV,
+                    color: premultiplied(faint),
+                },
+            )
+        }
+        DrawCmd::Line {
+            from,
+            to,
+            width,
+            color,
+        } => {
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            let len = (dx * dx + dy * dy).sqrt();
+            if len.is_nan() || len <= 0.0 {
+                return None;
+            }
+            // Local +x along the line: with the clockwise convention (1, 0) turns into
+            // (cos, -sin).
+            (
+                TextureKey::White,
+                Quad {
+                    center: [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
+                    half: [len / 2.0, width.abs() / 2.0],
+                    rot: (-dy / len, dx / len),
+                    radius: 0.0,
+                    uv: FULL_UV,
+                    color: premultiplied(*color),
+                },
+            )
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use murka_core::draw::{CameraView, DrawItem};
+    use murka_core::manifest::Stretch;
+    use murka_core::{ResPath, view};
+
+    fn white() -> DrawColor {
+        DrawColor {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        }
+    }
+
+    fn rect(space: Space, center: [f32; 2]) -> DrawItem {
+        DrawItem {
+            space,
+            node: None,
+            cmd: DrawCmd::Rect {
+                center,
+                size: [10.0, 4.0],
+                rotation: 0.0,
+                rounding: 0.0,
+                color: white(),
+            },
+        }
+    }
+
+    fn sprite(id: u32) -> DrawItem {
+        DrawItem {
+            space: Space::World,
+            node: None,
+            cmd: DrawCmd::Sprite {
+                texture: ResPath::new("a.png").unwrap(),
+                texture_id: Some(TextureId(id)),
+                center: [0.0, 0.0],
+                size: [8.0, 8.0],
+                rotation: 0.0,
+                rounding: 0.0,
+                texture_scale: 2.0,
+                tint: white(),
+            },
+        }
+    }
+
+    fn list(items: Vec<DrawItem>) -> DrawList {
+        DrawList {
+            design_size: [100, 100],
+            items,
+            ..DrawList::default()
+        }
+    }
+
+    fn fit100() -> ViewFit {
+        view::fit([100, 100], [100, 100], Stretch::Keep)
+    }
+
+    #[test]
+    fn batches_break_on_texture_and_space() {
+        let l = list(vec![
+            rect(Space::World, [0.0, 0.0]),
+            rect(Space::World, [1.0, 0.0]),
+            sprite(3),
+            sprite(3),
+            sprite(4),
+            rect(Space::World, [0.0, 0.0]),
+            rect(Space::Screen, [0.0, 0.0]),
+        ]);
+        let g = Geometry::build(&l, &fit100(), |_| true);
+        let summary: Vec<_> = g
+            .batches
+            .iter()
+            .map(|b| (b.texture, b.space, b.first_quad, b.quads))
+            .collect();
+        use TextureKey::*;
+        assert_eq!(
+            summary,
+            vec![
+                (White, Space::World, 0, 2),
+                (Texture(TextureId(3)), Space::World, 2, 2),
+                (Texture(TextureId(4)), Space::World, 4, 1),
+                (White, Space::World, 5, 1),
+                (White, Space::Screen, 6, 1),
+            ]
+        );
+        assert_eq!(g.vertices.len(), 28);
+        assert_eq!(g.vertex_bytes().len(), 28 * VERTEX_SIZE);
+    }
+
+    #[test]
+    fn missing_textures_and_invisible_items_are_skipped() {
+        let mut invisible = rect(Space::World, [0.0, 0.0]);
+        if let DrawCmd::Rect { color, .. } = &mut invisible.cmd {
+            color.a = 0.0;
+        }
+        let l = list(vec![sprite(1), invisible, sprite(2)]);
+        let g = Geometry::build(&l, &fit100(), |id| id == TextureId(2));
+        assert_eq!(g.batches.len(), 1);
+        assert_eq!(g.batches[0].texture, TextureKey::Texture(TextureId(2)));
+    }
+
+    #[test]
+    fn full_batches_split() {
+        let items = (0..MAX_QUADS_PER_BATCH + 5)
+            .map(|_| rect(Space::World, [0.0, 0.0]))
+            .collect();
+        let g = Geometry::build(&list(items), &fit100(), |_| true);
+        assert_eq!(g.batches.len(), 2);
+        assert_eq!(g.batches[0].quads, MAX_QUADS_PER_BATCH);
+        assert_eq!(g.batches[1].first_quad, MAX_QUADS_PER_BATCH);
+        assert_eq!(g.batches[1].quads, 5);
+    }
+
+    #[test]
+    fn quads_are_padded_and_rotated_clockwise() {
+        let mut item = rect(Space::World, [20.0, 0.0]);
+        if let DrawCmd::Rect { rotation, .. } = &mut item.cmd {
+            *rotation = 90.0;
+        }
+        // 1 game pixel = 1 real pixel: one pixel of padding.
+        let g = Geometry::build(&list(vec![item]), &fit100(), |_| true);
+        let tl = g.vertices[0];
+        // Top-left corner (-6, 3) of the padded 12×6 quad, turned 90° clockwise, is at
+        // (3, 6) from the center.
+        assert_eq!(tl.pos, [23.0, 6.0]);
+        assert_eq!(tl.local, [-6.0, 3.0]);
+        assert_eq!(tl.shape, [5.0, 2.0, 0.0]);
+        // The UV runs past 0..1 by the padding.
+        assert!((tl.uv[0] + 0.1).abs() < 1e-6 && (tl.uv[1] + 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sprites_use_texture_scale_and_text_is_a_placeholder() {
+        let g = Geometry::build(&list(vec![sprite(0)]), &fit100(), |_| true);
+        assert_eq!(g.vertices[0].shape[..2], [8.0, 8.0]);
+        let text = DrawItem {
+            space: Space::Screen,
+            node: None,
+            cmd: DrawCmd::Text {
+                text: "Hi".into(),
+                font: None,
+                center: [0.0, 0.0],
+                rotation: 0.0,
+                scale: 1.0,
+                color: white(),
+            },
+        };
+        let g = Geometry::build(&list(vec![text]), &fit100(), |_| true);
+        assert_eq!(g.vertices[0].shape, [17.6, 16.0, 6.4]);
+        assert_eq!(g.vertices[0].color[3], 89);
+    }
+
+    #[test]
+    fn lines_run_from_start_to_end() {
+        let line = DrawItem {
+            space: Space::World,
+            node: None,
+            cmd: DrawCmd::Line {
+                from: [0.0, 0.0],
+                to: [0.0, 10.0],
+                width: 2.0,
+                color: white(),
+            },
+        };
+        let g = Geometry::build(&list(vec![line]), &fit100(), |_| true);
+        let v = &g.vertices;
+        // Local +x points up the line: the corner at local (+x, +y) is near (to.x - w, to.y).
+        assert_eq!(v[0].shape, [5.0, 1.0, 0.0]);
+        let tr = v[1].pos;
+        assert!(
+            (tr[0] + 2.0).abs() < 1e-5 && (tr[1] - 11.0).abs() < 1e-5,
+            "{tr:?}"
+        );
+    }
+
+    #[test]
+    fn projection_follows_the_camera() {
+        let mut l = list(vec![]);
+        l.camera = CameraView {
+            x: 10.0,
+            y: -20.0,
+            zoom: 2.0,
+        };
+        let fit = fit100();
+        let p = Projection::of(Space::World, &l, &fit);
+        assert_eq!(p.scale, [0.04, 0.04]);
+        assert!((p.offset[0] + 0.4).abs() < 1e-6 && (p.offset[1] - 0.8).abs() < 1e-6);
+        let s = Projection::of(Space::Screen, &l, &fit);
+        assert_eq!((s.scale, s.offset), ([0.02, 0.02], [0.0, 0.0]));
+    }
+
+    #[test]
+    fn colors_are_premultiplied() {
+        let c = DrawColor {
+            r: 1.0,
+            g: 0.5,
+            b: 0.0,
+            a: 0.5,
+        };
+        assert_eq!(premultiplied(c), [128, 64, 0, 128]);
+    }
+}

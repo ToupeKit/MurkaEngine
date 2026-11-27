@@ -1,0 +1,455 @@
+//! Textures: image decoding (PNG, JPEG) and the texture store (`docs/ARCHITECTURE.md` §7.3).
+//!
+//! `load.texture` and objects placed in scenes decode their picture here once per path. The
+//! store gives every picture a [`TextureId`], remembers its size (the default size of an
+//! object with that texture) and queues the pixels for the renderer, which takes them with
+//! [`TextureStore::take_uploads`]; the CPU copy is dropped then. Pixels are RGBA8 with
+//! **premultiplied** alpha, as the renderer blends with `ONE, ONE_MINUS_SRC_ALPHA`.
+//!
+//! No GL here: after a lost GL context the runtime calls [`TextureStore::requeue_all`], which
+//! decodes the pictures again from their files.
+
+use std::collections::HashMap;
+use std::io::Cursor;
+
+use crate::vfs::{ResPath, Vfs};
+
+/// The largest width or height of a picture: the OpenGL ES 3.0 minimum, which every device
+/// supports (`ARCHITECTURE.md` §7.1).
+pub const MAX_TEXTURE_SIZE: u32 = 2048;
+
+/// A decoded picture in the store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TextureId(pub u32);
+
+/// What a texture is, without its pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureInfo {
+    pub id: TextureId,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A decoded image: RGBA8, premultiplied alpha, rows from the top.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Pixels for the renderer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextureUpload {
+    pub id: TextureId,
+    pub image: Image,
+}
+
+/// Decodes a PNG or JPEG file (chosen by its content, not its name) into premultiplied
+/// RGBA8. `name` is only used in messages.
+pub fn decode_image(bytes: &[u8], name: &str) -> Result<Image, String> {
+    let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        decode_png(bytes)
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        decode_jpeg(bytes)
+    } else {
+        Err("it is not a PNG or JPEG picture".to_owned())
+    }
+    .map_err(|e| format!("cannot read the picture '{name}': {e}"))?;
+    if image.width > MAX_TEXTURE_SIZE || image.height > MAX_TEXTURE_SIZE {
+        return Err(format!(
+            "the picture '{name}' is {}×{} pixels; the largest allowed is {MAX_TEXTURE_SIZE}×{MAX_TEXTURE_SIZE}",
+            image.width, image.height
+        ));
+    }
+    if image.width == 0 || image.height == 0 {
+        return Err(format!("the picture '{name}' is empty"));
+    }
+    Ok(image)
+}
+
+/// Checks the header size before decoding, so a hostile file cannot make us allocate a
+/// huge buffer.
+fn check_header_size(width: u64, height: u64) -> Result<(), String> {
+    let max = u64::from(MAX_TEXTURE_SIZE);
+    if width > max || height > max {
+        Err(format!(
+            "it is {width}×{height} pixels; the largest allowed is {max}×{max}"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn decode_png(bytes: &[u8]) -> Result<Image, String> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    // Palettes and gray become RGB(A), 16-bit channels become 8-bit.
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    {
+        let info = reader.info();
+        check_header_size(u64::from(info.width), u64::from(info.height))?;
+    }
+    let size = reader
+        .output_buffer_size()
+        .ok_or("the picture is too large")?;
+    let mut buf = vec![0; size];
+    let frame = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let (width, height) = (frame.width, frame.height);
+    let pixel_count = (width as usize) * (height as usize);
+    let mut pixels = Vec::with_capacity(pixel_count * 4);
+    for row in buf.chunks(frame.line_size).take(height as usize) {
+        match frame.color_type {
+            png::ColorType::Rgba => pixels.extend_from_slice(&row[..width as usize * 4]),
+            png::ColorType::Rgb => {
+                for p in row[..width as usize * 3].chunks_exact(3) {
+                    pixels.extend_from_slice(&[p[0], p[1], p[2], 255]);
+                }
+            }
+            png::ColorType::GrayscaleAlpha => {
+                for p in row[..width as usize * 2].chunks_exact(2) {
+                    pixels.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
+                }
+            }
+            png::ColorType::Grayscale => {
+                for &g in &row[..width as usize] {
+                    pixels.extend_from_slice(&[g, g, g, 255]);
+                }
+            }
+            png::ColorType::Indexed => {
+                return Err("unsupported PNG color type (indexed)".to_owned());
+            }
+        }
+    }
+    if pixels.len() != pixel_count * 4 {
+        return Err("the picture data is incomplete".to_owned());
+    }
+    premultiply(&mut pixels);
+    Ok(Image {
+        width,
+        height,
+        pixels,
+    })
+}
+
+fn decode_jpeg(bytes: &[u8]) -> Result<Image, String> {
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+    let max = MAX_TEXTURE_SIZE as usize;
+    // Decoded to RGB and widened here: zune-jpeg's CMYK and YCCK (Adobe) to RGBA conversions
+    // walk the pixels 3 bytes at a time and scramble them, while every input colorspace
+    // (gray, YCbCr, CMYK, YCCK) converts correctly to RGB.
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .set_max_width(max)
+        .set_max_height(max);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
+    decoder.decode_headers().map_err(|e| format!("{e:?}"))?;
+    let info = decoder.info().ok_or("no picture header")?;
+    check_header_size(u64::from(info.width), u64::from(info.height))?;
+    let rgb = decoder.decode().map_err(|e| format!("{e:?}"))?;
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    let pixel_count = (width as usize) * (height as usize);
+    if rgb.len() != pixel_count * 3 {
+        return Err("the picture data is incomplete".to_owned());
+    }
+    // JPEG has no transparency: every alpha is 255, nothing to premultiply.
+    let mut pixels = Vec::with_capacity(pixel_count * 4);
+    for p in rgb.chunks_exact(3) {
+        pixels.extend_from_slice(&[p[0], p[1], p[2], 255]);
+    }
+    Ok(Image {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Straight alpha → premultiplied alpha, rounding to nearest.
+pub fn premultiply(pixels: &mut [u8]) {
+    for p in pixels.chunks_exact_mut(4) {
+        let a = u16::from(p[3]);
+        if a == 255 {
+            continue;
+        }
+        for c in &mut p[..3] {
+            *c = ((u16::from(*c) * a + 127) / 255) as u8;
+        }
+    }
+}
+
+struct Entry {
+    path: ResPath,
+    width: u32,
+    height: u32,
+    /// Waiting for the renderer.
+    pending: Option<Image>,
+}
+
+/// Every texture the game loaded, by path. Textures stay loaded until the game ends.
+#[derive(Default)]
+pub struct TextureStore {
+    entries: Vec<Entry>,
+    by_path: HashMap<ResPath, TextureId>,
+    /// Paths that failed to decode, so a broken picture is reported once, not every frame.
+    failed: HashMap<ResPath, String>,
+}
+
+impl TextureStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The texture of `path`, decoding the file on first use.
+    pub fn load(&mut self, vfs: &dyn Vfs, path: &ResPath) -> Result<TextureInfo, String> {
+        if let Some(&id) = self.by_path.get(path) {
+            return self
+                .info(id)
+                .ok_or_else(|| "internal error: lost texture".to_owned());
+        }
+        if let Some(message) = self.failed.get(path) {
+            return Err(message.clone());
+        }
+        let result = vfs
+            .read(path)
+            .map_err(|e| format!("cannot read the picture '{path}': {e}"))
+            .and_then(|bytes| decode_image(&bytes, path.as_str()));
+        let image = match result {
+            Ok(image) => image,
+            Err(message) => {
+                self.failed.insert(path.clone(), message.clone());
+                return Err(message);
+            }
+        };
+        let id = TextureId(u32::try_from(self.entries.len()).map_err(|_| "too many textures")?);
+        let info = TextureInfo {
+            id,
+            width: image.width,
+            height: image.height,
+        };
+        self.entries.push(Entry {
+            path: path.clone(),
+            width: image.width,
+            height: image.height,
+            pending: Some(image),
+        });
+        self.by_path.insert(path.clone(), id);
+        Ok(info)
+    }
+
+    /// Whether `path` failed to decode before (its message is returned by [`Self::load`]).
+    pub fn has_failed(&self, path: &ResPath) -> bool {
+        self.failed.contains_key(path)
+    }
+
+    pub fn info(&self, id: TextureId) -> Option<TextureInfo> {
+        let e = self.entries.get(id.0 as usize)?;
+        Some(TextureInfo {
+            id,
+            width: e.width,
+            height: e.height,
+        })
+    }
+
+    pub fn path(&self, id: TextureId) -> Option<&ResPath> {
+        self.entries.get(id.0 as usize).map(|e| &e.path)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The pixels the renderer has not received yet (their CPU copies are dropped).
+    pub fn take_uploads(&mut self) -> Vec<TextureUpload> {
+        self.entries
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                e.pending.take().map(|image| TextureUpload {
+                    id: TextureId(i as u32),
+                    image,
+                })
+            })
+            .collect()
+    }
+
+    /// A new GL context has none of our textures: decode every picture again and queue it.
+    /// Returns the messages of pictures that could not be decoded again (their files changed
+    /// or vanished); those textures stay empty.
+    pub fn requeue_all(&mut self, vfs: &dyn Vfs) -> Vec<String> {
+        let mut problems = Vec::new();
+        for e in &mut self.entries {
+            if e.pending.is_some() {
+                continue;
+            }
+            let decoded = vfs
+                .read(&e.path)
+                .map_err(|err| format!("cannot read the picture '{}': {err}", e.path))
+                .and_then(|bytes| decode_image(&bytes, e.path.as_str()));
+            match decoded {
+                // The object sizes were taken from the old size; keep the texture only if
+                // it still matches.
+                Ok(image) if image.width == e.width && image.height == e.height => {
+                    e.pending = Some(image);
+                }
+                Ok(_) => problems.push(format!(
+                    "the picture '{}' changed its size while the game ran",
+                    e.path
+                )),
+                Err(message) => problems.push(message),
+            }
+        }
+        problems
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vfs::MemoryVfs;
+
+    /// A PNG made by the `png` encoder (the decoder's counterpart).
+    pub(crate) fn png_bytes(
+        width: u32,
+        height: u32,
+        color: png::ColorType,
+        data: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, width, height);
+            enc.set_color(color);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(data).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn decodes_rgba_png_premultiplied() {
+        let bytes = png_bytes(
+            2,
+            1,
+            png::ColorType::Rgba,
+            &[255, 0, 0, 255, 255, 255, 255, 128],
+        );
+        let image = decode_image(&bytes, "a.png").unwrap();
+        assert_eq!((image.width, image.height), (2, 1));
+        assert_eq!(image.pixels, vec![255, 0, 0, 255, 128, 128, 128, 128]);
+    }
+
+    #[test]
+    fn decodes_rgb_and_gray_png() {
+        let rgb = png_bytes(1, 1, png::ColorType::Rgb, &[1, 2, 3]);
+        assert_eq!(decode_image(&rgb, "a").unwrap().pixels, vec![1, 2, 3, 255]);
+        let gray = png_bytes(2, 1, png::ColorType::Grayscale, &[7, 9]);
+        assert_eq!(
+            decode_image(&gray, "a").unwrap().pixels,
+            vec![7, 7, 7, 255, 9, 9, 9, 255]
+        );
+        let ga = png_bytes(1, 1, png::ColorType::GrayscaleAlpha, &[255, 0]);
+        assert_eq!(decode_image(&ga, "a").unwrap().pixels, vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn rejects_bad_files() {
+        let e = decode_image(b"hello", "x.png").unwrap_err();
+        assert!(
+            e.contains("'x.png'") && e.contains("not a PNG or JPEG"),
+            "{e}"
+        );
+        let mut truncated = png_bytes(4, 4, png::ColorType::Rgba, &[9; 64]);
+        truncated.truncate(40);
+        assert!(decode_image(&truncated, "t.png").is_err());
+        assert!(decode_image(&[0xff, 0xd8, 0, 0], "j.jpg").is_err());
+    }
+
+    #[test]
+    fn rejects_too_large_pictures() {
+        let wide = png_bytes(2049, 1, png::ColorType::Grayscale, &[0; 2049]);
+        let e = decode_image(&wide, "w.png").unwrap_err();
+        assert!(e.contains("2049×1") && e.contains("2048×2048"), "{e}");
+    }
+
+    #[test]
+    fn decodes_the_jpeg_fixture() {
+        let bytes = include_bytes!("../../../tests/projects/two-buttons/sprites/player.jpg");
+        let image = decode_image(bytes, "player.jpg").unwrap();
+        assert!(image.width > 0 && image.height > 0);
+        assert_eq!(
+            image.pixels.len(),
+            (image.width * image.height * 4) as usize
+        );
+        assert!(image.pixels.chunks(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn cmyk_and_gray_jpegs_decode_to_opaque_rgba() {
+        // An Adobe CMYK 8×8 picture: quadrants (0,0,128), (254,0,128), (0,254,128),
+        // (254,254,128) in RGB (as PIL converts it).
+        let bytes = include_bytes!("../../../tests/projects/tester_m6_tex/cmyk.jpg");
+        let image = decode_image(bytes, "cmyk.jpg").unwrap();
+        assert_eq!((image.width, image.height), (8, 8));
+        assert!(image.pixels.chunks(4).all(|p| p[3] == 255));
+        let at = |x: usize, y: usize| &image.pixels[(y * 8 + x) * 4..][..4];
+        for ((x, y), want) in [
+            ((1, 1), [0, 0, 128]),
+            ((6, 1), [254, 0, 128]),
+            ((1, 6), [0, 254, 128]),
+            ((6, 6), [254, 254, 128]),
+        ] {
+            let got = at(x, y);
+            assert!(
+                got.iter()
+                    .zip(want)
+                    .all(|(&g, w): (&u8, u8)| g.abs_diff(w) <= 12),
+                "({x}, {y}): {got:?}, want {want:?}"
+            );
+        }
+        let bytes = include_bytes!("../../../tests/projects/tester_m6_tex/grayj.jpg");
+        let image = decode_image(bytes, "grayj.jpg").unwrap();
+        assert!(
+            image
+                .pixels
+                .chunks(4)
+                .all(|p| p[3] == 255 && p[0] == p[1] && p[1] == p[2])
+        );
+    }
+
+    #[test]
+    fn store_caches_and_queues_uploads() {
+        let png = png_bytes(3, 2, png::ColorType::Rgb, &[0; 18]);
+        let vfs = MemoryVfs::new()
+            .with_file("a.png", png.clone())
+            .unwrap()
+            .with_file("bad.png", "nope")
+            .unwrap();
+        let mut store = TextureStore::new();
+        let a = ResPath::new("a.png").unwrap();
+        let first = store.load(&vfs, &a).unwrap();
+        assert_eq!((first.width, first.height), (3, 2));
+        assert_eq!(store.load(&vfs, &a).unwrap(), first);
+        assert_eq!(store.len(), 1);
+        let bad = ResPath::new("bad.png").unwrap();
+        assert!(store.load(&vfs, &bad).is_err());
+        assert!(store.has_failed(&bad));
+        assert!(
+            store
+                .load(&vfs, &ResPath::new("none.png").unwrap())
+                .is_err()
+        );
+
+        let ups = store.take_uploads();
+        assert_eq!(ups.len(), 1);
+        assert_eq!(ups[0].id, first.id);
+        assert!(store.take_uploads().is_empty());
+        assert!(store.requeue_all(&vfs).is_empty());
+        assert_eq!(store.take_uploads().len(), 1);
+        assert_eq!(store.path(first.id), Some(&a));
+    }
+}

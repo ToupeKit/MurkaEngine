@@ -1,11 +1,204 @@
-//! Platform-agnostic game player: `Player` owns the `Engine` and the `Renderer`, frame
-//! timing, pause/resume and surface lifecycle, plus the `Platform` trait that hosts implement.
+//! Platform-agnostic game player (`docs/ARCHITECTURE.md` §4.1): [`Player`] owns the game
+//! ([`murka_core::Game`]: engine + MurkaPL bindings) and the [`Renderer`], and turns the
+//! host's calls (surface created / changed / lost, frame) into engine frames and GL draws.
+//! [`FramePacer`] implements `game.fpsLimit`.
 //!
-//! Uses no platform APIs (no JNI, no winit). Empty skeleton (milestone M0).
+//! Uses no platform APIs (no JNI, no winit): the desktop runner (`murka-cli`) and the
+//! Android library (`murka-android`, M7) drive it the same way. The `Platform` trait of the
+//! architecture (log sink, display metrics) arrives with the Android host in M7; until then
+//! hosts read the log with [`Player::take_log`].
 
-// Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them.
-use murka_core as _;
-use murka_render as _;
+use std::time::{Duration, Instant};
+
+use murka_core::{Game, GameConfig, GameError, Vfs};
+use murka_render::{RenderError, Renderer};
+
+pub use murka_render;
+
+/// The player of one game.
+pub struct Player {
+    game: Game,
+    renderer: Option<Renderer>,
+    surface: [u32; 2],
+    /// Messages of the renderer (texture problems) for the log.
+    log: Vec<String>,
+}
+
+impl Player {
+    /// Opens a project. Nothing runs until [`Player::start`].
+    pub fn open(vfs: Box<dyn Vfs>, config: GameConfig) -> Result<Player, GameError> {
+        let game = Game::open(vfs, config)?;
+        let d = &game.world().manifest().display;
+        let surface = [d.width, d.height];
+        Ok(Player {
+            game,
+            renderer: None,
+            surface,
+            log: Vec::new(),
+        })
+    }
+
+    /// Compiles the scripts and starts the main scene. Hosts report the surface size first
+    /// ([`Player::surface_changed`]) so the scene script and `ready()` see the real
+    /// `screen.width`/`height`; before that they see the design size.
+    pub fn start(&mut self) -> Result<(), GameError> {
+        self.game.start()
+    }
+
+    pub fn game(&self) -> &Game {
+        &self.game
+    }
+
+    pub fn game_mut(&mut self) -> &mut Game {
+        &mut self.game
+    }
+
+    /// The project's name (the window title on desktop).
+    pub fn name(&self) -> &str {
+        &self.game.world().manifest().name
+    }
+
+    /// The design size from the manifest, in game pixels.
+    pub fn design_size(&self) -> [u32; 2] {
+        let d = &self.game.world().manifest().display;
+        [d.width, d.height]
+    }
+
+    /// A GL context was made current on this thread (also after a lost context: the old
+    /// renderer is dropped without touching GL and every texture is decoded again).
+    pub fn surface_created(&mut self, gl: glow::Context) -> Result<(), RenderError> {
+        let renderer = Renderer::new(gl)?;
+        if self.renderer.replace(renderer).is_some() {
+            let vfs = self.game.world().vfs_rc();
+            let problems = self.game.engine.world.textures.requeue_all(vfs.as_ref());
+            self.log
+                .extend(problems.into_iter().map(|p| format!("warning: {p}\n")));
+        }
+        Ok(())
+    }
+
+    /// The surface has a new size in real pixels (also right after it was created).
+    pub fn surface_changed(&mut self, width: u32, height: u32) {
+        self.surface = [width, height];
+        self.game.engine.world.set_surface_size(width, height);
+    }
+
+    /// The surface and its context are gone; GL objects died with the context.
+    pub fn surface_lost(&mut self) {
+        self.renderer = None;
+    }
+
+    pub fn surface_size(&self) -> [u32; 2] {
+        self.surface
+    }
+
+    pub fn renderer(&self) -> Option<&Renderer> {
+        self.renderer.as_ref()
+    }
+
+    /// Runs one game frame of `dt` seconds (input, physics, scripts, building the
+    /// `DrawList`). Does not draw; see [`Player::render`].
+    pub fn update(&mut self, dt: f64) -> Result<(), GameError> {
+        self.game.frame(dt).map(|_| ())
+    }
+
+    /// Draws the last frame's `DrawList` into the current framebuffer. Without a surface it
+    /// does nothing.
+    pub fn render(&mut self) {
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        if let Err(e) = renderer.upload_pending(&mut self.game.engine.world.textures) {
+            self.log.push(format!("warning: {e}\n"));
+        }
+        renderer.render(self.game.engine.draw_list(), self.surface);
+    }
+
+    /// The framebuffer as RGBA8 rows from the top, or `None` without a surface.
+    pub fn read_pixels(&self) -> Option<Vec<u8>> {
+        let [w, h] = self.surface;
+        self.renderer.as_ref().map(|r| r.read_pixels(w, h))
+    }
+
+    /// Errors and warnings since the last call, rendered.
+    pub fn take_log(&mut self) -> Vec<String> {
+        let mut log = std::mem::take(&mut self.log);
+        log.extend(self.game.take_log());
+        log
+    }
+
+    pub fn exit_requested(&self) -> bool {
+        self.game.exit_requested()
+    }
+
+    /// `game.fpsLimit` (0 = no limit).
+    pub fn fps_limit(&self) -> u32 {
+        self.game.world().game.fps_limit
+    }
+
+    /// Drops the renderer while its context is still current (deleting its GL objects).
+    pub fn shutdown(&mut self) {
+        if let Some(r) = self.renderer.take() {
+            r.destroy();
+        }
+    }
+}
+
+/// Paces frames for `game.fpsLimit`: the next frame is due one frame time after the last,
+/// on a fixed grid, so a late frame does not shift every later one.
+#[derive(Clone, Debug)]
+pub struct FramePacer {
+    next: Option<Instant>,
+}
+
+impl Default for FramePacer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FramePacer {
+    pub fn new() -> Self {
+        FramePacer { next: None }
+    }
+
+    /// When the next frame should start (`None` = right away: no limit or the first frame).
+    pub fn next_frame(&self) -> Option<Instant> {
+        self.next
+    }
+
+    /// A frame starts at `now`; schedules the one after it.
+    pub fn frame_started(&mut self, now: Instant, fps_limit: u32) {
+        if fps_limit == 0 {
+            self.next = None;
+            return;
+        }
+        let period = Duration::from_secs_f64(1.0 / f64::from(fps_limit));
+        let next = match self.next {
+            Some(due) if due + period > now => due + period,
+            // Far behind (or the first frame): restart the grid from now.
+            _ => now + period,
+        };
+        self.next = Some(next);
+    }
+}
+
+/// Real time between two frames, as the engine wants it (it clamps long frames itself).
+#[derive(Clone, Debug, Default)]
+pub struct FrameClock {
+    last: Option<Instant>,
+}
+
+impl FrameClock {
+    /// Seconds since the previous call (0 on the first).
+    pub fn tick(&mut self, now: Instant) -> f64 {
+        let dt = self.last.map_or(0.0, |last| {
+            now.saturating_duration_since(last).as_secs_f64()
+        });
+        self.last = Some(now);
+        dt
+    }
+}
 
 /// Version of this crate (shared by the whole workspace).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -13,6 +206,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(test)]
 mod tests {
     use super::*;
+    use murka_core::MemoryVfs;
 
     #[test]
     fn version_is_semver_triple() {
@@ -26,5 +220,61 @@ mod tests {
     fn dependencies_share_workspace_version() {
         assert_eq!(murka_core::VERSION, VERSION);
         assert_eq!(murka_render::VERSION, VERSION);
+    }
+
+    #[test]
+    fn pacer_keeps_a_grid() {
+        let t0 = Instant::now();
+        let mut p = FramePacer::new();
+        assert_eq!(p.next_frame(), None);
+        p.frame_started(t0, 50);
+        let period = Duration::from_millis(20);
+        assert_eq!(p.next_frame(), Some(t0 + period));
+        // A frame 5 ms late does not shift the grid.
+        p.frame_started(t0 + period + Duration::from_millis(5), 50);
+        assert_eq!(p.next_frame(), Some(t0 + period * 2));
+        // Far behind: the grid restarts.
+        let late = t0 + Duration::from_secs(1);
+        p.frame_started(late, 50);
+        assert_eq!(p.next_frame(), Some(late + period));
+        p.frame_started(late, 0);
+        assert_eq!(p.next_frame(), None);
+    }
+
+    #[test]
+    fn clock_measures_frames() {
+        let t0 = Instant::now();
+        let mut c = FrameClock::default();
+        assert_eq!(c.tick(t0), 0.0);
+        assert!((c.tick(t0 + Duration::from_millis(16)) - 0.016).abs() < 1e-9);
+    }
+
+    #[test]
+    fn player_runs_headless_and_tracks_the_surface() {
+        let vfs = MemoryVfs::new()
+            .with_file(
+                "project.mproj",
+                "mproj 1\nname = \"Demo\"\npackage = \"com.example.demo\"\nmainScene = \"Main\"\n\
+                 scenes = {Main: {script: res(\"main.murka\")}}\n\
+                 display = {width: 720, height: 1280, stretch: \"expand\", orientation: \"portrait\"}\n",
+            )
+            .unwrap()
+            .with_file("main.murka", "func update(dt)\n    print(screen.width)\nend\n")
+            .unwrap();
+        let mut p = Player::open(Box::new(vfs), GameConfig::default()).unwrap();
+        let out = murka_lang::BufferSink::new();
+        p.game_mut().set_output(Box::new(out.clone()));
+        assert_eq!(p.name(), "Demo");
+        assert_eq!(p.design_size(), [720, 1280]);
+        p.start().unwrap();
+        // A landscape window: `expand` shows more world sideways.
+        p.surface_changed(1280, 720);
+        p.update(1.0 / 60.0).unwrap();
+        p.render(); // no surface: nothing happens
+        assert!(p.read_pixels().is_none());
+        p.game_mut().vm().flush_output();
+        assert_eq!(out.contents(), "2275.5555555555557\n");
+        assert_eq!(p.fps_limit(), 60);
+        assert!(!p.exit_requested());
     }
 }

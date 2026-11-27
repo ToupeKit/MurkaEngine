@@ -484,7 +484,7 @@ end
 - `draw()` must not change the game (it runs while the frame is being drawn); it may read anything.
   `wait` is not allowed in it.
 - Inside `func draw()`, `draw.rect(...)` means the engine module, not the function itself (the
-  name `draw` of a callback never hides the module, §20 L16).
+  name `draw` of a callback never hides the module, §20 L16), with no warning (murkapl.md §9.4).
 - Order on the screen: each object's drawings right above that object; the scene's drawings above
   all world objects; then `fixed` objects; then `fixed` drawings.
 - Drawings use the same coordinates as objects. `draw.fixed = true` (E11) makes the following
@@ -1213,11 +1213,39 @@ Choices made while connecting MurkaPL to the headless engine, where this documen
   `tap`): `pressed`/`released` run in the input phase, `hold` once per physics step while
   pressed; `event.touch` is `nil`. Handlers run for the oldest object of the name.
 - **Stubs**: `jump`, `isTouching`, `isGrounded` (M10), `load.audio`/`audio` (M11), `touch`
-  (M8), `device`/`hardware` (M7), `create.Animation`/`obj.animation` (M12) and
-  `camera.follow` (M6) raise "... not available yet (Mx)"; `move(dx, dy)` moves without
-  collisions until M10; `camera.x/y/zoom/offset/smooth/limit`, `camera.reset` and
-  `camera.stop` work on the scene's first `Camera` node (one is added when a script sets
-  them).
+  (M8), `device`/`hardware` (M7) and `create.Animation`/`obj.animation` (M12) raise "... not
+  available yet (Mx)" (`camera.follow` works since M6); `move(dx, dy)` moves without
+  collisions until M10; the `camera` module works on the scene's first `Camera` node (one is
+  added when a script sets something).
+
+## 22.2 Implementation notes (M6)
+
+Choices made for drawing, the camera and the screen, where this document left a gap:
+
+- **Default size of a textured object** is the picture's size in pixels (`obj.size` reads it
+  as long as no size is set; `obj.size = nil` goes back to it); without a texture 100×100.
+  `create.Square(...)` sets an explicit size, so a square that gets a texture keeps its size.
+- **Pictures are decoded by `load.texture`**: a file that is not a PNG/JPEG, is broken, or is
+  larger than 2048×2048 is an error of that line (`cannot read the picture 'x.png': ...`). A
+  broken picture of an object placed in a scene stops the scene like a missing file.
+- **Rounding** (`rounding`, `texture.rounding`) is in the object's own pixels, so it grows with
+  `scale`; a value of half the smaller side or more gives a circle (or an oval).
+- **`texture.scale`** draws the picture that many times larger around the object's center; it
+  is not cut at the object's edges (the object's size and body stay the same).
+- **Camera**: `camera.offset` applies while following; `camera.smooth = s` makes the camera
+  cover 95% of the way to the target in `s` seconds (independent of the frame rate);
+  `camera.x`/`camera.y` (also `.smooth`), `camera.stop` and `camera.reset` end following; a
+  destroyed target ends it too (the camera stays where it was). `camera.limit.*` holds for the
+  drawn view in every case; while following, the camera itself stops at the limit; when the
+  limits are closer together than the screen, the view is centered between them. Limits use
+  the visible area, so they depend on `zoom` and the screen's shape.
+- **`screen.width` / `screen.height`** are the visible game area: the design size with `keep`
+  and `stretch`, and larger along the longer axis with `expand` when the window or phone has
+  another shape. `screen.dpi` is 160 on desktop (the device's value arrives in M7).
+- **`Text` objects** show a faint rounded box of about the text's size until text rendering
+  (M9).
+- **Order and spaces** are as in §5.1 and §6.6; `fixed` objects and `draw.fixed` drawings use
+  the coordinates of an unmoved camera at zoom 1.
 
 ## 23. Rejected alternatives
 

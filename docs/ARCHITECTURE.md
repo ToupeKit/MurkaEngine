@@ -364,13 +364,24 @@ and turned into a Java exception; the player process then shows a crash message.
 |---|---------|---------|
 | Window/surface | `winit` 0.30 | `GLSurfaceView` (Kotlin, in `player-core`) |
 | Context | `glutin` 0.32 + `glutin-winit`: GL 3.3 core; `murka run --gles` requests GL ES 3.0 through EGL (Mesa supports it) to test the exact Android shader path on the desktop | `GLSurfaceView` with `setEGLContextClientVersion(3)`, `setPreserveEGLContextOnPause(true)`, RGBA8888, no depth |
-| GL function loader | glutin's `get_proc_address` | `libloading`: `dlsym` on `libGLESv3.so`, falling back to `eglGetProcAddress` from `libEGL.so` (older drivers return null for core functions from `eglGetProcAddress`) |
+| GL function loader | glutin's `get_proc_address` (`glow::Context::from_loader_function_cstr`) | `libloading`: `dlsym` on `libGLESv3.so`, falling back to `eglGetProcAddress` from `libEGL.so` (older drivers return null for core functions from `eglGetProcAddress`) |
 
 `GLSurfaceView` was chosen over a Rust-managed EGL context on a `SurfaceView` because it handles
 the EGL setup, the render thread and pause/resume for us, with well-known behavior on old devices.
 The `Player` API does not depend on who owns EGL (it only receives "surface created / changed /
 lost" and "frame" calls), so the android-expert can move to `SurfaceView` + own EGL + Choreographer
 (or Android Frame Pacing) later without touching the engine.
+
+**Implemented (M6), `murka-runtime::Player`:** `open`, `start`, `surface_created(glow::Context)`
+(a second call means a lost context: the old renderer is dropped without GL calls and the texture
+store re-decodes everything), `surface_changed(w, h)` (also sets `screen.width/height`),
+`surface_lost`, `update(dt)` (one engine frame), `render()` (uploads pending textures, draws the
+last `DrawList` into the bound framebuffer), `read_pixels`, `take_log`, `fps_limit`, `shutdown`.
+`FramePacer` implements `game.fpsLimit` on a fixed time grid; `FrameClock` measures real `dt`.
+The `Platform` trait (log sink, display metrics) is deferred to M7, when the second host exists.
+On desktop the window uses GLX or EGL as glutin prefers (EGL first with `--gles`, like Android);
+winit is built for X11 and Wayland without client-side decorations (they need a font renderer),
+so on GNOME/Wayland the window has no title bar.
 
 ### 7.3 2D pipeline
 
@@ -392,6 +403,45 @@ lost" and "frame" calls), so the android-expert can move to `SurfaceView` + own 
 - Textures: `murka-core` decodes images (`png`, `zune-jpeg`) into RGBA8, assigns a `TextureId` and
   queues an upload; the renderer drains the queue each frame and frees the CPU copy (except
   generated textures such as the glyph atlas, which keep it).
+- **Implemented (M6):**
+  - `murka-core::texture`: `decode_image` (PNG via `png`, JPEG via `zune-jpeg`, chosen by the
+    file's magic bytes; premultiplied RGBA8; larger than 2048 px or broken files are errors with
+    the file name) and `TextureStore` (one `TextureId` per path, size, pending uploads,
+    `requeue_all` for a lost context). `World::textures` holds it. `load.texture` decodes at
+    once (a broken picture is an error of that line); objects placed in a `.mscn` are decoded
+    when the scene starts (an error stops the scene like a missing file); anything else set
+    without decoding is decoded before drawing (a failure is logged once). `ObjectData` keeps
+    `texture_id` and `texture_size` next to the `texture` path (not properties); the default
+    `size` is the texture's size, else 100×100 (`ObjectData::effective_size`).
+  - `murka-core::view`: `fit(design, surface, stretch) -> ViewFit { viewport, visible }` (the
+    three stretch modes) and `clamp_camera` (camera limits), used by both the engine
+    (`screen.width/height` = `visible`, `World::set_surface_size`) and the renderer.
+  - `DrawList` also carries `stretch` and `filter` (the project's `defaultFilter`), and
+    `DrawCmd::Sprite` carries the `texture_id`. Rounding is scaled with the object's `scale`.
+  - `murka-render`: `batch` (pure, unit-tested) turns every item into **one quad**; shapes
+    (rect, rounded rect, circle, line, the M9 text placeholder box) are drawn by a rounded-box
+    **signed distance in the fragment shader**, smoothed over one screen pixel, so rotated
+    edges and circles are anti-aliased without MSAA. The smoothing width comes from the
+    derivatives of the (affine) position inside the shape, not from `fwidth` of the distance
+    (wrong at corners); unrounded rects take the smaller of the two per-axis edge coverages,
+    so pixel-aligned rects and their corners are exact. Shape quads grow by one screen
+    pixel for that edge. The vertex is therefore **40 bytes**: position, UV, position inside
+    the shape (`f32×2` each), half size and corner radius (`f32×3`), premultiplied color
+    (`u8×4`) — instead of the 20 bytes sketched above. Sprites use the same mask for
+    `rounding`/`texture.rounding`. A batch breaks on texture or space (world/screen) change or
+    after 16 384 quads; GL ES 3.0 has no base-vertex draws, so each batch re-points the vertex
+    attributes at its byte offset in the one orphaned vertex buffer and reuses one static `u16`
+    quad index buffer. Letterbox bars are cleared black, the game area with the clear color
+    (scissor). `texture.scale` draws the picture that much larger around the object's center
+    (not clipped to the object). The GL version comes from `glow`'s parsed version string
+    (`is_embedded`), which picks the shader header.
+  - Camera (`camera` module): `camera.follow(name | object)` stores the target in
+    `CameraData::follow`; after FLUSH (before DRAW) `World::update_camera` moves the camera to
+    the target's world position + `offset`, clamped to the limits, with `smooth` as an
+    exponential approach that covers 95% of the way in `smooth` seconds (frame-rate
+    independent). Setting `camera.x`/`y` (or smoothing them), `camera.stop` and `camera.reset`
+    end following; a destroyed target ends it too. Limits are applied to the drawn view in every
+    case (also for a camera moved by hand).
 
 ### 7.4 Text and TTF
 
@@ -787,7 +837,19 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
   usage; saves in memory unless `--save-dir`) and
   `murka check <dir>` (manifest, every `.mscn` parsed and instantiated, every script
   compiled with the engine's names and ranges; diagnostics on stderr with `file:line:col`,
-  a summary on stdout). `murka run` without `--headless` reports that the window comes in M6.
+  a summary on stdout). (`murka run` without `--headless` opens a window since M6, below.)
+- **Implemented (M6):** `murka run [--gles] [--size WxH] [--no-vsync] [--frames N] <dir>` opens a
+  window (title = project name, design size scaled down to 90% of the monitor unless `--size`,
+  resizable; stretch mode per manifest), vsync on, `game.fpsLimit` paced with
+  `ControlFlow::WaitUntil`; Esc, closing the window or `game.exit` quit (saves are flushed).
+  Script errors go to stderr; the game stops, the last frame stays visible and the title says
+  so (exit code 1 after closing). `murka run --screenshot OUT.png [--frames N] [--dt S]
+  [--gles] [--size WxH] <dir>` runs N frames (default 60) of a fixed `dt` **offscreen** and
+  writes the last frame as an RGBA PNG: an EGL **device** display (`EGL_EXT_platform_device`,
+  tried device by device), a surfaceless context of the requested API and an RGBA8
+  framebuffer object, so it needs no window or display server (Mesa offers its software
+  renderer as a device too). Exit code **3** means "no OpenGL available"; the renderer pixel
+  tests (`murka-cli/tests/render_pixels.rs`) skip on it.
 - Argument parsing is hand-written (a handful of flags; no `clap`).
 
 ---
@@ -816,7 +878,7 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
 | Engine | **Headless integration tests**: load a fixture project, run N frames with fixed `dt` and injected input events, assert node state, printed output and a text snapshot of the `DrawList`. | `engine/tests/projects/*`, `murka-core/tests` |
 | Physics | Wrapper behavior (a falling box comes to rest, contact events fire, units convert), FFI id-size checks. | `murka-physics` |
 | Audio | Mixer output for known inputs (silence, one voice, resampling, looping); decoding tiny generated fixtures (no third-party audio files). | `murka-audio` |
-| Renderer | Batching logic unit-tested without GL (batch splitting from a `DrawList`). GL itself is checked manually with `murka run` and `murka run --gles` on example games. | `murka-render`, `engine/examples` |
+| Renderer | Batching logic unit-tested without GL (batch splitting from a `DrawList`). GL output is tested through `murka run --screenshot` (offscreen EGL, GL 3.3 and GL ES 3.0): fixture projects draw known scenes and pixels are compared with a tolerance; skipped with a message when no EGL device exists. Manual checks with `murka run` and `murka run --gles` on `engine/examples/hello`. | `murka-render`, `murka-cli/tests/render_pixels.rs`, `engine/examples` |
 | Cross builds | Both Android targets compile at every milestone (`tools/check.sh`). | |
 | 32-bit runtime | Test binaries for `armv7-linux-androideabi` built with `cargo ndk` and run on a device or emulator through `adb shell` (when a device is available): at least `murka-lang` and `murka-physics` suites. | |
 | Android | Manual smoke checklist per milestone (start, rotate, pause/resume, context loss, back, audio after headphone change), later instrumentation tests by the android-expert. | `android/` |
@@ -839,15 +901,16 @@ BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, BSL-1.0, CC0-1.0, Unlicen
 | `glam` | 0.34 | MIT OR Apache-2.0 | core, render, physics | vector/matrix math (has 3D types too) |
 | `indexmap` | 2.x | Apache-2.0 OR MIT | murka-lang | insertion-ordered maps |
 | `log` | 0.4 | MIT OR Apache-2.0 | all | logging facade |
-| `png` | 0.18 | MIT OR Apache-2.0 | murka-core | PNG decoding |
+| `png` | 0.18 | MIT OR Apache-2.0 | murka-core, murka-cli | PNG decoding; PNG writing for `--screenshot` |
 | `zune-jpeg` | 0.5 | MIT OR Apache-2.0 OR Zlib | murka-core | JPEG decoding |
+| `zune-core` | 0.5 | MIT OR Apache-2.0 OR Zlib | murka-core | decoder options/colorspace types of `zune-jpeg` |
 | `fontdue` | 0.9 | MIT OR Apache-2.0 OR Zlib | murka-core | TTF/OTF rasterization |
 | `symphonia` | 0.6 | **MPL-2.0** | murka-audio | WAV/OGG/MP3 decoding |
 | `rtrb` | 0.4 | MIT OR Apache-2.0 | murka-audio | lock-free SPSC ring buffers |
-| `glow` | 0.18 | MIT OR Apache-2.0 OR Zlib | murka-render | GL ES 3.0 / GL 3.3 bindings |
-| `winit` | 0.30 | Apache-2.0 | murka-cli | desktop window and input |
-| `glutin` | 0.32 | Apache-2.0 | murka-cli | desktop GL context |
-| `glutin-winit` | 0.5 | MIT | murka-cli | glue for the two above |
+| `glow` | 0.18 | MIT OR Apache-2.0 OR Zlib | murka-render, murka-runtime, murka-cli | GL ES 3.0 / GL 3.3 bindings |
+| `winit` | 0.30 | Apache-2.0 | murka-cli | desktop window and input (features: `x11`, `wayland`, `wayland-dlopen`, `rwh_06`; no CSD) |
+| `glutin` | 0.32 | Apache-2.0 | murka-cli | desktop GL context, offscreen EGL device context (features: `egl`, `glx`, `x11`, `wayland`) |
+| `glutin-winit` | 0.5 | MIT | murka-cli | glue for the two above (same features) |
 | `raw-window-handle` | 0.6 | MIT OR Apache-2.0 OR Zlib | murka-cli | window handle glue |
 | `cpal` | 0.18 | Apache-2.0 | murka-cli | desktop audio output |
 | `jni` | 0.22 | MIT OR Apache-2.0 | murka-android | JNI |
@@ -855,6 +918,14 @@ BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, BSL-1.0, CC0-1.0, Unlicen
 | `libloading` | 0.9 | ISC | murka-android | GL function loading |
 | `android_logger` | 0.15 | MIT OR Apache-2.0 | murka-android | logcat |
 | Noto Sans Regular (font file, not code) | latest release | **SIL OFL 1.1** | editor + player template assets | default font (Latin, Cyrillic, Greek) |
+
+Checked in M6 (`cargo tree --target all`): every transitive dependency of the new crates is in
+the allowlist (mostly MIT / Apache-2.0 / Zlib; `adler2` 0BSD OR MIT OR Apache-2.0; `rustix`
+Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; `libloading` 0.8 ISC via glutin; `r-efi`
+MIT OR Apache-2.0 OR LGPL-2.1-or-later only on UEFI targets). All X11/Wayland/EGL/GL system
+libraries are loaded at run time (`dlopen`), so building needs no `-dev` packages. The Android
+dependency tree only gains `glow`, `png` (+ `fdeflate`, `flate2`, `miniz_oxide`, `crc32fast`,
+`simd-adler32`, `adler2`, `bitflags`), `zune-jpeg` and `zune-core`.
 
 Dev tools (not linked into anything): `bindgen-cli` (BSD-3-Clause), `cargo-ndk`
 (MIT OR Apache-2.0), `cargo-deny` (MIT OR Apache-2.0).
@@ -914,7 +985,7 @@ has a concrete demo or test.
 | M4.6 | **Fibers and `wait`** (new; L14): one fiber per host entry, suspending natives, host API to spawn/resume/cancel fibers, per-resume timeout, `wait` in `murka script`. | Tests with a virtual clock: loops with `wait`, cancellation, errors for `wait` in nested native calls. |
 | — | **Gate: engine API design.** `docs/engine-api.md` written; the user answered all questions (decisions E1–E11, 2026-11). M4.5 can start; M5+ bindings follow the document. | Done (answers recorded); later changes go through the architect. |
 | M5 | **Headless engine** (part A done: VFS, manifest, `.mscn` parse/write/instantiate, `SceneTree`, class registry, `DrawList`, frame loop and scene switching without scripts; part B done: MurkaPL bindings, script attachment, scene scripts, handlers, fibers, globals, `murka run --headless`, `murka check`): `SceneTree`, class registry (`GameObject`, `Text`, `Camera`, ranges), `.mscn` parse/write/instantiate, manifest (scene list), `DirVfs`, script attachment, scene scripts, object names index, `create`/`destroy`/`find`, globals across scene switches, fiber scheduling, handler tables, `game.paused`/`timeScale`, frame loop with callbacks, `murka run --headless`, `murka check`. | Fixture projects (incl. the user's two-button example without input) run N frames with expected output and DrawList snapshots. |
-| M6 | **Desktop window and objects**: winit/glutin, `murka-render` (batcher, textures, premultiplied alpha), `GameObject` drawing (shapes, textures, alpha, color, rounding, `fixed`), `camera` module, stretch modes, per-frame `draw()` with `draw.*`, `screen.*`. | `murka run examples/hello` shows objects moved by a script, in GL 3.3 and `--gles`. |
+| M6 | **Desktop window and objects** (done): winit/glutin, `murka-render` (batcher, textures, premultiplied alpha), `GameObject` drawing (shapes, textures, alpha, color, rounding, `fixed`), `camera` module, stretch modes, per-frame `draw()` with `draw.*`, `screen.*`; `murka run --screenshot` for tests without a display. | `murka run examples/hello` shows objects moved by a script, in GL 3.3 and `--gles`. |
 | M7 | **Android bring-up**: `murka-android`, Gradle `player-core` + `player`, GLSurfaceView, `ApkAssetVfs`, GL loader, lifecycle, context loss, logcat, `device.*`/`hardware.*`/`screen.dpi`, `game.fpsLimit`. | The same example runs on arm64-v8a and armeabi-v7a devices; survives pause/resume and rotation. |
 | M8 | **Input**: touch/multitouch model, MotionEvent mapping, mouse emulation, keys and Back, `touch` module, `pressed`/`hold`/`released` handlers, `input(event)`. | Two-button example on device; headless tests with injected touches. |
 | M9 | **Text**: fontdue, glyph atlas, `Text` objects, `load.font`, default font. | Latin + Cyrillic text renders sharply on desktop and device. |

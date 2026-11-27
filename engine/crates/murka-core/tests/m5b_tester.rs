@@ -1449,7 +1449,6 @@ fn stubs_for_later_milestones_say_which_milestone() {
         ("print(touch.x)\n", "M8"),
         ("load.audio(\"J\", \"j.wav\")\n", "M11"),
         ("print(device.model)\n", "M7"),
-        ("camera.follow(\"A\")\n", "M6"),
     ] {
         let mut r = run(src);
         let e = r.err(1);

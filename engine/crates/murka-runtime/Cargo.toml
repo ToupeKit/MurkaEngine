@@ -11,6 +11,10 @@ publish.workspace = true
 [dependencies]
 murka-core.workspace = true
 murka-render.workspace = true
+glow.workspace = true
+
+[dev-dependencies]
+murka-lang.workspace = true
 
 [lints]
 workspace = true

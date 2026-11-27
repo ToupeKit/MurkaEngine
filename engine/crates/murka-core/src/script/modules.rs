@@ -22,7 +22,7 @@ use super::{Tween, TweenTarget, callback};
 use crate::classdb::{ClassKind, ClassRegistry, PropValue, ResKind};
 use crate::draw::{DrawCmd, DrawColor};
 use crate::engine::{EngineError, World};
-use crate::node::{DEFAULT_OBJECT_SIZE, NodeKind, Shape};
+use crate::node::{NodeKind, Shape};
 use crate::tree::NodeId;
 use crate::value::{Color, DataValue};
 use crate::vfs::ResPath;
@@ -611,11 +611,13 @@ fn game_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result<(
 fn screen_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, RuntimeError> {
     let d = &w.manifest().display;
     Ok(match name {
-        "width" => Value::Float(f64::from(d.width)),
-        "height" => Value::Float(f64::from(d.height)),
+        // The visible game area: larger than the design size in `expand` mode when the
+        // screen's shape differs from the design's.
+        "width" => Value::Float(w.screen.visible[0]),
+        "height" => Value::Float(w.screen.visible[1]),
         "orientation" => vm.new_string(d.orientation.as_str().to_owned())?,
-        // Physical values come from the device (M7); 160 is Android's baseline density.
-        "dpi" => Value::Float(160.0),
+        // The device reports its density in M7; until then Android's baseline (160).
+        "dpi" => Value::Float(w.screen.dpi),
         other => return Err(err(format!("screen has no property '{other}'"))),
     })
 }
@@ -749,8 +751,61 @@ fn camera_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result
     w.tree
         .set_property(&w.registry, id, name, &data)
         .map_err(|e| err(format!("camera.{name}: {e}")))?;
+    if matches!(name, "x" | "y") {
+        // Moving the camera by hand stops following (`engine-api.md` §6.5).
+        set_camera_follow(w, id, None);
+    }
     cancel_tweens(vm, w, id, name);
     Ok(())
+}
+
+fn set_camera_follow(w: &mut World, camera: NodeId, target: Option<NodeId>) {
+    if let Some(NodeKind::Camera(c)) = w.tree.get_mut(camera).map(|n| &mut n.kind) {
+        c.follow = target;
+    }
+}
+
+/// `camera.follow("Player")` or `camera.follow(obj)`: the camera follows the (oldest)
+/// object of that name, or that object.
+fn camera_follow(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "camera.follow")?;
+    let target = match vm.as_str(args[1]) {
+        Some(name) => {
+            let name = name.to_owned();
+            find_object(w, &name).ok_or_else(|| {
+                err(format!(
+                    "camera.follow: there is no object named '{name}' (names are case-sensitive)"
+                ))
+            })?
+        }
+        None => match node_of_value(vm, w, args[1]) {
+            Some(id) if w.tree.get(id).is_some_and(|n| n.kind.object().is_some()) => id,
+            Some(_) => return Err(err("camera.follow needs an object, not the camera")),
+            None => {
+                return Err(err(format!(
+                    "camera.follow needs an object or its name, got {}",
+                    vm.type_name(args[1])
+                )));
+            }
+        },
+    };
+    let camera = camera_node(vm, w, true)?.ok_or_else(|| err("no scene is running"))?;
+    set_camera_follow(w, camera, Some(target));
+    // Following decides the position now; running smooth moves of the camera stop.
+    for name in ["x", "y"] {
+        cancel_tweens(vm, w, camera, name);
+    }
+    // Without `smooth` the camera is on the object at once (`camera.x` right after this).
+    w.update_camera(0.0);
+    Ok(Value::Nil)
+}
+
+fn camera_stop(vm: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "camera.stop")?;
+    if let Some(id) = camera_node(vm, w, false)? {
+        set_camera_follow(w, id, None);
+    }
+    Ok(Value::Nil)
 }
 
 fn camera_limit(vm: &mut Vm<World>, w: &mut World, r: NativeRef) -> Result<Value, RuntimeError> {
@@ -794,7 +849,7 @@ fn read_numbers(w: &World, id: NodeId, full: &str) -> Option<Vec<f64>> {
         PropValue::Float(f) => Some(vec![f]),
         PropValue::Int(i) => Some(vec![i as f64]),
         PropValue::Pair([x, y]) => Some(vec![x, y]),
-        PropValue::Nil if full == "size" => Some(DEFAULT_OBJECT_SIZE.to_vec()),
+        PropValue::Nil if full == "size" => object.map(|o| o.effective_size().to_vec()),
         _ => None,
     }
 }
@@ -920,6 +975,10 @@ pub(crate) fn tween_hook(
     let ids = ids(w)?;
     let (id, full) = if r.part.is_none() && vm.native_class_name(r.class) == Some("camera") {
         let id = camera_node(vm, w, true)?.ok_or_else(|| err("no scene is running"))?;
+        if matches!(property.as_str(), "x" | "y") {
+            // A smooth move of the camera replaces following, like `camera.x = ...`.
+            set_camera_follow(w, id, None);
+        }
         (id, property.clone())
     } else {
         let id = node_of(w, r)?;
@@ -1215,10 +1274,8 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
     let camera = module_props!(NativeClassDesc::<World>::new("camera"), camera_get, camera_set;
         "x", "y", "zoom", "offset", "smooth")
     .property("limit", LockType::Any, camera_limit, None)
-    .method("follow", 1, Some(1), |_, _, _| {
-        Err(not_yet("camera.follow is", "M6"))
-    })
-    .method("stop", 0, Some(0), |_, _, _| Ok(Value::Nil))
+    .method("follow", 1, Some(1), camera_follow)
+    .method("stop", 0, Some(0), camera_stop)
     .method("reset", 0, Some(0), camera_reset);
     let later = NativeClassDesc::<World>::new;
     let audio = later("audio").hooks(NativeHooks {

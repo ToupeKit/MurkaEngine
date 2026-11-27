@@ -22,17 +22,19 @@ use std::fmt;
 use std::io;
 use std::rc::Rc;
 
-use murka_lang::{Diagnostic, SourceMap, render_diagnostics};
+use murka_lang::{Diagnostic, Severity, SourceMap, render_diagnostics};
 
 use crate::classdb::ClassRegistry;
-use crate::draw::{DrawColor, DrawHooks, DrawList, DrawSink, build_draw_list};
+use crate::draw::{DrawColor, DrawHooks, DrawList, DrawSink, build_draw_list, global_position};
 use crate::manifest::{GameDefaults, MANIFEST_FILE, Manifest};
 use crate::node::{NodeKind, ObjectData, Shape, TextData};
 use crate::scene::{InstantiateOptions, SceneError, SceneLibrary, instantiate};
 use crate::script::ScriptState;
+use crate::texture::TextureStore;
 use crate::tree::{NodeId, SceneRunId, SceneTree, TreeError};
 use crate::value::Color;
 use crate::vfs::{ResPath, Vfs};
+use crate::view::{CameraLimits, clamp_camera, fit};
 
 /// The longest frame time the loop accepts, in seconds.
 pub const MAX_FRAME_DT: f64 = 0.1;
@@ -76,6 +78,20 @@ impl GameSettings {
         }
     }
 }
+
+/// The screen the game is shown on (`screen` module, `engine-api.md` §6.9).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenInfo {
+    /// The surface (window or phone screen) in real pixels.
+    pub surface: [u32; 2],
+    /// The visible game area in game pixels (after the stretch mode).
+    pub visible: [f64; 2],
+    /// Physical dots per inch (from the device in M7; 160 is Android's baseline density).
+    pub dpi: f64,
+}
+
+/// The baseline density of `screen.dpi` until a platform reports the real one.
+pub const DEFAULT_DPI: f64 = 160.0;
 
 /// NaN and infinity become 0 (the engine never stores a non-finite number in a node).
 fn finite_or_zero(v: f64) -> f64 {
@@ -167,6 +183,9 @@ pub struct World {
     /// State of the MurkaPL bindings (identity of script objects, tweens, drawings, saves);
     /// empty and unused in a game without scripts.
     pub script: ScriptState,
+    /// Decoded pictures (`load.texture`, textures of objects placed in scenes).
+    pub textures: TextureStore,
+    pub screen: ScreenInfo,
     manifest: Manifest,
     vfs: Rc<dyn Vfs>,
     library: SceneLibrary,
@@ -265,6 +284,118 @@ impl World {
         }
     }
 
+    /// The surface changed size: recomputes the visible game area (`screen.width`/`height`).
+    pub fn set_surface_size(&mut self, width: u32, height: u32) {
+        let d = &self.manifest.display;
+        let view = fit([d.width, d.height], [width, height], d.stretch);
+        self.screen.surface = [width, height];
+        self.screen.visible = view.visible;
+    }
+
+    /// The device's density (M7; desktop keeps the default).
+    pub fn set_dpi(&mut self, dpi: f64) {
+        if dpi.is_finite() && dpi > 0.0 {
+            self.screen.dpi = dpi;
+        }
+    }
+
+    /// Decodes the texture of an object (if it has one that is not decoded yet) and records
+    /// its id and size. Objects without a texture lose their texture data.
+    pub fn resolve_texture(&mut self, id: NodeId) -> Result<(), String> {
+        let Some(o) = self.tree.get(id).and_then(|n| n.kind.object()) else {
+            return Ok(());
+        };
+        let path = match (&o.texture, o.texture_id) {
+            (Some(_), Some(_)) => return Ok(()),
+            (Some(path), None) => path.clone(),
+            (None, _) => {
+                if let Some(o) = self.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
+                    o.texture_id = None;
+                    o.texture_size = None;
+                }
+                return Ok(());
+            }
+        };
+        let info = self.textures.load(self.vfs.as_ref(), &path)?;
+        if let Some(o) = self.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
+            o.texture_id = Some(info.id);
+            o.texture_size = Some([f64::from(info.width), f64::from(info.height)]);
+        }
+        Ok(())
+    }
+
+    /// Decodes the textures that are set but not decoded yet (set through paths that cannot
+    /// decode, like `.mscn` values). A picture that cannot be decoded is reported once.
+    fn resolve_pending_textures(&mut self) {
+        let pending = self.tree.find_all(|_, n| {
+            n.kind
+                .object()
+                .is_some_and(|o| o.texture.is_some() && o.texture_id.is_none())
+        });
+        for id in pending {
+            let first_failure = self
+                .tree
+                .get(id)
+                .and_then(|n| n.kind.object())
+                .and_then(|o| o.texture.as_ref())
+                .is_some_and(|p| !self.textures.has_failed(p));
+            if let Err(message) = self.resolve_texture(id) {
+                if first_failure {
+                    self.warnings.push(format!("warning: {message}\n"));
+                }
+            }
+        }
+    }
+
+    /// The scene's camera: the first `Camera` node in tree order.
+    pub fn camera(&self) -> Option<NodeId> {
+        self.tree
+            .find_by_class(&self.registry, ClassRegistry::CAMERA)
+            .into_iter()
+            .next()
+    }
+
+    /// Moves the camera after the object it follows (`camera.follow`, with `smooth`,
+    /// `offset` and `limit`). A destroyed object stops the following. With `dt` 0 a smooth
+    /// camera stays where it is and an instant one snaps to its goal.
+    pub(crate) fn update_camera(&mut self, dt: f64) {
+        let Some(cam_id) = self.camera() else { return };
+        let Some(NodeKind::Camera(c)) = self.tree.get(cam_id).map(|n| &n.kind) else {
+            return;
+        };
+        let Some(target_id) = c.follow else { return };
+        let alive = self.tree.get(target_id).is_some_and(|n| n.is_in_tree());
+        let target = if alive {
+            global_position(&self.tree, target_id)
+        } else {
+            None
+        };
+        let visible = self.screen.visible;
+        let Some(NodeKind::Camera(c)) = self.tree.get_mut(cam_id).map(|n| &mut n.kind) else {
+            return;
+        };
+        let Some([tx, ty]) = target else {
+            c.follow = None;
+            return;
+        };
+        let goal = clamp_camera(
+            [tx + c.offset[0], ty + c.offset[1]],
+            c.zoom,
+            visible,
+            &camera_limits(c),
+        );
+        if c.smooth > 0.0 && c.smooth.is_finite() {
+            // `smooth` is about the seconds the camera needs to catch up: after that time
+            // 95% of the way is done (e^-3 ≈ 5%), independent of the frame rate.
+            let k = 1.0 - (-3.0 * dt / c.smooth).exp();
+            c.x += (goal[0] - c.x) * k;
+            c.y += (goal[1] - c.y) * k;
+        } else {
+            c.x = goal[0];
+            c.y = goal[1];
+        }
+    }
+
     /// Adds a detached node to the current scene (as the newest object, drawn on top).
     /// Returns the nodes that entered the tree, children first (for `ready()`).
     pub fn add_object(&mut self, id: NodeId) -> Result<Vec<NodeId>, EngineError> {
@@ -353,6 +484,15 @@ impl World {
         for c in children {
             self.tree.destroy(c);
         }
+    }
+}
+
+fn camera_limits(c: &crate::node::CameraData) -> CameraLimits {
+    CameraLimits {
+        left: c.limit_left,
+        right: c.limit_right,
+        top: c.limit_top,
+        bottom: c.limit_bottom,
     }
 }
 
@@ -454,7 +594,17 @@ impl Engine {
         let draw_list = DrawList {
             clear_color: DrawColor::from_color(manifest.rendering.clear_color, 1.0),
             design_size: [manifest.display.width, manifest.display.height],
+            stretch: manifest.display.stretch,
+            filter: manifest.rendering.default_filter,
             ..DrawList::default()
+        };
+        let screen = ScreenInfo {
+            surface: [manifest.display.width, manifest.display.height],
+            visible: [
+                f64::from(manifest.display.width),
+                f64::from(manifest.display.height),
+            ],
+            dpi: DEFAULT_DPI,
         };
         Engine {
             world: World {
@@ -462,6 +612,8 @@ impl Engine {
                 tree: SceneTree::new(),
                 game: GameSettings::from_defaults(&manifest.game),
                 script: ScriptState::default(),
+                textures: TextureStore::new(),
+                screen,
                 manifest,
                 vfs: Rc::from(vfs),
                 library: SceneLibrary::new(),
@@ -563,6 +715,20 @@ impl Engine {
             None => w.tree.create(name, NodeKind::Node)?,
         };
         let entered = w.tree.set_root(root)?;
+        // Pictures of placed objects are decoded now, so `ready()` sees their sizes.
+        for &id in &entered {
+            if let Err(message) = w.resolve_texture(id) {
+                if w.options.missing_resource == Severity::Error {
+                    let _ = w.tree.clear_root();
+                    let _ = w.tree.free_run(run);
+                    return Err(EngineError::Scene {
+                        scene: name.to_owned(),
+                        message: format!("{message}\n"),
+                    });
+                }
+                w.warnings.push(format!("warning: {message}\n"));
+            }
+        }
         w.current = Some(CurrentScene {
             name: name.to_owned(),
             run,
@@ -570,6 +736,9 @@ impl Engine {
             script: entry.script.clone(),
         });
         hooks.scene_started(&mut self.world, &entered);
+        // `camera.x`/`y` are right in the first `update` when the scene script follows an
+        // object (and then sets the offset, zoom or limits).
+        self.world.update_camera(0.0);
         Ok(())
     }
 
@@ -648,6 +817,10 @@ impl Engine {
         // 6. GC
         hooks.collect_garbage(&mut self.world);
 
+        // The camera follows after everything moved this frame.
+        self.world.update_camera(scaled_dt);
+        self.world.resolve_pending_textures();
+
         // 7. DRAW
         self.stats = FrameStats {
             dt,
@@ -662,6 +835,25 @@ impl Engine {
             &mut DrawAdapter(hooks),
             &mut self.draw_list,
         );
+        self.apply_camera_limits();
         Ok(&self.draw_list)
+    }
+
+    /// The camera never shows beyond `camera.limit` (also when it is not following).
+    fn apply_camera_limits(&mut self) {
+        let w = &self.world;
+        let Some(NodeKind::Camera(c)) = w.camera().and_then(|id| w.tree.get(id)).map(|n| &n.kind)
+        else {
+            return;
+        };
+        let view = &mut self.draw_list.camera;
+        let [x, y] = clamp_camera(
+            [f64::from(view.x), f64::from(view.y)],
+            f64::from(view.zoom),
+            w.screen.visible,
+            &camera_limits(c),
+        );
+        view.x = x as f32;
+        view.y = y as f32;
     }
 }

@@ -131,7 +131,7 @@ fn level_scene_instances_overrides_and_fixed_objects() {
         snap,
         "clear #1d1d26ff design 1280x720 camera (0, 0) zoom 1\n\
          world \"Floor\" rect at (0, -300) size (1280, 40) rot 0 round 0 #808080ff\n\
-         world \"Hero\" sprite \"sprites/player.png\" at (-200, 0) size (100, 100) rot 90 round 0 tscale 1 #ffffffff\n\
+         world \"Hero\" sprite \"sprites/player.png\" at (-200, 0) size (2, 2) rot 90 round 0 tscale 1 #ffffffff\n\
          world \"Hat\" rect at (-140, 0) size (40, 20) rot 90 round 0 #0000ffff\n\
          world \"Coin\" circle at (100, 0) r 15 #ffd700ff\n\
          fixed \"Score\" text \"Score: 0\" font default at (-560, 320) rot 0 scale 1 #ffffff80\n"
@@ -231,7 +231,7 @@ fn two_buttons_example() {
     assert_eq!(
         snapshot(&mut engine, &mut script),
         "clear #1d1d26ff design 720x1280 camera (0, 0) zoom 1\n\
-         world \"Player\" sprite \"sprites/player.jpg\" at (300, 300) size (100, 100) rot 0 round 0 tscale 1 #ffffffff\n\
+         world \"Player\" sprite \"sprites/player.jpg\" at (300, 300) size (8, 8) rot 0 round 0 tscale 1 #ffffffff\n\
          world \"InLeft\" rect at (-300, -100) size (100, 100) rot 0 round 0 #ffffffff\n\
          world \"InRight\" rect at (-150, -100) size (100, 100) rot 0 round 0 #ffffffff\n"
     );

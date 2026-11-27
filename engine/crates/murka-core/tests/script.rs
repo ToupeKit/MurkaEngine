@@ -42,7 +42,11 @@ fn project(files: &[(&str, &str)]) -> MemoryVfs {
         .unwrap()
         .with_file("other.murka", "")
         .unwrap()
-        .with_file("pic.png", "not decoded before M6")
+        // A real 2×2 PNG: pictures are decoded since M6.
+        .with_file(
+            "pic.png",
+            &include_bytes!("../../../tests/projects/scenes/sprites/player.png")[..],
+        )
         .unwrap();
     for (path, text) in files {
         vfs = vfs.with_file(path, *text).unwrap();
@@ -127,7 +131,7 @@ fn two_buttons_with_injected_holds() {
     assert_eq!(
         game.snapshot(),
         "clear #1d1d26ff design 720x1280 camera (0, 0) zoom 1\n\
-         world \"Player\" sprite \"sprites/player.jpg\" at (270, 300) size (100, 100) rot 0 \
+         world \"Player\" sprite \"sprites/player.jpg\" at (270, 300) size (8, 8) rot 0 \
          round 0 tscale 1 #ffffffff\n\
          world \"InLeft\" rect at (-300, -100) size (100, 100) rot 0 round 0 #ffffffff\n\
          world \"InRight\" rect at (-150, -100) size (100, 100) rot 0 round 0 #ffffffff\n"
@@ -373,7 +377,6 @@ fn later_milestones_say_so() {
         ("print(touch.x)\n", "M8"),
         ("print(device.model)\n", "M7"),
         ("create.Animation(\"Run\", \"a.png\")\n", "M12"),
-        ("camera.follow(\"A\")\n", "M6"),
     ] {
         let e = script_error(code, 0);
         assert!(
@@ -577,9 +580,13 @@ fn camera_module() {
     )]);
     frames(&mut game, 1);
     assert_eq!(out.contents(), "1.0\n50.0 -100.0\n");
+    // The limit wins over camera.x: at zoom 2 half of the 720 wide screen is 180 game
+    // pixels, so the center stays at -100 + 180 or more.
     assert!(
         game.snapshot()
-            .starts_with("clear #1d1d26ff design 720x1280 camera (50, 0) zoom 2\n")
+            .starts_with("clear #1d1d26ff design 720x1280 camera (80, 0) zoom 2\n"),
+        "{}",
+        game.snapshot()
     );
 }
 

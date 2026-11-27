@@ -63,9 +63,22 @@ fn headless_run_stops_at_a_script_error() {
     let stderr = text(&out.stderr);
     assert!(stderr.contains("main.murka:3:5: runtime error"), "{stderr}");
 
-    let out = murka(&["run", dir.to_str().unwrap()]);
+    // Without --headless the game opens a window (M6); with no display that fails cleanly
+    // (no window ever appears in tests). The game starts only once the window's surface
+    // exists (so the scene script sees the real screen size), so nothing runs.
+    let out = Command::new(env!("CARGO_BIN_EXE_murka"))
+        .args(["run", dir.to_str().unwrap()])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .output()
+        .expect("run murka");
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("--headless"));
+    assert_eq!(text(&out.stdout), "");
+    assert!(
+        text(&out.stderr).contains("cannot open a window"),
+        "{out:?}"
+    );
 }
 
 #[test]

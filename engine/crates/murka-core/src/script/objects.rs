@@ -9,8 +9,8 @@
 //! between script values and registry values.
 
 use murka_lang::{
-    LockType, NativeClassDesc, NativeClassId, NativeHandle, NativeHooks, NativeRef, RuntimeError,
-    Value, Vm,
+    LockType, NativeClassDesc, NativeClassId, NativeHandle, NativeHooks, NativeOp, NativeRef,
+    RuntimeError, Value, Vm,
 };
 
 use super::values::{check_not_drawing, destroyed, err, finite, number, to_property_data};
@@ -210,6 +210,13 @@ fn get_node_prop(
         "body" => return vm.new_native_part(ids.body, r, PART_BODY),
         "groundCheck" => return vm.new_native_part(ids.ground_check, r, PART_GROUND),
         "limit" => return vm.new_native_part(ids.camera_limit, r, PART_LIMIT),
+        "size" => {
+            // Without an explicit size: the texture's size, or 100×100.
+            if let Some(o) = kind.object() {
+                let [w, h] = o.effective_size();
+                return Ok(vm.new_list(vec![Value::Float(w), Value::Float(h)]));
+            }
+        }
         "animation" => return Err(not_yet("animations are", "M12")),
         "isGrounded" => return Err(not_yet("isGrounded needs physics, which is", "M10")),
         _ => {}
@@ -245,7 +252,12 @@ fn set_node_prop(
                 .get_mut(id)
                 .and_then(|n| n.kind.object_mut())
                 .ok_or_else(|| err("only objects have a texture"))?;
+            if object.texture != path {
+                object.texture_id = None;
+                object.texture_size = None;
+            }
             object.texture = path;
+            w.resolve_texture(id).map_err(err)?;
         }
         "font" => {
             let path = font_arg(vm, w, v)?;
@@ -518,6 +530,9 @@ pub(crate) fn texture_value(
     path: ResPath,
 ) -> Result<Value, RuntimeError> {
     let class = ids(w)?.texture;
+    // Decoded now, so a broken picture is an error of the `load.texture` line.
+    let vfs = w.vfs_rc();
+    w.textures.load(vfs.as_ref(), &path).map_err(err)?;
     let h = intern_path(&mut w.script.textures, path);
     vm.new_native_object(class, NativeHandle(h))
 }
@@ -562,6 +577,33 @@ fn texture_arg(vm: &Vm<World>, w: &World, v: Value) -> Result<Option<ResPath>, R
         "texture needs load.texture(...), got {}",
         vm.type_name(v)
     )))
+}
+
+/// `==` of textures: the same picture (`load.texture("a.png") == load.texture("a.png")`,
+/// `obj.texture == t`), whether the value comes from `load.texture` or is an object's
+/// `texture` part. Other operators and other operands keep the VM's behavior.
+fn texture_operator(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    op: NativeOp,
+    a: Value,
+    b: Value,
+) -> Result<Option<Value>, RuntimeError> {
+    if op != NativeOp::Eq {
+        return Ok(None);
+    }
+    let texture = ids(w)?.texture;
+    let is_texture = |v: Value| vm.native_ref(v).is_some_and(|r| r.class == texture);
+    if !(is_texture(a) && is_texture(b)) {
+        return Ok(None);
+    }
+    // A part of a destroyed object has no picture: not equal to anything (`==` never fails).
+    let picture = |v: Value| texture_arg(vm, w, v).ok().flatten();
+    let same = match (picture(a), picture(b)) {
+        (Some(pa), Some(pb)) => pa == pb,
+        _ => false,
+    };
+    Ok(Some(Value::Bool(same)))
 }
 
 fn font_arg(vm: &Vm<World>, w: &World, v: Value) -> Result<Option<ResPath>, RuntimeError> {
@@ -831,7 +873,11 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
     let camera = vm.register_native_class(camera)?;
 
     let texture = part_props!(NativeClassDesc::<World>::new("Texture");
-        "scale" => "texture.scale", "rounding" => "texture.rounding");
+        "scale" => "texture.scale", "rounding" => "texture.rounding")
+    .hooks(NativeHooks {
+        operator: Some(texture_operator),
+        ..NativeHooks::default()
+    });
     let texture = vm.register_native_class(texture)?;
     let font = vm.register_native_class(NativeClassDesc::<World>::new("Font"))?;
     let color = NativeClassDesc::<World>::new("Color")

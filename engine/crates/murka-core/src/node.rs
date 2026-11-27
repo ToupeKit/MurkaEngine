@@ -7,6 +7,8 @@
 //! two agree for every property.
 
 use crate::classdb::{ClassId, ClassRegistry, PropValue};
+use crate::texture::TextureId;
+use crate::tree::NodeId;
 use crate::value::Color;
 use crate::vfs::ResPath;
 
@@ -78,6 +80,11 @@ pub struct ObjectData {
     pub body_can_rotate: bool,
     pub ground_check_distance: f64,
     pub ground_check_angle: f64,
+    /// The decoded `texture` (not a property: filled from the texture store when the
+    /// texture is set or the scene starts, see `World::resolve_texture`).
+    pub texture_id: Option<TextureId>,
+    /// The size of the decoded texture in pixels, the default `size` of the object.
+    pub texture_size: Option<[f64; 2]>,
 }
 
 /// The size of an object without an explicit size or texture (`engine-api.md` §5.1).
@@ -106,7 +113,18 @@ impl Default for ObjectData {
             body_can_rotate: true,
             ground_check_distance: 2.0,
             ground_check_angle: 45.0,
+            texture_id: None,
+            texture_size: None,
         }
+    }
+}
+
+impl ObjectData {
+    /// `size`, or else the texture's size, or else 100×100 (`engine-api.md` §5.1).
+    pub fn effective_size(&self) -> [f64; 2] {
+        self.size
+            .or(self.texture_size)
+            .unwrap_or(DEFAULT_OBJECT_SIZE)
     }
 }
 
@@ -130,6 +148,8 @@ pub struct CameraData {
     pub limit_right: Option<f64>,
     pub limit_top: Option<f64>,
     pub limit_bottom: Option<f64>,
+    /// `camera.follow(...)`: the object the camera follows (not a property).
+    pub follow: Option<NodeId>,
 }
 
 impl Default for CameraData {
@@ -144,6 +164,7 @@ impl Default for CameraData {
             limit_right: None,
             limit_top: None,
             limit_bottom: None,
+            follow: None,
         }
     }
 }
@@ -356,7 +377,15 @@ impl NodeKind {
                 };
                 o.color = c;
             }
-            "texture" => o.texture = opt_res(value)?,
+            "texture" => {
+                let texture = opt_res(value)?;
+                if texture != o.texture {
+                    // Decoded again by the world (the node cannot read files).
+                    o.texture_id = None;
+                    o.texture_size = None;
+                }
+                o.texture = texture;
+            }
             "texture.scale" => o.texture_scale = float(&value)?,
             "texture.rounding" => o.texture_rounding = float(&value)?,
             "rounding" => o.rounding = float(&value)?,

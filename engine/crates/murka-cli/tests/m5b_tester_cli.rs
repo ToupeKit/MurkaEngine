@@ -142,9 +142,16 @@ fn unknown_option_and_missing_directory_are_usage_errors_not_panics() {
 }
 
 #[test]
-fn run_without_headless_says_it_is_not_available() {
+fn run_without_headless_and_without_a_display_fails_cleanly() {
     let d = project("window", &[("main.murka", "print(1)\n")]);
-    let out = murka(&["run", s(&d)]);
+    // A window since M6; without any display it cannot open, and says so.
+    let out = Command::new(env!("CARGO_BIN_EXE_murka"))
+        .args(["run", s(&d)])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .output()
+        .expect("run murka");
     assert_ne!(out.status.code(), Some(0));
     assert!(!text(&out.stderr).contains("panicked"));
 }
