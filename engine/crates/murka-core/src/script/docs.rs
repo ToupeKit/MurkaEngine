@@ -147,9 +147,14 @@ pub(crate) static DOCS: &[Doc] = &[
     Doc::function(
         "create.Animation",
         "create.Animation(name, picture, ...)",
-        "a frame animation (M12)",
+        "a frame animation: a name for a list of pictures",
         "create.Animation(\"CatRun\", \"cat1.png\", \"cat2.png\")",
-    ),
+    )
+    .notes(&[
+        "then play it on an object: Player.animation.play(\"CatRun\", 12, true)",
+        "the pictures are loaded at once: a missing file is an error of this line",
+    ])
+    .aliases(&["animation", "Anim", "anim", "AnimatedSprite", "SpriteAnimation", "Frames"]),
     Doc::function(
         "create.Scene",
         "create.Scene(name)",
@@ -274,7 +279,7 @@ pub(crate) static DOCS: &[Doc] = &[
         "a saved value, or the default",
         "var best = load.data(\"Record\", 0)",
     )
-    .aliases(&["load", "get"]),
+    .aliases(&["load", "get", "read", "saved"]),
     Doc::function(
         "load.scene",
         "load.scene(name)",
@@ -293,7 +298,7 @@ pub(crate) static DOCS: &[Doc] = &[
         "stores a value under the key",
         "save.data(\"Record\", score)",
     )
-    .aliases(&["save", "set", "store"]),
+    .aliases(&["save", "set", "store", "write", "put"]),
     Doc::function(
         "save.delete",
         "save.delete(key)",
@@ -320,7 +325,7 @@ pub(crate) static DOCS: &[Doc] = &[
         "goes to another scene",
         "scene.switch(\"Level2\")",
     )
-    .aliases(&["go", "change", "open", "goto"]),
+    .aliases(&["go", "change", "open", "goto", "set", "changeScene", "switchTo", "start"]),
     Doc::function(
         "scene.reload",
         "scene.reload()",
@@ -333,7 +338,9 @@ pub(crate) static DOCS: &[Doc] = &[
         "scene.preload(name)",
         "prepares a scene so switching is fast",
         "scene.preload(\"Level2\")",
-    ),
+    )
+    .notes(&["it only prepares: scene.switch(\"Level2\") goes there"])
+    .aliases(&["prepare", "prefetch", "cache"]),
     Doc::function(
         "scene.unload",
         "scene.unload(name)",
@@ -390,7 +397,9 @@ pub(crate) static DOCS: &[Doc] = &[
         "game.restart()",
         "starts the game again from the main scene",
         "game.restart",
-    ),
+    )
+    .notes(&["global variables start again; saved values stay"])
+    .aliases(&["reset", "restartGame", "newGame"]),
     Doc::function("game.exit", "game.exit()", "closes the game", "game.exit")
         .aliases(&["quit", "close"]),
     // ---- screen, device, hardware ------------------------------------------------------
@@ -841,10 +850,65 @@ pub(crate) static DOCS: &[Doc] = &[
     .notes(&["distance: pixels below the object (default 2); angle: the steepest ground in degrees (default 45)"]),
     Doc::property(
         "GameObject.animation",
-        "obj.animation.play(name)",
-        "frame animations (M12)",
-        "Player.animation.play(\"Run\")",
-    ),
+        "obj.animation.play(name, fps = 12, loop = true)",
+        "plays a frame animation made with create.Animation",
+        "Player.animation.play(\"CatRun\", 12, true)",
+    )
+    .notes(&["also: .stop, .pause, .resume, .speed, .loop, .name"])
+    .aliases(&["anim", "animator", "sprite", "frames", "animations"]),
+    // ---- the animation part (M12) ------------------------------------------------------
+    Doc::method(
+        "Animation.play",
+        "obj.animation.play(name, fps = 12, loop = true)",
+        "starts the animation at its first frame",
+        "Player.animation.play(\"CatRun\", 12, true)",
+    )
+    .notes(&["make it first: create.Animation(\"CatRun\", \"cat1.png\", \"cat2.png\")"])
+    .aliases(&["start", "run", "begin", "playAnimation"]),
+    Doc::method(
+        "Animation.stop",
+        "obj.animation.stop()",
+        "stops and shows the first frame",
+        "Player.animation.stop",
+    )
+    .aliases(&["end", "halt", "reset"]),
+    Doc::method(
+        "Animation.pause",
+        "obj.animation.pause()",
+        "freezes on the current frame",
+        "Player.animation.pause",
+    )
+    .aliases(&["freeze", "hold"]),
+    Doc::method(
+        "Animation.resume",
+        "obj.animation.resume()",
+        "goes on after pause",
+        "Player.animation.resume",
+    )
+    .aliases(&["unpause", "continue", "unfreeze"]),
+    Doc::property(
+        "Animation.speed",
+        "obj.animation.speed = framesPerSecond",
+        "how fast the frames change (default 12)",
+        "Player.animation.speed = 12",
+    )
+    .notes(&["0 freezes it; it can change smoothly: Player.animation.speed.smooth = 0, 1"])
+    .aliases(&["fps", "rate", "frameRate", "framerate", "frameTime"]),
+    Doc::property(
+        "Animation.loop",
+        "obj.animation.loop = true / false",
+        "true: starts again after the last frame; false: stops on it",
+        "Player.animation.loop = false",
+    )
+    .aliases(&["looping", "repeat", "loops", "isLooping"]),
+    Doc::property(
+        "Animation.name",
+        "obj.animation.name",
+        "the playing animation, or nil",
+        "if Player.animation.name != \"CatRun\" then Player.animation.play(\"CatRun\") end",
+    )
+    .notes(&["nil after stop and after a play-once animation ended"])
+    .aliases(&["current", "playing", "isPlaying", "currentAnimation"]),
     Doc::property(
         "GameObject.isGrounded",
         "obj.isGrounded",
@@ -2277,5 +2341,189 @@ pub(crate) static DOCS: &[Doc] = &[
         "sound.volume.smooth = percent, seconds",
         "fade with Music.volume.smooth = 0, 2",
         "Music.volume.smooth = 0, 2",
+    ),
+    // ---- M12: animations, saves, scenes ------------------------------------------------
+    Doc::mistake(
+        "mistake.create.animation",
+        "create.Animation(name, picture, ...)",
+        "Animation is written with a capital A: create.Animation(...)",
+        "create.Animation(\"CatRun\", \"cat1.png\", \"cat2.png\")",
+    ),
+    Doc::mistake(
+        "mistake.create.AnimatedSprite",
+        "create.Animation(name, picture, ...)",
+        "make the animation with create.Animation, then play it on any object",
+        "create.Animation(\"CatRun\", \"cat1.png\", \"cat2.png\")",
+    )
+    .notes(&["Player.animation.play(\"CatRun\", 12, true)"]),
+    Doc::mistake(
+        "mistake.create.Sprite",
+        "create.Square(name, x, y, width, height)",
+        "every object can show a picture: make a square and set its texture",
+        "create.Square(\"Cat\", 0, 0, 64, 64).texture = load.texture(\"cat.png\")",
+    ),
+    Doc::mistake(
+        "mistake.load.animation",
+        "create.Animation(name, picture, ...)",
+        "animations are made with create.Animation(name, pictures...)",
+        "create.Animation(\"CatRun\", \"cat1.png\", \"cat2.png\")",
+    ),
+    Doc::mistake(
+        "mistake.load.Animation",
+        "create.Animation(name, picture, ...)",
+        "animations are made with create.Animation(name, pictures...)",
+        "create.Animation(\"CatRun\", \"cat1.png\", \"cat2.png\")",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.play",
+        "obj.animation.play(name, fps = 12, loop = true)",
+        "animations play through obj.animation: Player.animation.play(\"CatRun\")",
+        "Player.animation.play(\"CatRun\", 12, true)",
+    )
+    .notes(&["sounds play with audio.play(\"Jump\")"]),
+    Doc::mistake(
+        "mistake.GameObject.playAnimation",
+        "obj.animation.play(name, fps = 12, loop = true)",
+        "animations play through obj.animation: Player.animation.play(\"CatRun\")",
+        "Player.animation.play(\"CatRun\", 12, true)",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.stopAnimation",
+        "obj.animation.stop",
+        "animations stop through obj.animation: Player.animation.stop",
+        "Player.animation.stop",
+    )
+    .notes(&["Player.animation.pause freezes on the current frame"]),
+    Doc::mistake(
+        "mistake.GameObject.pauseAnimation",
+        "obj.animation.pause",
+        "animations pause through obj.animation: Player.animation.pause",
+        "Player.animation.pause",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.resumeAnimation",
+        "obj.animation.resume",
+        "a paused animation goes on with obj.animation.resume",
+        "Player.animation.resume",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.animate",
+        "obj.animation.play(name, fps = 12, loop = true)",
+        "animations play through obj.animation: Player.animation.play(\"CatRun\")",
+        "Player.animation.play(\"CatRun\", 12, true)",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.anim",
+        "obj.animation.play(name, fps = 12, loop = true)",
+        "the part is called animation: Player.animation.play(\"CatRun\")",
+        "Player.animation.play(\"CatRun\", 12, true)",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.animator",
+        "obj.animation.play(name, fps = 12, loop = true)",
+        "the part is called animation: Player.animation.play(\"CatRun\")",
+        "Player.animation.play(\"CatRun\", 12, true)",
+    ),
+    Doc::mistake(
+        "mistake.Animation.start",
+        "obj.animation.play(name, fps = 12, loop = true)",
+        "an animation starts with play: Player.animation.play(\"CatRun\")",
+        "Player.animation.play(\"CatRun\", 12, true)",
+    ),
+    Doc::mistake(
+        "mistake.Animation.set",
+        "obj.animation.play(name, fps = 12, loop = true)",
+        "an animation starts with play: Player.animation.play(\"CatRun\")",
+        "Player.animation.play(\"CatRun\", 12, true)",
+    ),
+    Doc::mistake(
+        "mistake.Animation.frame",
+        "obj.animation.play(name, fps = 12, loop = true)",
+        "frames change by themselves; for one still picture set obj.texture",
+        "Player.texture = load.texture(\"cat_idle.png\")",
+    ),
+    Doc::mistake(
+        "mistake.Animation.fps",
+        "obj.animation.speed = framesPerSecond",
+        "the frame rate is animation.speed",
+        "Player.animation.speed = 12",
+    ),
+    Doc::mistake(
+        "mistake.Animation.looping",
+        "obj.animation.loop = true / false",
+        "it is animation.loop",
+        "Player.animation.loop = false",
+    ),
+    Doc::mistake(
+        "mistake.save.load",
+        "load.data(key, default = nil)",
+        "saved values are read with load.data(key)",
+        "var best = load.data(\"Record\", 0)",
+    ),
+    Doc::mistake(
+        "mistake.save.get",
+        "load.data(key, default = nil)",
+        "saved values are read with load.data(key)",
+        "var best = load.data(\"Record\", 0)",
+    ),
+    Doc::mistake(
+        "mistake.save.read",
+        "load.data(key, default = nil)",
+        "saved values are read with load.data(key)",
+        "var best = load.data(\"Record\", 0)",
+    ),
+    Doc::mistake(
+        "mistake.save.game",
+        "save.all()",
+        "save.all() saves every global variable; save.data(key, value) saves one value",
+        "save.data(\"Record\", score)",
+    ),
+    Doc::mistake(
+        "mistake.load.save",
+        "load.data(key, default = nil)",
+        "saved values are read with load.data(key)",
+        "var best = load.data(\"Record\", 0)",
+    ),
+    Doc::mistake(
+        "mistake.load.value",
+        "load.data(key, default = nil)",
+        "saved values are read with load.data(key)",
+        "var best = load.data(\"Record\", 0)",
+    ),
+    Doc::mistake(
+        "mistake.load.all",
+        "load.data(key, default = nil)",
+        "read each saved value with load.data(key); globals saved by save.all() too",
+        "var best = load.data(\"Record\", 0)",
+    ),
+    Doc::mistake(
+        "mistake.name.Save",
+        "save.data(key, value)",
+        "the module is lowercase: save.data(key, value), load.data(key)",
+        "save.data(\"Record\", score)",
+    ),
+    Doc::mistake(
+        "mistake.name.Scene",
+        "scene.switch(name)",
+        "the module is lowercase: scene.switch(\"Level2\")",
+        "scene.switch(\"Level2\")",
+    ),
+    Doc::mistake(
+        "mistake.scene.next",
+        "scene.switch(name)",
+        "scenes have names: scene.switch(\"Level2\")",
+        "scene.switch(\"Level2\")",
+    ),
+    Doc::mistake(
+        "mistake.scene.restart",
+        "scene.reload()",
+        "scene.reload starts this scene again; game.restart starts the whole game again",
+        "scene.reload()",
+    ),
+    Doc::mistake(
+        "mistake.game.reload",
+        "game.restart()",
+        "the whole game starts again with game.restart; one scene with scene.reload",
+        "game.restart",
     ),
 ];

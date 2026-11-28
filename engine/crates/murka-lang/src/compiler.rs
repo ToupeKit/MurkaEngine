@@ -2017,28 +2017,43 @@ impl Compiler<'_> {
         let Some(check) = self.resolver.env().host().literal_args.get(&key).cloned() else {
             return;
         };
-        let Some(ExprKind::Str(text)) = check
-            .arg
-            .checked_sub(1)
-            .and_then(|i| args.get(i))
-            .map(|a| &a.kind)
-        else {
+        let Some(first) = check.arg.checked_sub(1) else {
             return;
         };
-        if !self.means_prelude(path[0]) {
+        let last = if check.rest {
+            args.len()
+        } else {
+            first.saturating_add(1).min(args.len())
+        };
+        if first >= last || !self.means_prelude(path[0]) {
             return;
         }
-        let Some((message, extra)) = (check.check)(text) else {
-            return;
-        };
-        let docs = &self.resolver.env().host().docs;
-        let mut hints = docs
-            .get(&key)
-            .map(|d| crate::docs::call_hints(docs, d, false, None))
-            .unwrap_or_default();
-        hints.extend(extra);
-        hints.truncate(crate::docs::MAX_HINT_LINES);
-        self.error_hints(span, message, hints);
+        let mut texts: Vec<&str> = Vec::new();
+        for arg in &args[first..last] {
+            match &arg.kind {
+                ExprKind::Str(text) => texts.push(text),
+                ExprKind::List(items) if check.lists => {
+                    texts.extend(items.iter().filter_map(|item| match &item.kind {
+                        ExprKind::Str(text) => Some(text.as_str()),
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        for text in texts {
+            let Some((message, extra)) = (check.check)(text) else {
+                continue;
+            };
+            let docs = &self.resolver.env().host().docs;
+            let mut hints = docs
+                .get(&key)
+                .map(|d| crate::docs::call_hints(docs, d, false, None))
+                .unwrap_or_default();
+            hints.extend(extra);
+            hints.truncate(crate::docs::MAX_HINT_LINES);
+            self.error_hints(span, message, hints);
+        }
     }
 
     /// `random(1, 6)`: a module is not a function.

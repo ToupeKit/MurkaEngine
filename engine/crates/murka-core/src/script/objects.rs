@@ -37,6 +37,8 @@ pub(crate) const PART_LIMIT: u32 = 5;
 pub(crate) const PART_MODULE_LIMIT: u32 = 6;
 /// `obj.isTouching`: callable (`isTouching("Name")`) with a `class` method.
 pub(crate) const PART_TOUCHING: u32 = 7;
+/// `obj.animation` (M12).
+pub(crate) const PART_ANIMATION: u32 = 8;
 
 pub(crate) fn ids(w: &World) -> Result<NativeIds, RuntimeError> {
     w.script
@@ -226,7 +228,7 @@ fn get_node_prop(
                 return Ok(vm.new_list(vec![Value::Float(w), Value::Float(h)]));
             }
         }
-        "animation" => return Err(not_yet("animations are", "M12")),
+        "animation" => return super::anim::part(vm, w, r),
         "isGrounded" => return Ok(Value::Bool(w.physics.is_grounded(&w.tree, id))),
         "isTouching" => return vm.new_native_part(ids.is_touching, r, PART_TOUCHING),
         _ => {}
@@ -269,6 +271,7 @@ fn set_node_prop(
                 object.texture_size = None;
             }
             object.texture = path;
+            super::anim::texture_set(w, id);
             w.resolve_texture(id).map_err(err)?;
         }
         "font" => {
@@ -1209,12 +1212,21 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
     let game_object = props!(NativeClassDesc::<World>::new("GameObject");
         "name", "x", "y", "xy", "rotation", "scale", "size", "alpha", "color", "texture",
         "rounding", "shape", "fixed", "type", "gravity");
-    let game_object = read_only!(game_object;
-        "body", "groundCheck", "animation", "isGrounded", "isTouching")
-    .method("move", 2, Some(2), object_move)
-    .method("jump", 1, Some(1), object_jump)
-    .constructor(construct_node)
-    .hooks(node_hooks);
+    let game_object = read_only!(game_object; "body", "groundCheck", "isGrounded", "isTouching")
+        .property(
+            "animation",
+            LockType::Any,
+            |vm, w, r| get_node_prop(vm, w, r, "animation"),
+            Some(|_, w, r, _| {
+                let id = node_of(w, r)?;
+                let name = w.tree.name_any(id).unwrap_or("obj").to_owned();
+                Err(super::anim::set_error(&name))
+            }),
+        )
+        .method("move", 2, Some(2), object_move)
+        .method("jump", 1, Some(1), object_jump)
+        .constructor(construct_node)
+        .hooks(node_hooks);
     let game_object = vm.register_native_class(game_object)?;
     let text = props!(NativeClassDesc::<World>::new("Text").parent(game_object); "text", "font");
     let text = vm.register_native_class(text)?;
@@ -1371,6 +1383,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
             .method("Circle", 4, Some(4), modules::shape_circle),
     )?;
     let sound = vm.register_native_class(super::sound::sound_class())?;
+    let animation = vm.register_native_class(super::anim::animation_class())?;
     Ok(NativeIds {
         game_object,
         text,
@@ -1388,6 +1401,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         class_factory,
         shape_factory,
         sound,
+        animation,
     })
 }
 

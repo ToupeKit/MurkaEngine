@@ -1496,12 +1496,9 @@ fn many_objects_and_name_lookups_stay_fast() {
 
 #[test]
 fn stubs_for_later_milestones_say_which_milestone() {
-    // (`jump` and the other physics stubs became real in M10, sounds in M11.)
-    let src = "create.Square(\"A\", 0, 0, 1, 1)\nprint(A.animation)\n";
+    // (`jump` and the other physics stubs became real in M10, sounds in M11, animations in
+    // M12: tests/m12_runtime.rs.)
+    let src = "create.Square(\"A\", 0, 0, 1, 1)\nprint(A.animation, A.animation.name)\n";
     let mut r = run(src);
-    let e = r.err(1);
-    assert!(
-        e.contains("not available yet") && e.contains("M12"),
-        "{src}: {e}"
-    );
+    assert_eq!(r.out(1), "<Animation> nil\n");
 }

@@ -6,6 +6,8 @@ use murka_lang::BufferSink;
 
 const DT: f64 = 1.0 / 60.0;
 
+const PNG: &[u8] = include_bytes!("../../../tests/projects/scenes/sprites/player.png");
+
 const MANIFEST: &str = "mproj 1\nname = \"T\"\npackage = \"com.example.t\"\nmainScene = \"Main\"\n\
     scenes = {Main: {script: res(\"main.murka\")}, Menu: {script: res(\"e.murka\")}, \
     Level1: {script: res(\"e.murka\")}, Level2: {script: res(\"e.murka\")}}\n";
@@ -29,6 +31,7 @@ create.Square(\"PlayButton\", 0, 0, 50, 50)\n\
 create.Circle(\"Ball\", 0, 0, 25)\n\
 create.Text(\"Score\", 0, 300, 1, RGB(255, 255, 255), \"Score: 0\")\n\
 load.audio(\"Music\", \"music.wav\")\nload.audio(\"Jump\", \"music.wav\")\n\
+create.Animation(\"CatRun\", \"cat1.png\", \"cat2.png\")\n\
 var score = 5\nvar lives = 3\nglobal hp = 100\nvar items = [\"key\", \"Bat\", \"a\"]\n\
 var enemies = [\"a\"]\nvar stats = {hp: 1}\nvar names = [\"a\", \"b\"]\nvar scores = [3, 1]\n\
 var file = \"a.png\"\nvar line = \"a:b\"\nvar name = \"Enemy_1\"\nvar answer = \" x \"\n\
@@ -41,6 +44,11 @@ fn open(main: &str) -> Game {
         .with_file("main.murka", main)
         .unwrap()
         .with_file("e.murka", "")
+        .unwrap()
+        // Frames for the animation examples (M12).
+        .with_file("cat1.png", PNG)
+        .unwrap()
+        .with_file("cat2.png", PNG)
         .unwrap()
         // A real sound for the `Music.*` examples (M11).
         .with_file(
@@ -80,7 +88,6 @@ fn run(main: &str, tap: bool) -> Result<(), String> {
 fn is_asset_error(text: &str) -> bool {
     text.contains("there is no file")
         || text.contains("sounds are not available")
-        || text.contains("animations are not available yet")
         || text.contains("needs physics, which is not available yet")
         // the example needs a texture / a finger / an `other` object that the test lacks
         || text.contains("has no texture")
@@ -212,13 +219,15 @@ fn documented_arity_matches_the_natives() {
             format!("Player.{m}")
         } else if let Some(m) = d.name.strip_prefix("Sound.") {
             format!("Music.{m}")
+        } else if let Some(m) = d.name.strip_prefix("Animation.") {
+            format!("Player.animation.{m}")
         } else if let Some(m) = d.name.strip_prefix("isTouching.") {
             format!("Player.isTouching.{m}")
         } else if d.name.starts_with("Texture.")
             || d.name == "create.Scene"
             || d.name == "wait"
             || d.name == "input"
-            // two usages in one line / not implemented yet (M12)
+            // two usages in one line / variadic with a file per argument
             || d.name == "range"
             || d.name == "create.Animation"
         {

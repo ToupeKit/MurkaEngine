@@ -377,7 +377,7 @@ one set from HEX (inside, every color is RGBA). [M6]
 | `isTouching(name)`, `isTouching.class(name)` | `Player.isTouching("platform")` | §10 | M10 (done) |
 | `isGrounded` | `Player.isGrounded` | §10 | M10 (done) |
 | `groundCheck.distance`, `.angle` | `Player.groundCheck.angle = 45` | §10 | M10 (done) |
-| `animation` | `Player.animation.play(...)` | §12 | M12 |
+| `animation` | `Player.animation.play(...)` | §12 | M12 (done) |
 
 Objects are drawn in creation order (newer on top), objects with `fixed = true` above all others.
 
@@ -690,7 +690,8 @@ For the coder: the resolver turns `Assign(Field(Field(obj, p), "smooth"), values
 `Field(<implicit self member p>, "smooth")`) into an AST `Tween { object, property, values }`
 statement, compiled as a call of a host built-in `tween(obj, "p", [targets], seconds)`. The VM knows
 nothing about tweens. A `.smooth` target whose base is not a property access is a compile error
-(`smooth works on object properties only`). [syntax M4.5, tween system M12]
+(`smooth works on object properties only`). [syntax M4.5, tween system M5–M11, checked for every
+property and `animation.speed` added in M12, §22.8]
 
 ---
 
@@ -876,7 +877,8 @@ func update(dt)
 end
 ```
 
-(`animation.name`: the playing animation, `nil` if none.) [M12]
+(`animation.name`: the playing animation, `nil` if none.) [M12: built, device checks pending;
+details in §22.8]
 
 ---
 
@@ -927,7 +929,8 @@ save.all()                                 # every global variable (E9)
   (and when the game is paused or closed) (`ARCHITECTURE.md` §12).
 - `save.all()` (E9) saves every `global` variable (§15.4) under its own name;
   `load.data("score")` then reads one back. Globals whose value cannot be saved (an object, a
-  function) are skipped with a warning in the log. [M12]
+  function) are skipped with a warning in the log. [M5; checked in M12: the file is read back
+  after the game was closed, §22.8]
 
 ---
 
@@ -1081,6 +1084,13 @@ end
 ```
 
 `game.paused` skips steps 2–4 except `hold`; `game.timeScale` scales the `dt` of steps 2–4.
+
+Objects with a physics body are **drawn** between their positions of the last two physics
+steps (render interpolation, `ARCHITECTURE.md` §8.3), so they move evenly even when a frame
+has no step or two. Scripts always read the real values (`Ball.x` is where physics put it,
+up to one step ahead of the picture); setting `x`, `y` or `rotation` puts the object there at
+once (no sliding). `camera.follow` follows where the object is drawn, so `camera.x`/`y`
+can differ from the object's real position by up to one step.
 
 ---
 
@@ -1248,7 +1258,8 @@ Choices made while connecting MurkaPL to the headless engine, where this documen
   physics step while pressed; `event.touch` is `nil`; no hit testing. Handlers run for the
   oldest object of the name.
 - **Stubs**: `jump`, `isTouching`, `isGrounded` (M10), `load.audio`/`audio` (M11, in since
-  M11, §22.7), `device`/`hardware` (M7) and `create.Animation`/`obj.animation` (M12) raise "... not
+  M11, §22.7), `device`/`hardware` (M7) and `create.Animation`/`obj.animation` (in since M12,
+  §22.8) raise "... not
   available yet (Mx)" (`camera.follow` works since M6); `move(dx, dy)` moves without
   collisions until M10; the `camera` module works on the scene's first `Camera` node (one is
   added when a script sets something). (Physics is in since M10, §22.6.)
@@ -1613,6 +1624,58 @@ by the user):
   `audio.X` for a sound that was not loaded says "there is no sound named 'X'" with "did you
   mean" and how to load it. A sound named like one of these words (`load.audio("mute", ...)`)
   is that sound.
+
+## 22.8 Implementation notes (M12: animation, saves, scenes)
+
+Choices made for frame animations, saves and scenes, where this document left a gap (the
+simplest option; to be confirmed by the user):
+
+- **`create.Animation(name, frames...)`** takes one or more picture paths (also a list:
+  `create.Animation("Run", ["a.png", "b.png"])`). Every picture is decoded at once, so a
+  missing or broken file is an error of that line, and `murka check` reports every literal
+  frame path that is not a project file. Animations live for the whole game run: scene
+  switches and `game.restart` keep them (like loaded sounds); making a name again replaces it.
+  `create.Animation` returns `nil`.
+- **`obj.animation.play(name, fps = 12, loop = true)`** starts at the first frame and shows
+  it at once (the line after `play` sees the new `texture` and, for an object without a
+  `size`, the picture's size). `fps` and `loop` are optional: left out, the object keeps its
+  `animation.speed` (default 12) and `animation.loop` (default `true`), so
+  `Player.animation.speed = 8` before `play("Run")` works. **Playing the animation that
+  already plays (or is paused) does not go back to the first frame**: it only takes the new
+  speed and loop and goes on, so calling `play` every frame from `update` is fine.
+- **`stop`** shows the first frame and `name` becomes `nil`; **`pause`** freezes on the
+  current frame (`name` stays); **`resume`** goes on after `pause` only (after `stop`, use
+  `play`). A play-once animation (`loop = false`) stays on its last frame and its `name`
+  becomes `nil`, so `if Player.animation.name == nil` tells that it ended.
+- **`speed`** is frames per second, a finite number, 0 or more (0 freezes it); out of range
+  (also NaN and infinity) it is a run-time error in the editor and desktop runs and the
+  nearest allowed value in exported games (infinity: the largest speed; also for the `fps` of
+  `play`). It can change smoothly (`Player.animation.speed.smooth = 0, 1`).
+  Animations follow `game.timeScale` and stop while `game.paused`, like smooth changes.
+- **Setting `texture`** stops the animation (`name` is `nil`); the object shows the new
+  picture. An animation is not a property: `.mscn` files do not store it and
+  `Player.animation = "CatRun"` is an error that shows `Player.animation.play(...)`.
+- **Wrong names.** `animation.start`, `animation.fps`, `create.animation`, `load.animation`,
+  `Player.play(...)`, `Player.anim`, `save.load`, `save.get`, `load.save`, `scene.next`,
+  `scene.restart`, `game.reload`, ... are errors that show the MurkaPL way; a name that is no
+  animation says "there is no animation named 'X'" with "did you mean" or how to make one;
+  `play("Run", "12")` says to write the number without quotes. A scene name that does not
+  exist (`scene.switch("Levle2")`, also `preload` and `unload`) says "did you mean" or lists
+  the scenes. `.smooth` on a plain variable (`score.smooth = 5, 1`) or a typo of it
+  (`Player.x.smoth`) shows how smooth changes are written.
+- **Saves.** `murka run` in a window keeps saves in
+  `$XDG_DATA_HOME/murkaengine/saves/<package>/save.msav` (`~/.local/share/...`), as
+  `ARCHITECTURE.md` §12 says; `--save-dir` chooses another folder; `--headless` and
+  `--screenshot` runs keep saves in memory unless `--save-dir` is given. On Android the
+  player keeps them in the app's `filesDir/saves/`. The file is written at the end of every
+  frame that changed a value (temporary file, `fsync`, rename), when the app is paused and
+  when it closes. A damaged save file is kept: before the first new write it is renamed to
+  `save.msav.broken-<n>`, and the warning in the log says so.
+- **`scene.preload(name)`** reads the scene's `.mscn` and decodes the pictures and fonts of
+  its objects; the objects themselves are made when the scene starts (a scene always starts
+  fresh, E7). A scene without a file has nothing to prepare (its script is compiled when the
+  game starts). Leaving a scene ends its objects, their animations, smooth changes, waits and
+  physics bodies; sounds, globals, loaded animations and preloaded pictures stay.
 
 ## 23. Rejected alternatives
 

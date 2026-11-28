@@ -1,0 +1,23 @@
+# Strings inside f-string braces: the same quote (Python 3.12) or that quote escaped.
+var saved = {"best": 7, "name": "Murka"}
+func data(key, default)
+    if key in saved then
+        return saved[key]
+    end
+    return default
+end
+print(f"Record: {data("best", 0)}")       # expect: Record: 7
+print(f"Record: {data(\"best\", 0)}")     # expect: Record: 7
+print(f"Missing: {data(\"nope\", 0)}")    # expect: Missing: 0
+print(f'Name: {data('name', "?")}')       # expect: Name: Murka
+print(f'Name: {data(\'name\', "?")}')     # expect: Name: Murka
+print(f"{saved["name"]} / {saved[\"name\"]}")    # expect: Murka / Murka
+print(f"{"}"} {\"{\"} {\"a\tb\"}")    # expect: } { a	b
+print(f"{ {"k": [1, {"n": 2}]}["k"][1]["n"] }")    # expect: 2
+print(f"{ {\"k\": \"v\"} }")    # expect: {"k": "v"}
+print(f"{f"in {data("best", 0) + 1}"}!")    # expect: in 8!
+print(f"{"a" + f"{\"b\"}" + 'c'}")    # expect: abc
+print(f"""multi {data(\"best\", 0)}
+{data("name", "")}""")
+# expect: multi 7
+# expect: Murka

@@ -214,7 +214,7 @@ impl Host {
     /// framebuffer. Always draws, because `GLSurfaceView` swaps after every call.
     pub fn draw_frame(&mut self, now: Instant) -> FrameStatus {
         self.check_thread();
-        let dt = self.clock.tick(now);
+        let dt = self.clock.tick_paced(now, self.player.fps_limit());
         self.pacer.frame_started(now, self.player.fps_limit());
         if self.started && !self.stopped && !self.paused {
             let result = self.player.update(dt);

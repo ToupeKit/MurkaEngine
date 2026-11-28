@@ -149,11 +149,14 @@ fn two_buttons_with_injected_holds() {
     frames(&mut game, 3);
     // The release frame runs no hold: the press frames moved 4 steps.
     near(x_of(&game, "Player"), 270.0);
-    // 18 frames of falling (it is dynamic and nothing holds it up since M10).
+    // 18 frames of falling (it is dynamic and nothing holds it up since M10). Physics
+    // objects are drawn between their last two steps (render interpolation): with frames
+    // of exactly one step the drawing shows the pose before the last step (17 steps of
+    // falling), while scripts see the real one.
     assert_eq!(
         game.snapshot(),
         "clear #1d1d26ff design 720x1280 camera (0, 0) zoom 1\n\
-         world \"Player\" sprite \"sprites/player.jpg\" at (270, 255.288) size (8, 8) rot 0 \
+         world \"Player\" sprite \"sprites/player.jpg\" at (270, 260.085) size (8, 8) rot 0 \
          round 0 tscale 1 #ffffffff\n\
          world \"InLeft\" rect at (-300, -100) size (100, 100) rot 0 round 0 #ffffffff\n\
          world \"InRight\" rect at (-150, -100) size (100, 100) rot 0 round 0 #ffffffff\n"
@@ -391,8 +394,9 @@ fn create_square_with_a_square_class_is_unclear() {
 fn later_milestones_say_so() {
     // (`jump` and `isGrounded` work since M10: tests/m10_physics.rs; sounds since M11:
     // tests/m11_audio.rs.)
+    // (Animations work since M12: tests/m12_runtime.rs.)
     let e = script_error("create.Animation(\"Run\", \"a.png\")\n", 0);
-    assert!(e.contains("not available yet (M12)"), "{e}");
+    assert!(e.contains("there is no file 'a.png'"), "{e}");
     let e = script_error("scene.load(\"Other\")\n", 0);
     assert!(e.contains("scene.preload"), "{e}");
 }

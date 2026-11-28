@@ -69,6 +69,9 @@ Usage:
                                engine's frame loop); print shows on stdout, errors
                                on stderr; --snapshot prints the last frame's
                                DrawList; saves stay in memory unless --save-dir
+  --save-dir DIR               where save.data keeps the save file; a window run
+                               uses $XDG_DATA_HOME/murkaengine/saves/<package>/
+                               (~/.local/share/...) without it
   --input FILE                 (any run) scripted touches and keys, one per line:
                                '<frame> down|move|up|tap X Y [FINGER]',
                                '<frame> cancel', '<frame> key NAME'; frames count
@@ -570,6 +573,55 @@ fn game_config(o: &RunOptions) -> GameConfig {
     }
 }
 
+/// `$XDG_DATA_HOME/murkaengine/saves/<package>/` (`~/.local/share/...` without it), where
+/// window runs keep their saves. `None` (saves in memory) without a home directory. The
+/// folder name is [`save_folder_name`], so the path never leaves the saves folder.
+fn default_save_dir(package: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let base = match var("XDG_DATA_HOME").filter(|v| Path::new(v).is_absolute()) {
+        Some(data) => PathBuf::from(data),
+        None => PathBuf::from(var("HOME").filter(|h| !h.is_empty())?)
+            .join(".local")
+            .join("share"),
+    };
+    Some(
+        base.join("murkaengine")
+            .join("saves")
+            .join(save_folder_name(package)),
+    )
+}
+
+/// The save folder of a package: a plain package (`com.example.cat`: ASCII letters, digits,
+/// `.`, `_`, `-`, not starting with `.`) is used as is; any other (`игра`, `a/b`, `..`) keeps its safe characters
+/// and gets a hash of the whole name (`a_b-1f2e...`), so different packages never share
+/// saves and the name is the same in every run. An empty package is `default`.
+fn save_folder_name(package: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    if package.is_empty() {
+        return "default".to_owned();
+    }
+    if !package.starts_with('.') && package.chars().all(safe) {
+        return package.to_owned();
+    }
+    let kept: String = package
+        .chars()
+        .map(|c| if safe(c) { c } else { '_' })
+        .collect();
+    // No leading dots (no hidden folder, never `..`); a short readable part.
+    let kept: String = kept.trim_start_matches('.').chars().take(40).collect();
+    let kept = if kept.is_empty() { "package" } else { &kept };
+    format!("{kept}-{:016x}", fnv1a64(package.as_bytes()))
+}
+
+/// 64-bit FNV-1a: a hash that never changes between runs, platforms or Rust versions.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 fn open_vfs(dir: &Path) -> Option<DirVfs> {
     match DirVfs::new(dir) {
         Ok(vfs) => Some(vfs),
@@ -634,6 +686,12 @@ fn run_game(o: &RunOptions) -> ExitCode {
     let Some(mut player) = open_player(o) else {
         return ExitCode::FAILURE;
     };
+    // A game played in a window keeps its saves between runs (`ARCHITECTURE.md` §12).
+    if o.save_dir.is_none() {
+        let package = player.game().world().manifest().package.clone();
+        let dir = default_save_dir(&package, |k: &str| std::env::var_os(k));
+        player.game_mut().set_save_dir(dir);
+    }
     // Sound only in a window: `--headless` and `--screenshot` keep the null output.
     let _audio = audio::start(&mut player);
     window::run(
@@ -1105,5 +1163,99 @@ mod tests {
             Err(MurkaError::Runtime(e)) => assert_eq!(e.trace[0].loc.line, 2),
             other => panic!("expected a runtime error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn window_saves_go_to_the_data_folder_of_the_package() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| OsString::from(v))
+            }
+        };
+        let home = env(&[("HOME", "/home/u")]);
+        assert_eq!(
+            default_save_dir("com.example.cat", home),
+            Some(PathBuf::from(
+                "/home/u/.local/share/murkaengine/saves/com.example.cat"
+            ))
+        );
+        let xdg = env(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/data")]);
+        assert_eq!(
+            default_save_dir("a.b", xdg),
+            Some(PathBuf::from("/data/murkaengine/saves/a.b"))
+        );
+        // A relative XDG_DATA_HOME is ignored (the XDG rule); odd packages stay inside.
+        let relative = env(&[("HOME", "/h"), ("XDG_DATA_HOME", "rel")]);
+        assert_eq!(
+            default_save_dir("../../etc", relative),
+            Some(PathBuf::from(format!(
+                "/h/.local/share/murkaengine/saves/{}",
+                save_folder_name("../../etc")
+            )))
+        );
+        assert_eq!(default_save_dir("", env(&[])), None);
+    }
+
+    #[test]
+    fn save_folders_are_safe_stable_and_distinct() {
+        assert_eq!(save_folder_name("com.example.cat"), "com.example.cat");
+        assert_eq!(save_folder_name(""), "default");
+        // FNV-1a of the whole name: the same in every run and on every platform.
+        assert_eq!(save_folder_name("a"), "a");
+        assert_eq!(
+            save_folder_name("ä"),
+            format!("_-{:016x}", fnv1a64("ä".as_bytes()))
+        );
+        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
+        let odd = [
+            "игра",
+            "игра2",
+            "кот",
+            "日本",
+            "😀",
+            "a b",
+            "a/b",
+            "a\\b",
+            "a:b",
+            "..",
+            ".",
+            "...",
+            "../../etc",
+            "/etc",
+            "a/../..",
+            "com.пример.кот",
+            "com.example.кот",
+            "\0",
+            "\n",
+            ".hidden",
+            "-",
+            "a_b",
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for package in odd {
+            let name = save_folder_name(package);
+            assert_eq!(name, save_folder_name(package), "{package:?}");
+            assert!(seen.insert(name.clone()), "{package:?} shares {name}");
+            assert!(
+                !name.is_empty() && !name.starts_with('.'),
+                "{package:?}: {name}"
+            );
+            assert!(name.len() <= 64, "{package:?}: {name}");
+            assert!(
+                name.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+                "{package:?}: {name}"
+            );
+            // One plain path component inside the saves folder.
+            let path = Path::new("/saves").join(&name);
+            assert_eq!(path.parent(), Some(Path::new("/saves")), "{package:?}");
+            assert_eq!(path.components().count(), 3, "{package:?}: {name}");
+        }
+        assert!(save_folder_name("игра").starts_with("_"));
+        assert!(save_folder_name("com.example.кот").starts_with("com.example.___-"));
     }
 }

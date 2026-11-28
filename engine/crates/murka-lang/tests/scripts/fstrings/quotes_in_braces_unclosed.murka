@@ -1,0 +1,1 @@
+print(f"Record: {data("best", 0)")    # expect-error: unterminated '{' in f-string: close it with '}'

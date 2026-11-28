@@ -9,6 +9,7 @@
 //! Order (`engine-api.md` §5.1, §6.6): world objects in tree order, each followed by its own
 //! `draw()` output; then the scene's drawings; then `fixed` objects; then `fixed` drawings.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::manifest::{Stretch, TextureFilter};
@@ -334,21 +335,74 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
     }
 }
 
+/// Where some objects are drawn instead of their own `x`, `y` and `rotation` (in their
+/// parent's space): physics objects between their last two fixed steps (render
+/// interpolation, `crate::physics::ScenePhysics::shown_poses`). Scripts never see these.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RenderPoses {
+    poses: HashMap<NodeId, [f64; 3]>,
+}
+
+impl RenderPoses {
+    /// No object is drawn anywhere but at its own values.
+    pub fn none() -> RenderPoses {
+        RenderPoses::default()
+    }
+
+    /// Draws `id` at local `x`, `y`, `rotation`.
+    pub fn insert(&mut self, id: NodeId, pose: [f64; 3]) {
+        self.poses.insert(id, pose);
+    }
+
+    pub fn get(&self, id: NodeId) -> Option<[f64; 3]> {
+        self.poses.get(&id).copied()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.poses.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.poses.len()
+    }
+
+    /// The transform an object is drawn with in its parent's space.
+    fn xform(&self, id: NodeId, o: &ObjectData) -> Xform {
+        let mut xf = Xform::of(o);
+        if let Some([x, y, rotation]) = self.get(id) {
+            xf.x = x;
+            xf.y = y;
+            xf.rotation = rotation;
+        }
+        xf
+    }
+}
+
 /// The position of an object in the world (through the transforms of the objects it is a
 /// child of), or `None` if it is not an object.
 pub fn global_position(tree: &SceneTree, id: NodeId) -> Option<[f64; 2]> {
     global_xform(tree, id).map(|xf| [xf.x, xf.y])
 }
 
+/// Where an object is drawn in the world with `poses` (see [`RenderPoses`]).
+pub fn shown_position(tree: &SceneTree, id: NodeId, poses: &RenderPoses) -> Option<[f64; 2]> {
+    shown_xform(tree, id, poses).map(|xf| [xf.x, xf.y])
+}
+
 /// The transform of an object in the world (through the objects it is a child of).
 pub(crate) fn global_xform(tree: &SceneTree, id: NodeId) -> Option<Xform> {
-    let own = Xform::of(tree.get(id)?.kind.object()?);
+    shown_xform(tree, id, &RenderPoses::none())
+}
+
+/// [`global_xform`] with the objects of `poses` where they are drawn.
+pub(crate) fn shown_xform(tree: &SceneTree, id: NodeId, poses: &RenderPoses) -> Option<Xform> {
+    let own = poses.xform(id, tree.get(id)?.kind.object()?);
     let mut chain = vec![own];
     let mut parent = tree.get(id).and_then(|n| n.parent());
     while let Some(p) = parent {
         let node = tree.get(p)?;
         if let Some(o) = node.kind.object() {
-            chain.push(Xform::of(o));
+            chain.push(poses.xform(p, o));
         }
         parent = node.parent();
     }
@@ -362,6 +416,17 @@ pub(crate) fn global_xform(tree: &SceneTree, id: NodeId) -> Option<Xform> {
 
 /// Builds the frame's items from the tree (`list`'s header fields are left as they are).
 pub fn build_draw_list(tree: &SceneTree, hooks: &mut dyn DrawHooks, list: &mut DrawList) {
+    build_draw_list_with(tree, hooks, list, &RenderPoses::none());
+}
+
+/// [`build_draw_list`] with the objects of `poses` drawn where `poses` says (their
+/// children move with them).
+pub fn build_draw_list_with(
+    tree: &SceneTree,
+    hooks: &mut dyn DrawHooks,
+    list: &mut DrawList,
+    poses: &RenderPoses,
+) {
     let mut world = Vec::new();
     let mut fixed_objects = Vec::new();
     let mut fixed_drawings = Vec::new();
@@ -379,7 +444,7 @@ pub fn build_draw_list(tree: &SceneTree, hooks: &mut dyn DrawHooks, list: &mut D
         let mut xf = parent_xf;
         match &node.kind {
             NodeKind::GameObject(o) | NodeKind::Text(o, _) => {
-                xf = parent_xf.then(Xform::of(o));
+                xf = parent_xf.then(poses.xform(id, o));
                 let target = if o.fixed {
                     &mut fixed_objects
                 } else {

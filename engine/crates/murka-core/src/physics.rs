@@ -22,6 +22,14 @@
 //!   walls, no crushed or launched objects): a kinematic object stops there, a dynamic one
 //!   slides along it; both push loose dynamic objects. Objects without a body (and static
 //!   ones) move at once.
+//! - **Drawn between steps.** Physics moves objects only in fixed steps, while frames come
+//!   at their own (and uneven) times: a frame may run no step or two. So every body keeps
+//!   its object's local pose from before and after the last step, and the frame is drawn
+//!   in between, `accumulator / fixed_dt` of the way ([`ScenePhysics::shown_poses`], render
+//!   interpolation). Only drawing (and the camera following an object) uses that; scripts
+//!   always see the real values. An object whose values changed since the step (a script
+//!   put it somewhere, a smooth change runs) is drawn where it really is, so a teleport is
+//!   never smeared; the next step starts from there.
 //! - **Events.** Contact begin events of each step become pairs of objects
 //!   ([`ScenePhysics::take_collisions`]) for the `collision` handlers.
 //!
@@ -34,7 +42,7 @@ use murka_physics::{
     Body, BodyKind, BodySettings, DebugLine, Geometry, PhysicsWorld, ShapeSettings, WorldSettings,
 };
 
-use crate::draw::{Xform, global_xform};
+use crate::draw::{RenderPoses, Xform, global_xform};
 use crate::node::{BodyShape, BodyType, ObjectData, Shape};
 use crate::tree::{NodeId, SceneTree};
 
@@ -88,6 +96,24 @@ impl Pose {
     }
 }
 
+/// An object's own `x`, `y` and `rotation` (in its parent's space).
+type Local = [f64; 3];
+
+fn local_of(tree: &SceneTree, id: NodeId) -> Option<Local> {
+    let o = tree.get(id)?.kind.object()?;
+    Some([o.x, o.y, o.rotation])
+}
+
+/// `a` to `b`, `t` of the way; the rotation turns the short way round (an object that
+/// crossed 180° is not spun back through 0°).
+fn lerp_local(a: Local, b: Local, t: f64) -> Local {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + wrap180(b[2] - a[2]) * t,
+    ]
+}
+
 /// What a body is made from; a change rebuilds that part of the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BodyConfig {
@@ -120,6 +146,10 @@ struct BodyEntry {
     pose: Pose,
     /// `move(dx, dy)` still to do in the next step (pixels).
     pending: [f64; 2],
+    /// The object's local pose before and after the last step (`None` before the first
+    /// step), for drawing between them.
+    before_step: Option<Local>,
+    after_step: Option<Local>,
 }
 
 /// The axes whose speed a `move` set for one step, and their speed before it.
@@ -152,6 +182,8 @@ pub struct ScenePhysics {
     pub debug_draw: bool,
     /// The world could not be made (reported once).
     failure: Option<String>,
+    /// How far the frame is drawn from the last step's start to its end (0..=1).
+    render_alpha: f64,
 }
 
 impl std::fmt::Debug for ScenePhysics {
@@ -260,6 +292,7 @@ impl ScenePhysics {
             collisions: Vec::new(),
             debug_draw: false,
             failure: None,
+            render_alpha: 1.0,
         }
     }
 
@@ -414,6 +447,8 @@ impl ScenePhysics {
                 config,
                 pose,
                 pending: [0.0, 0.0],
+                before_step: None,
+                after_step: None,
             },
         );
         true
@@ -509,6 +544,11 @@ impl ScenePhysics {
             w.set_velocity(entry.body, v);
             self.overrides.push(Override { node: id, previous });
         }
+        // Where every object starts this step from (after the sync, so a teleport in
+        // `physicsUpdate` starts the drawn movement at the new place, not before it).
+        for (&id, entry) in self.bodies.iter_mut() {
+            entry.before_step = local_of(tree, id);
+        }
         w.step(dt);
         for o in std::mem::take(&mut self.overrides) {
             let Some(entry) = self.bodies.get(&o.node) else {
@@ -574,6 +614,9 @@ impl ScenePhysics {
                 entry.pose = Pose::of(xf);
             }
         }
+        for (&id, entry) in self.bodies.iter_mut() {
+            entry.after_step = local_of(tree, id);
+        }
         // New contacts → pairs of objects, the older object first.
         let begins = w.contact_begins().to_vec();
         for pair in begins {
@@ -591,6 +634,51 @@ impl ScenePhysics {
             };
             self.collisions.push(pair);
         }
+    }
+
+    /// How far between the last step's start and end frames are drawn: the time left in the
+    /// accumulator over the step time (the engine sets it after the fixed steps).
+    pub fn set_render_alpha(&mut self, alpha: f64) {
+        self.render_alpha = if alpha.is_finite() {
+            alpha.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+    }
+
+    pub fn render_alpha(&self) -> f64 {
+        self.render_alpha
+    }
+
+    /// Every object is drawn where it really is until it moves in the next step (pause).
+    pub fn snap(&mut self) {
+        for entry in self.bodies.values_mut() {
+            entry.before_step = entry.after_step;
+        }
+    }
+
+    /// Where an object with a body is drawn (local `x`, `y`, `rotation`), when that is not
+    /// its own values: between its poses before and after the last step. `None` when it
+    /// did not move in that step or its values changed since (a script moved it: it is
+    /// drawn there, not smeared).
+    pub fn shown_local(&self, tree: &SceneTree, id: NodeId) -> Option<[f64; 3]> {
+        let entry = self.bodies.get(&id)?;
+        let (before, after) = (entry.before_step?, entry.after_step?);
+        if before == after || local_of(tree, id)? != after {
+            return None;
+        }
+        Some(lerp_local(before, after, self.render_alpha))
+    }
+
+    /// [`ScenePhysics::shown_local`] of every object that has one (for the draw list).
+    pub fn shown_poses(&self, tree: &SceneTree) -> RenderPoses {
+        let mut poses = RenderPoses::none();
+        for &id in self.bodies.keys() {
+            if let Some(pose) = self.shown_local(tree, id) {
+                poses.insert(id, pose);
+            }
+        }
+        poses
     }
 
     /// The pairs of objects that started touching in the last step.
@@ -889,6 +977,19 @@ mod tests {
         assert_eq!(wrap180(-190.0), 170.0);
         assert_eq!(wrap180(720.0), 0.0);
         assert_eq!(wrap180(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn lerp_takes_the_short_way_round() {
+        assert_eq!(
+            lerp_local([0.0, 10.0, 0.0], [10.0, 20.0, 90.0], 0.25),
+            [2.5, 12.5, 22.5]
+        );
+        // 170° → 190° (= -170°): through 180°, not back through 0°.
+        let r = lerp_local([0.0, 0.0, 170.0], [0.0, 0.0, -170.0], 0.5)[2];
+        assert!((r - 180.0).abs() < 1e-9);
+        let r = lerp_local([0.0, 0.0, 350.0], [0.0, 0.0, 370.0], 0.5)[2];
+        assert!((r - 360.0).abs() < 1e-9);
     }
 
     #[test]

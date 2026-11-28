@@ -255,6 +255,7 @@ dt = min(real_dt, 0.1 s)                       # no giant steps after a pause or
                  dispatch contact and sensor events to scripts (callback names: pending)
                  accumulator -= fixed_dt
              if max_steps was hit: drop the remaining accumulator (slow down, don't spiral)
+             render alpha = accumulator / fixed_dt (render interpolation, §8.3)
 
 3. ANIMATE   advance AnimatedSprite frames, tweens and timers (fire their events)
 
@@ -265,7 +266,11 @@ dt = min(real_dt, 0.1 s)                       # no giant steps after a pause or
 
 6. GC        vm.collect_garbage_if_needed()
 
-7. DRAW      compute global transforms; walk visible nodes; built-in nodes emit commands;
+   (paused: every body is drawn where it is, prev = curr; then the camera follows
+    the drawn position of its target)
+
+7. DRAW      compute global transforms (bodies: lerp(prev, curr, alpha), §8.3); walk
+             visible nodes; built-in nodes emit commands;
              nodes whose script defines draw() get it called with a draw context
              (immediate mode: commands are rebuilt every frame); sort by
              (canvas layer, z_index, tree order) → DrawList
@@ -582,7 +587,29 @@ same with and without the loss (GL 3.3 and GL ES 3.0).
   each step (Box2D v3 does not call back during the step) and delivered to scripts in step 2 of the
   frame. Queries (ray cast, overlap) are exposed through the engine API later.
 - **Fixed timestep**: 60 Hz default, 4 sub-steps, single-threaded Box2D (`workerCount = 1`) in v1.
-  Render interpolation for high refresh rate displays (90/120 Hz) is a later improvement.
+- **Render interpolation** (always on, no switch): frames come at uneven times (a 60 Hz game
+  measures 15/18.4 ms frames on a 120 Hz phone), so a frame runs 0, 1 or 2 fixed steps and
+  bodies drawn at the last step's pose stutter. Each body therefore keeps its node's local
+  pose (`x`, `y`, `rotation`) from just before Box2D's step (after `physicsUpdate` and the
+  sync, so a teleport there starts the step at the new place) and just after the write-back.
+  The DRAW phase shows it at `lerp(prev, curr, alpha)`, `alpha = accumulator / fixed_dt`,
+  rotation the short way round (`draw::RenderPoses`, `ScenePhysics::shown_poses`); children
+  move with their parent's drawn transform. The drawing trails the simulation by one fixed
+  step (constant, so it looks even; at exactly one step per frame, as in headless runs, the
+  pose before the last step is drawn). It is render-only: scripts, touches, collisions
+  and the debug outlines use the real values. A node whose pose no longer equals `curr`
+  (a script set `x`/`y`/`rotation`, a smooth change runs, it was reparented) is drawn at its
+  real values, so teleports and respawns snap; new bodies, a new scene (`physics.reset`)
+  and `game.restart` have no `prev`; while paused `prev = curr` (no wobble, resumes from
+  there). The followed object of `camera.follow` is followed at its drawn position, so it
+  does not shake against the camera (`camera.x`/`y` therefore follow the drawn position).
+  Bodies moved per frame in `update` (assigning `x`) are already smooth and unaffected;
+  `move()` called in `update` still lands in whole steps (use `physicsUpdate` for that).
+- **Frame time snapping** (`murka-runtime::FrameClock::tick_paced`, used by the Android
+  host and the desktop window): with `game.fpsLimit` set, a measured frame time within 20%
+  of the period counts as exactly one period; the difference is kept and paid out once it
+  reaches half a period, so game time never drifts from real time. Frames paced on the
+  `FramePacer` grid are shown evenly, so this removes wake-up noise from `dt`.
 - **Debug draw**: `b2World_Draw` callbacks fill a debug `DrawList` layer, toggled by
   `murka run --debug-physics` and an editor run option.
 - **Implemented (M10)** (details and gap decisions: `engine-api.md` §22.6):
@@ -856,7 +883,12 @@ categories, and SAF covers the need.
   - editor run: `filesDir/run-saves/<project id>/` of the editor app, so test runs don't mix with
     other projects (a "clear saves" button in the editor);
   - desktop: `$XDG_DATA_HOME/murkaengine/saves/<package>/` (default `~/.local/share/...`), or
-    `--save-dir`.
+    `--save-dir` (implemented in M12 for window runs; `--headless`/`--screenshot` keep saves in
+    memory unless `--save-dir`). A package that is not plain ASCII (`игра`, `a/b`) gets the
+    folder `<its safe characters>-<FNV-1a hash of the full name>`, so such games never share
+    saves and the folder stays inside `saves/`.
+  - a damaged `save.msav` is renamed to `save.msav.broken-<n>` before the first new write (the
+    warning in the log names that file); a run that only reads leaves it as it is.
 - Script API names: draft in `docs/engine-api.md` §14 (`save.data`, `load.data`, `save.delete`,
   `save.all`). Writes requested by scripts are flushed at the end of the frame.
 
@@ -1238,7 +1270,7 @@ has a concrete demo or test.
 | M9 | **Text** (built; device checks pending): fontdue, glyph atlas, `Text` objects, `load.font`, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
 | M10 | **Physics** (built; device checks pending): `murka-box2d-sys` on all three targets, `murka-physics`, body types on `GameObject`, automatic rectangle shapes (circles for `create.Circle`), rounding, gravity percent, `jump`, `move` with collisions, `isTouching`, `isGrounded`/`groundCheck`, `collision` handlers, fixed-step sync, debug draw. (Exact texture outlines: right after v1, decision E10.) | Platformer example (jump on platforms) on device (both ABIs); headless physics tests. |
 | M11 | **Audio** (built; device checks pending): decoders, mixer, music streaming, cpal and AAudio backends, `load.audio`, `audio` module, named sounds. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |
-| M12 | **Animation (v1 scope: frame animations via `create.Animation`/`obj.animation`, `.smooth` tweens; no keyframe tracks), saves (`save`/`load.data`), scene switching and preloading, `game.restart`.** | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |
+| M12 | **Animation** (built; device checks pending) **(v1 scope: frame animations via `create.Animation`/`obj.animation`, `.smooth` tweens; no keyframe tracks), saves (`save`/`load.data`), scene switching and preloading, `game.restart`.** Example `examples/catgame`; details in `engine-api.md` §22.8. | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |
 | M13 | **Editor skeleton** (Compose M3): project registry and new-project dialog (name, extension, orientation, storage backend), `ProjectStorage` with internal and shared-folder (SAF) backends + run-mirror sync, project zip import/export, file browser, asset import, code editor with diagnostics from Rust, run in `:game` process with error screen, log console. | Create one internal and one shared-folder project on the phone, write a script, run it, see errors with line numbers; export a project to zip and import it back. |
 | M14 | **Scene editor**: node tree view, add/remove/reorder nodes, inspector from the class registry (incl. locked script fields), Rust-owned scene document with undo/redo, `.mscn` save. | Build the example game's scene entirely on the phone. |
 | M15 | **Export**: player template in editor assets, asset injection, manifest/icon patch, alignment (incl. 16 KB `.so`), v2/v3 signing, keystore management, license notices. | An exported APK installs and runs on a device without the editor. **Version 1.** |
@@ -1277,7 +1309,7 @@ follow them. Ids `D2`–`D17` are used for references from other sections and do
 | D11 | Project storage on Android | The user **chooses per project**: app-internal storage or a user-visible shared folder (SAF). Zip **import and export exist for both**. | §11.4 |
 | D12 | Application IDs | Editor: **`com.kbs.murkaengine`**. Player template: **`com.kbs.murkaengine.player`** (placeholder replaced by export with the game's package name). | §13.1, §13.4 |
 | D13 | Default font | **Noto Sans (SIL OFL 1.1)**, shipped as a separate file. | §7.4, §17 |
-| D14 | Animations in v1 | **`AnimatedSprite` + tweens + timers.** Keyframe tracks after v1. | §19 (M12) |
+| D14 | Animations in v1 | **`AnimatedSprite` + tweens + timers.** Keyframe tracks after v1. Implemented (M12) as the `animation` part of every object (no separate node type: `create.Animation` + `obj.animation.play`), `.smooth` and `wait`. | §19 (M12), `engine-api.md` §12, §22.8 |
 | D15 | Editor scope in v1 | **Tree, inspector, code editor, run, export.** Visual drag-and-drop viewport right after v1. | §19 |
 | D16 | New project screen setup | The **new-project dialog asks for the orientation**: portrait → 720×1280, landscape → 1280×720; stretch mode **`expand`**. | §11.3, `mscn.md` §8.1 |
 | D17 | Script distribution | Exported games ship **script source in v1**; `.mbc` bytecode later. | §13.4, `murkapl.md` §27 |

@@ -273,7 +273,7 @@ impl App {
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         if !self.stopped {
             let now = Instant::now();
-            let dt = self.clock.tick(now);
+            let dt = self.clock.tick_paced(now, self.player.fps_limit());
             self.pacer.frame_started(now, self.player.fps_limit());
             self.options
                 .input

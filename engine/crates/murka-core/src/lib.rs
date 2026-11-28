@@ -13,8 +13,10 @@
 //! (PNG/JPEG decoding and the texture store) and [`view`] (stretch modes, camera limits).
 //! M8: [`input`] (touches, keys, hit testing). M9: [`text`] (fonts, layout, glyph atlas).
 //! M10: [`physics`] (the Box2D world of a scene, bodies of objects, `move`/`jump`).
-//! M11: [`audio`] (loaded sounds, volumes, fades, the mixer's controller).
+//! M11: [`audio`] (loaded sounds, volumes, fades, the mixer's controller). M12:
+//! [`animation`] (frame animations).
 
+pub mod animation;
 pub mod audio;
 pub mod classdb;
 pub mod draw;

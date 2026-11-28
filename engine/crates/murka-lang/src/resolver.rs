@@ -92,6 +92,10 @@ pub struct HostInfo {
 pub struct LiteralArgCheck {
     /// Which argument, from 1.
     pub arg: usize,
+    /// Also every argument after `arg` (variadic calls: the frames of an animation).
+    pub rest: bool,
+    /// Also the texts inside a list literal argument (`create.Animation("Run", ["a.png"])`).
+    pub lists: bool,
     /// The literal's text → the error message and the hint lines shown after the call's
     /// usage, or `None` when the value is fine.
     pub check: Rc<LiteralCheckFn>,
@@ -107,7 +111,22 @@ impl LiteralArgCheck {
     ) -> Self {
         LiteralArgCheck {
             arg,
+            rest: false,
+            lists: false,
             check: Rc::new(check),
+        }
+    }
+
+    /// Checks argument `arg` and every argument after it.
+    pub fn and_rest(self) -> Self {
+        LiteralArgCheck { rest: true, ..self }
+    }
+
+    /// Also checks the texts inside a list literal given as one of the checked arguments.
+    pub fn and_lists(self) -> Self {
+        LiteralArgCheck {
+            lists: true,
+            ..self
         }
     }
 }
@@ -116,6 +135,8 @@ impl std::fmt::Debug for LiteralArgCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiteralArgCheck")
             .field("arg", &self.arg)
+            .field("rest", &self.rest)
+            .field("lists", &self.lists)
             .finish_non_exhaustive()
     }
 }

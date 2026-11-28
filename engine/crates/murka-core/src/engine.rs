@@ -14,6 +14,10 @@
 //!   spiralling).
 //! - `game.timeScale` scales the time of phases 2–4 (fixed steps happen more or less often,
 //!   each with the same fixed `dt`; `update` gets `dt * timeScale`).
+//! - Objects with a body are drawn between their poses before and after the last fixed
+//!   step, `accumulator / fixed_dt` of the way (render interpolation, `crate::physics`), so
+//!   they move evenly although a frame may run no step or two. Scripts see the real
+//!   values; a camera that follows an object follows where it is drawn.
 //! - `game.paused` skips phases 2–4 except the `hold` handlers: while paused the fixed-step
 //!   clock runs on unscaled real time and each step only runs `hold`, so a "resume" button
 //!   held down keeps working at the same rate.
@@ -24,11 +28,12 @@ use std::rc::Rc;
 
 use murka_lang::{Diagnostic, Severity, SourceMap, render_diagnostics};
 
+use crate::animation::AnimationLibrary;
 use crate::audio::AudioState;
 use crate::classdb::ClassRegistry;
 use crate::draw::{
-    DrawCmd, DrawColor, DrawHooks, DrawItem, DrawList, DrawSink, Space, build_draw_list,
-    global_position,
+    DrawCmd, DrawColor, DrawHooks, DrawItem, DrawList, DrawSink, Space, build_draw_list_with,
+    shown_position,
 };
 use crate::input::{InputState, ViewMapping};
 use crate::manifest::{GameDefaults, MANIFEST_FILE, Manifest};
@@ -224,6 +229,8 @@ pub struct World {
     pub physics: ScenePhysics,
     /// Loaded sounds, volumes and the mixer's controller (`audio` module, M11).
     pub audio: AudioState,
+    /// Frame animations made with `create.Animation` (M12), for the whole game run.
+    pub animations: AnimationLibrary,
     manifest: Manifest,
     vfs: Rc<dyn Vfs>,
     library: SceneLibrary,
@@ -300,21 +307,103 @@ impl World {
         self.exit_requested
     }
 
-    /// `scene.preload(name)`: parses the scene's file now so the switch is faster.
+    /// `scene.preload(name)`: parses the scene's file and decodes the pictures and fonts of
+    /// its objects now, so the switch is faster (`engine-api.md` §15.2). The objects
+    /// themselves are made fresh when the scene starts (a scene always starts fresh, E7).
+    /// A picture or font that cannot be read is left for the switch to report.
     pub fn preload_scene(&mut self, name: &str) -> Result<(), EngineError> {
         let entry = self
             .manifest
             .scene(name)
             .ok_or_else(|| EngineError::UnknownScene(name.to_owned()))?;
-        if let Some(file) = entry.file.clone() {
-            self.library
-                .load(self.vfs.as_ref(), &file)
-                .map_err(|e| EngineError::Scene {
-                    scene: name.to_owned(),
-                    message: e.render(self.library.sources()),
-                })?;
+        let Some(file) = entry.file.clone() else {
+            return Ok(());
+        };
+        let scene_error = |e: SceneError, library: &SceneLibrary| EngineError::Scene {
+            scene: name.to_owned(),
+            message: e.render(library.sources()),
+        };
+        self.library
+            .load(self.vfs.as_ref(), &file)
+            .map_err(|e| scene_error(e, &self.library))?;
+        // Instantiated into a scratch tree (instances and `$resources` resolved as in a real
+        // start) only to learn which files the objects use.
+        let mut scratch = SceneTree::new();
+        let options = InstantiateOptions {
+            missing_resource: Severity::Warning,
+        };
+        let made = instantiate(
+            &mut scratch,
+            &self.registry,
+            &mut self.library,
+            self.vfs.as_ref(),
+            &file,
+            options,
+        )
+        .map_err(|e| scene_error(e, &self.library))?;
+        let mut pictures = Vec::new();
+        let mut fonts = Vec::new();
+        let entered = scratch.set_root(made.root)?;
+        for id in entered {
+            match scratch.get(id).map(|n| &n.kind) {
+                Some(NodeKind::Text(o, t)) => {
+                    pictures.extend(o.texture.clone());
+                    fonts.extend(t.font.clone());
+                }
+                Some(NodeKind::GameObject(o)) => pictures.extend(o.texture.clone()),
+                _ => {}
+            }
+        }
+        drop(scratch);
+        for path in pictures {
+            let _ = self.textures.load(self.vfs.as_ref(), &path);
+        }
+        for path in fonts {
+            let _ = self.text.load_font(self.vfs.as_ref(), &path);
         }
         Ok(())
+    }
+
+    /// Moves every playing frame animation on by `dt` seconds (the ANIMATE phase) and shows
+    /// the new frames.
+    pub fn advance_animations(&mut self, dt: f64) {
+        let playing = self
+            .tree
+            .find_all(|_, n| n.kind.object().is_some_and(|o| o.animation.is_playing()));
+        for id in playing {
+            let Some(o) = self.tree.get_mut(id).and_then(|n| n.kind.object_mut()) else {
+                continue;
+            };
+            let Some(frames) = o
+                .animation
+                .current
+                .as_deref()
+                .and_then(|name| self.animations.frames(name))
+            else {
+                continue;
+            };
+            if let Some(frame) = o.animation.advance(dt, frames.len()) {
+                let path = frames[frame].clone();
+                self.show_frame(id, &path);
+            }
+        }
+    }
+
+    /// Shows a picture of an animation on an object (its `texture`, decoded already by
+    /// `create.Animation`; a picture that cannot be decoded is reported once).
+    pub fn show_frame(&mut self, id: NodeId, path: &ResPath) {
+        let info = match self.textures.load(self.vfs.as_ref(), path) {
+            Ok(info) => Some(info),
+            Err(message) => {
+                self.warnings.push(format!("warning: {message}\n"));
+                None
+            }
+        };
+        if let Some(o) = self.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
+            o.texture = Some(path.clone());
+            o.texture_id = info.map(|i| i.id);
+            o.texture_size = info.map(|i| [f64::from(i.width), f64::from(i.height)]);
+        }
     }
 
     /// `scene.unload(name)`: forgets a preloaded scene.
@@ -499,7 +588,8 @@ impl World {
 
     /// Moves the camera after the object it follows (`camera.follow`, with `smooth`,
     /// `offset` and `limit`). A destroyed object stops the following. With `dt` 0 a smooth
-    /// camera stays where it is and an instant one snaps to its goal.
+    /// camera stays where it is and an instant one snaps to its goal. It follows where the
+    /// object is drawn (between physics steps), so the object does not shake on the screen.
     pub(crate) fn update_camera(&mut self, dt: f64) {
         let Some(cam_id) = self.camera() else { return };
         let Some(NodeKind::Camera(c)) = self.tree.get(cam_id).map(|n| &n.kind) else {
@@ -508,7 +598,7 @@ impl World {
         let Some(target_id) = c.follow else { return };
         let alive = self.tree.get(target_id).is_some_and(|n| n.is_in_tree());
         let target = if alive {
-            global_position(&self.tree, target_id)
+            shown_position(&self.tree, target_id, &self.physics.shown_poses(&self.tree))
         } else {
             None
         };
@@ -775,6 +865,7 @@ impl Engine {
                 input: InputState::default(),
                 physics: ScenePhysics::new(manifest.physics.pixels_per_meter),
                 audio: AudioState::new(),
+                animations: AnimationLibrary::new(),
                 manifest,
                 vfs: Rc::from(vfs),
                 library: SceneLibrary::new(),
@@ -951,6 +1042,10 @@ impl Engine {
             self.accumulator = (self.accumulator - fixed_dt).max(0.0);
             steps += 1;
         }
+        // Physics objects are drawn this far between the last step's start and end.
+        self.world
+            .physics
+            .set_render_alpha(self.accumulator / fixed_dt);
 
         // 3. ANIMATE and 4. UPDATE
         let paused = self.world.game.paused;
@@ -960,6 +1055,7 @@ impl Engine {
             dt * self.world.game.effective_time_scale()
         };
         if !paused {
+            self.world.advance_animations(scaled_dt);
             hooks.animate(&mut self.world, scaled_dt);
             self.world.audio.advance_fades(scaled_dt);
             hooks.update(&mut self.world, scaled_dt);
@@ -992,6 +1088,11 @@ impl Engine {
         // 6. GC
         hooks.collect_garbage(&mut self.world);
 
+        // While paused nothing steps, but the accumulator still runs (for `hold`): draw
+        // the objects where they are, so they stand still and resume from there.
+        if self.world.game.paused {
+            self.world.physics.snap();
+        }
         // The camera follows after everything moved this frame.
         self.world.update_camera(scaled_dt);
         self.world.resolve_pending_textures();
@@ -1006,10 +1107,12 @@ impl Engine {
             paused,
         };
         hooks.prepare_draw(&mut self.world);
-        build_draw_list(
+        let poses = self.world.physics.shown_poses(&self.world.tree);
+        build_draw_list_with(
             &self.world.tree,
             &mut DrawAdapter(hooks),
             &mut self.draw_list,
+            &poses,
         );
         self.apply_camera_limits();
         self.world.prepare_texts(&mut self.draw_list);

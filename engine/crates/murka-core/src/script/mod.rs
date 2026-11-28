@@ -14,6 +14,7 @@
 //!   (M8), presses injected by object name (tests) and the error policy of
 //!   `ARCHITECTURE.md` §6.4.
 
+mod anim;
 mod check;
 mod docs;
 mod hooks;
@@ -77,6 +78,7 @@ pub(crate) struct NativeIds {
     pub class_factory: NativeClassId,
     pub shape_factory: NativeClassId,
     pub sound: NativeClassId,
+    pub animation: NativeClassId,
 }
 
 /// The VM object of a node, rooted while the node lives.
@@ -417,6 +419,13 @@ impl Game {
     /// The text snapshot of the last frame's `DrawList`.
     pub fn snapshot(&self) -> String {
         self.engine.draw_list().snapshot(&self.engine.world.tree)
+    }
+
+    /// Where `save.data` keeps its file, for hosts that choose the place after opening the
+    /// project (the desktop window uses the manifest's package). Call it before
+    /// [`Game::start`]; `None` keeps saves in memory.
+    pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
+        self.engine.world.script.saves = SaveStore::new(dir);
     }
 
     /// Writes pending saves now (the frame loop also does this at the end of each frame).

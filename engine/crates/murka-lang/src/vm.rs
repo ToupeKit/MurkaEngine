@@ -3327,11 +3327,7 @@ impl<H> Vm<H> {
     ) -> Result<(), Raise> {
         let name_text = self.as_str(name).unwrap_or("?").to_owned();
         let Some(r) = object.as_obj() else {
-            return Err(format!(
-                "cannot set field '{name_text}' on {}",
-                self.type_name(object)
-            )
-            .into());
+            return Err(self.plain_field_error(object, &name_text).into());
         };
         match self.heap.get(r) {
             Object::Instance(inst) => {
@@ -3385,12 +3381,36 @@ impl<H> Vm<H> {
                 c.name
             )
             .into()),
-            _ => Err(format!(
-                "cannot set field '{name_text}' on {}",
-                self.type_name(object)
-            )
-            .into()),
+            _ => Err(self.plain_field_error(object, &name_text).into()),
         }
+    }
+
+    /// "cannot set field 'x' on int": a value without fields. `.smooth` (or a typo of it)
+    /// there gets the smooth-change hints: `score.smooth = 5, 1` on a plain variable and
+    /// `o.x.smoth = 5, 1` (`docs/engine-api.md` §8).
+    fn plain_field_error(&self, object: Value, name: &str) -> String {
+        let message = format!("cannot set field '{name}' on {}", self.type_name(object));
+        if name == "smooth" {
+            let mut hints = vec![
+                "note: smooth works on object properties only, not on a plain variable".to_owned(),
+            ];
+            hints.extend(crate::docs::smooth_hints());
+            hints.push(
+                "note: for a variable of a class, name the object: Player.score.smooth = 5, 1"
+                    .to_owned(),
+            );
+            hints.truncate(crate::docs::MAX_HINT_LINES);
+            return join_hints(message, &hints);
+        }
+        let close = crate::resolver::edit_distance(name, "smooth")
+            <= crate::resolver::max_suggestion_distance(name);
+        if close {
+            return join_hints(
+                format!("{message} (did you mean 'smooth'?)"),
+                &crate::docs::smooth_hints(),
+            );
+        }
+        message
     }
 
     /// Stores a field of an instance, checking its lock (§21.5).

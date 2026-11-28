@@ -12,8 +12,8 @@ use murka_lang::{
 };
 
 use super::objects::{
-    self, PART_COLOR, PART_MODULE_LIMIT, PART_TEXTURE, arg_color, cancel_tweens, ids, is_object,
-    node_of, node_of_value, not_yet, object_value, register_object,
+    self, PART_ANIMATION, PART_COLOR, PART_MODULE_LIMIT, PART_TEXTURE, arg_color, cancel_tweens,
+    ids, is_object, node_of, node_of_value, object_value, register_object,
 };
 use super::values::{
     arg_number, arg_text, check_color_range, check_not_drawing, check_range, err, finite,
@@ -554,6 +554,15 @@ pub(crate) fn literal_path_checks(vfs: Rc<dyn Vfs>) -> Vec<(String, LiteralArgCh
         (call.to_owned(), check)
     })
     .collect();
+    // `create.Animation("Run", "cat1.png", "cat2.png")`: every frame after the name, also
+    // inside a list (`create.Animation("Run", ["cat1.png", "cat2.png"])`).
+    let frames = Rc::clone(&vfs);
+    let check = LiteralArgCheck::new(2, move |text| {
+        super::anim::frame_problem(frames.as_ref(), text)
+    })
+    .and_rest()
+    .and_lists();
+    checks.push(("create.Animation".to_owned(), check));
     // `audio.play("sounds/hit.ogg")`: only texts that look like a file (a name is a sound).
     let check = LiteralArgCheck::new(1, move |text| {
         super::sound::play_path_problem(vfs.as_ref(), text)
@@ -632,10 +641,41 @@ fn save_all(vm: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value, Run
 
 // ---- scene and game ----------------------------------------------------------------------
 
+/// An engine error of a scene call; an unknown scene gets [`no_scene`].
+fn scene_error(w: &World, e: EngineError) -> RuntimeError {
+    match e {
+        EngineError::UnknownScene(name) => no_scene(w, &name),
+        other => engine_error(other),
+    }
+}
+
+/// "there is no scene named 'X'" with a close name (or the list of scenes) and the usage.
+fn no_scene(w: &World, name: &str) -> RuntimeError {
+    let names: Vec<&str> = w
+        .manifest()
+        .scenes
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    let close = murka_lang::docs::close_matches(name, names.iter().copied(), |_| false);
+    let message = match close.first() {
+        Some(c) => format!("there is no scene named '{name}' (did you mean '{c}'?)"),
+        None => format!("there is no scene named '{name}'"),
+    };
+    let mut e = err(message).with_usage();
+    if close.is_empty() && !names.is_empty() {
+        e = e.with_hints([format!(
+            "note: the scenes of this game are {}",
+            murka_lang::docs::quoted_list(&names)
+        )]);
+    }
+    e
+}
+
 fn scene_switch(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "scene.switch")?;
     let name = arg_text(vm, args, 1)?;
-    w.switch_scene(&name).map_err(engine_error)?;
+    w.switch_scene(&name).map_err(|e| scene_error(w, e))?;
     Ok(Value::Nil)
 }
 
@@ -647,14 +687,14 @@ fn scene_reload(_: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value, 
 
 fn scene_preload(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     let name = arg_text(vm, args, 1)?;
-    w.preload_scene(&name).map_err(engine_error)?;
+    w.preload_scene(&name).map_err(|e| scene_error(w, e))?;
     Ok(Value::Nil)
 }
 
 fn scene_unload(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     let name = arg_text(vm, args, 1)?;
     if w.manifest().scene(&name).is_none() {
-        return Err(err(format!("there is no scene named '{name}'")));
+        return Err(no_scene(w, &name));
     }
     w.unload_scene(&name);
     Ok(Value::Nil)
@@ -1030,6 +1070,9 @@ fn camera_reset(vm: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value,
 
 /// The numbers of a property for smooth changes (`color` has four).
 fn read_numbers(w: &World, id: NodeId, full: &str) -> Option<Vec<f64>> {
+    if full == ANIMATION_SPEED {
+        return super::anim::speed(w, id).map(|s| vec![s]);
+    }
     let object = w.tree.get(id)?.kind.object();
     if let Some(channel) = full.strip_prefix("color.") {
         let c = object?.color;
@@ -1054,7 +1097,16 @@ fn read_numbers(w: &World, id: NodeId, full: &str) -> Option<Vec<f64>> {
     }
 }
 
+/// `obj.animation.speed` as a smooth-change target (not a registry property).
+const ANIMATION_SPEED: &str = "animation.speed";
+
 fn write_numbers(w: &mut World, id: NodeId, full: &str, values: &[f64]) {
+    if full == ANIMATION_SPEED {
+        if let [fps] = values {
+            super::anim::set_speed(w, id, *fps);
+        }
+        return;
+    }
     if full == "color" || full.starts_with("color.") {
         let Some(o) = w.tree.get_mut(id).and_then(|n| n.kind.object_mut()) else {
             return;
@@ -1086,7 +1138,7 @@ fn write_numbers(w: &mut World, id: NodeId, full: &str, values: &[f64]) {
 }
 
 fn can_be_smooth(w: &World, id: NodeId, full: &str) -> bool {
-    if full.starts_with("color.") {
+    if full.starts_with("color.") || full == ANIMATION_SPEED {
         return true;
     }
     let Some(class) = w.tree.get(id).map(|n| n.class()) else {
@@ -1194,6 +1246,7 @@ pub(crate) fn tween_hook(
             }
             Some(PART_TEXTURE) => format!("texture.{property}"),
             Some(PART_COLOR) => format!("color.{property}"),
+            Some(PART_ANIMATION) if property == "speed" => ANIMATION_SPEED.to_owned(),
             Some(_) | None => {
                 return Err(err(format!(
                     "{}.{property} cannot change smoothly",
@@ -1310,7 +1363,9 @@ fn check_smooth_range(w: &World, id: NodeId, full: &str, to: &[f64]) -> Result<(
         };
         return check_color_range(w, "color.smooth", &c);
     }
-    let range = if let Some(channel) = full.strip_prefix("color.") {
+    let range = if full == ANIMATION_SPEED {
+        Some(crate::classdb::Range::NON_NEGATIVE)
+    } else if let Some(channel) = full.strip_prefix("color.") {
         let max = if channel == "a" { 100.0 } else { 255.0 };
         Some(crate::classdb::Range {
             min: Some(0.0),
@@ -1519,9 +1574,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         .method("Square", 5, Some(5), create_square)
         .method("Circle", 4, Some(4), create_circle)
         .method("Text", 6, Some(6), create_text)
-        .method("Animation", 1, None, |_, _, _| {
-            Err(not_yet("animations are", "M12"))
-        })
+        .method("Animation", 2, None, super::anim::create_animation)
         .method("Scene", 1, Some(1), |_, _, _| {
             Err(removed(
                 "create.Scene was removed: scenes are made in the editor (New scene)",

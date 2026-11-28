@@ -897,6 +897,21 @@ literalBraces = f"{{not interpolated}}"
 
 Each `{expr}` is evaluated and converted with `str()`. Format specifiers (`{x:.2}`) are reserved.
 
+The braces hold any expression, including strings with the f-string's own quote, maps and
+nested f-strings (like Python 3.12): the lexer reads the expression as tokens up to the `}`
+that matches the `{` (it counts the braces of maps and skips braces inside strings). The quote
+may also be written escaped, as in a plain string; both lines mean the same:
+
+```
+print(f"Record: {load.data("best", 0)}")
+print(f"Record: {load.data(\"best\", 0)}")
+print(f"{ {"a": 1}["a"] }")          # a map: a space after the first '{' ('{{' is a brace)
+```
+
+An escaped string (`\"best\"`) ends at the next `\"`; other escapes (`\n`, `\t`, ...) work in
+it. Errors: a `{` without its `}` on the line ("unterminated '{' in f-string"), and an escaped
+string that does not end with an escaped quote ("unterminated string in f-string").
+
 ## 12. Errors
 
 ### 12.1 Raising and catching

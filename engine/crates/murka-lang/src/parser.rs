@@ -2606,5 +2606,28 @@ class P
             errors("x = f\"{a b}\""),
             vec![(1, "unexpected name 'b' in f-string expression".to_owned())]
         );
+        assert_eq!(
+            errors("x = f\"{load.data(\"best\" 0)}\""),
+            vec![(
+                1,
+                "expected ')' to close the arguments, found integer".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn fstring_braces_with_quoted_strings() {
+        // Same quote inside the braces, and that quote escaped.
+        let plain = dump_ok("x = f\"Record: {load.data(\"best\", 0)}\"");
+        assert_eq!(plain, dump_ok(r#"x = f"Record: {load.data(\"best\", 0)}""#));
+        assert!(
+            plain.contains("\"Record: \"") && plain.contains("\"best\""),
+            "{plain}"
+        );
+        // Maps and nested f-strings inside the braces.
+        assert_eq!(
+            dump_ok(r#"x = f"{ {"a": f"{1}"}["a"] }""#),
+            dump_ok(r#"x = f"{ {\"a\": f"{1}"}[\"a\"] }""#)
+        );
     }
 }

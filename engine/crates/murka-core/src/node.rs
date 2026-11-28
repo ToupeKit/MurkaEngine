@@ -6,6 +6,7 @@
 //! [`NodeKind::set`] map the registry's property names onto them, and a test checks that the
 //! two agree for every property.
 
+use crate::animation::AnimState;
 use crate::classdb::{ClassId, ClassRegistry, PropValue};
 use crate::texture::TextureId;
 use crate::tree::NodeId;
@@ -93,6 +94,8 @@ pub struct ObjectData {
     /// the world, `World::resolve_text`, and cleared when `text` or `font` change). It is
     /// the default `size` of a text.
     pub text_size: Option<[f64; 2]>,
+    /// `obj.animation` (M12): what frame animation plays (not a property).
+    pub animation: AnimState,
 }
 
 /// The size of an object without an explicit size or texture (`engine-api.md` §5.1).
@@ -126,6 +129,7 @@ impl Default for ObjectData {
             texture_id: None,
             texture_size: None,
             text_size: None,
+            animation: AnimState::default(),
         }
     }
 }

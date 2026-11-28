@@ -1,0 +1,237 @@
+# The game scene: the cat catches falling fish and dodges rocks. Three rocks end the game;
+# a new best score is saved (save.data), so it is still there after the game is closed.
+
+var score = 0
+var lives = 3
+var over = false
+var best = load.data("best", 0)
+
+# ---- the cat ------------------------------------------------------------------------------
+
+class Cat
+    type = dynamic
+    size = 96, 72
+    texture = load.texture("pictures/cat_sit_r.png")
+    var dir = 0                 # -1 left, 1 right, 0 standing (set by the buttons)
+    var facing = "r"
+
+    func ready()
+        body.canRotate = false
+        body.friction = 0       # slides along the walls instead of sticking to them
+    end
+
+    func physicsUpdate(dt)
+        if dir != 0 then
+            move(dir * 7, 0)    # 420 pixels per second, with collisions
+        end
+    end
+
+    func update(dt)
+        if dir < 0 then facing = "l" end
+        if dir > 0 then facing = "r" end
+        if not isGrounded then
+            texture = load.texture(f"pictures/cat_jump_{facing}.png")    # stops the animation
+        elif dir != 0 then
+            var run = "RunRight"
+            if dir < 0 then run = "RunLeft" end
+            animation.play(run, 12, true)   # the same animation again keeps running
+        else
+            texture = load.texture(f"pictures/cat_sit_{facing}.png")
+        end
+    end
+end
+
+class Fish
+    type = dynamic
+    size = 60, 35
+    texture = load.texture("pictures/fish.png")
+    gravity = 25                # falls slowly
+end
+
+class Rock
+    type = dynamic
+    size = 56, 38
+    texture = load.texture("pictures/rock.png")
+    gravity = 45
+end
+
+create.class.Cat("Cat", 0, -260)
+
+# ---- the screen: score, lives, buttons ----------------------------------------------------
+
+var left = -screen.width / 2
+var right = screen.width / 2
+var top = screen.height / 2
+
+create.Text("Score", left + 150, top - 40, 1, RGB(255, 255, 255), "Рыбки: 0").fixed = true
+create.Text("Lives", left + 150, top - 90, 0.8, RGB(42, 74, 102), "Жизни: 3").fixed = true
+create.Text("BestText", right - 150, top - 40, 0.8, RGB(42, 74, 102), f"Рекорд: {best}").fixed = true
+create.Text("Message", 0, 120, 2, RGB(255, 255, 255), "").fixed = true
+
+# Buttons are squares made here with their names in quotes (so the handlers below know
+# them) and styled by one function; each gets a text on top.
+func button(b, label)
+    b.fixed = true
+    b.color = 255, 255, 255
+    b.alpha = 35
+    b.rounding = 26
+    create.Text(b.name + "Label", b.x, b.y, 1, RGB(255, 255, 255), label).fixed = true
+    return b
+end
+
+var bottom = -screen.height / 2 + 80
+button(create.Square("LeftBtn", left + 100, bottom, 150, 110), "<")
+button(create.Square("RightBtn", left + 270, bottom, 150, 110), ">")
+button(create.Square("JumpBtn", right - 140, bottom, 220, 110), "Прыжок")
+button(create.Square("PauseBtn", right - 80, top - 110, 110, 70), "II")
+
+func hold("LeftBtn")
+    Cat.dir = -1
+end
+
+func released("LeftBtn")
+    Cat.dir = 0
+end
+
+func hold("RightBtn")
+    Cat.dir = 1
+end
+
+func released("RightBtn")
+    Cat.dir = 0
+end
+
+func pressed("JumpBtn")
+    jump()
+end
+
+func jump()
+    if not over and Cat.isGrounded then
+        Cat.jump(650)
+        audio.play("JumpSound")
+    end
+end
+
+# Desktop keys: space jumps (keys have no "held down" state, so walking is on the buttons).
+func input(event)
+    if event.type == "key" and (event.key == "space" or event.key == "up") then
+        jump()
+    end
+end
+
+# ---- pause: game.paused stops physics, animations, smooth changes and wait ----------------
+
+func pressed("PauseBtn")
+    if over then
+        return
+    end
+    game.paused = not game.paused
+    if game.paused then
+        Message.text = "Пауза"
+        find.object("PauseBtnLabel").text = ">"
+        popIn(create.Square("RestartBtn", 0, 0, 300, 100), "Новая игра")
+    else
+        Message.text = ""
+        find.object("PauseBtnLabel").text = "II"
+        destroy.object("RestartBtn")
+        destroy.object("RestartBtnLabel")
+    end
+end
+
+func popIn(b, label)
+    button(b, label)
+    b.alpha = 0
+    b.alpha.smooth = 60, 0.4
+    return b
+end
+
+# game.restart: the whole game from the main scene (Menu), globals start again.
+func pressed("RestartBtn")
+    game.paused = false
+    game.restart
+end
+
+# ---- catching and dodging -----------------------------------------------------------------
+
+func collision("Cat", "Fish")
+    destroy.object(event.other)
+    if over then
+        return
+    end
+    score += 1
+    Score.text = f"Рыбки: {score}"
+    Score.scale = 1.4
+    Score.scale.smooth = 1, 0.3
+    audio.play("CatchSound")
+end
+
+func collision("Cat", "Rock")
+    destroy.object(event.other)
+    if over then
+        return              # rocks still falling after the end do nothing
+    end
+    lives -= 1
+    Lives.text = f"Жизни: {lives}"
+    Cat.color = 255, 90, 90     # a red flash that fades back to white
+    Cat.color.smooth = 255, 255, 255, 0.6
+    if lives <= 0 then
+        gameOver()
+    end
+end
+
+func collision("Ground", "Fish")
+    destroy.object(event.other)
+end
+
+func collision("Ground", "Rock")
+    destroy.object(event.other)
+end
+
+func gameOver()
+    over = true
+    lastScore = score
+    audio.play("OverSound")
+    Cat.dir = 0
+    Message.text = "Игра окончена"
+    Message.alpha = 0
+    Message.alpha.smooth = 100, 0.5
+    save.data("games", load.data("games", 0) + 1)
+    if score > best then
+        save.data("best", score)            # written to the save file at the end of the frame
+        BestText.text = f"Рекорд: {score}"
+        BestText.color.smooth = 255, 220, 60, 0.5
+        Message.text = "Новый рекорд!"
+    end
+    popIn(create.Square("AgainBtn", 0, -20, 300, 100), "Ещё раз")
+    popIn(create.Square("MenuBtn", 0, -140, 300, 100), "Меню")
+end
+
+func pressed("AgainBtn")
+    scene.reload
+end
+
+func pressed("MenuBtn")
+    scene.switch("Menu")
+end
+
+func back()
+    scene.switch("Menu")
+end
+
+# ---- falling things: faster and faster ----------------------------------------------------
+
+var every = 1.2
+while not over do
+    wait(every)
+    if over then
+        break
+    end
+    if random.int(1, 4) == 1 then
+        # Rocks aim at the cat: keep moving!
+        var x = math.clamp(Cat.x + random.int(-150, 150), -600, 600)
+        create.class.Rock("Rock", x, top + 40)
+    else
+        create.class.Fish("Fish", random.int(-600, 600), top + 40)
+    end
+    every = math.max(0.45, every - 0.02)
+end

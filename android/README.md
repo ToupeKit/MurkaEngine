@@ -96,3 +96,24 @@ start.
 5. The same on armeabi-v7a (`adb install -r --abi armeabi-v7a ...`).
 6. A phone without sound output (or an emulator without audio) still runs the game; logcat has
    one `warning: no sound: ...` line.
+
+## Manual checks (M12: animation, saves, scenes)
+
+Build the cat example: `./gradlew :player:assembleDebug -Pmurka.game=../engine/examples/catgame`
+(its pictures and sounds are made by `engine/tools/gen-catgame-assets.py`).
+
+1. Menu: the title, "Рекорд: 0", a cat that runs left and right under the title (frame
+   animation, sharp pixels) and an "Играть" button that pulses (smooth scale).
+2. "Играть": the game scene starts at once (it was preloaded); the cat sits on the grass.
+3. Hold `<` / `>`: the cat runs with the running animation, looking the way it goes; release:
+   it sits. "Прыжок" jumps only from the ground (the jumping picture while in the air).
+4. Fish fall: catching one plays the catch sound and the counter pops; rocks take a life and the
+   cat flashes red. "II" pauses everything (falling, animation, the flash) and shows
+   "Новая игра" (`game.restart`: back to the menu); "II" again goes on.
+5. Three rocks: "Игра окончена" (or "Новый рекорд!") fades in with "Ещё раз" (`scene.reload`)
+   and "Меню" (`scene.switch`); the menu shows the new best and "Последняя игра: N".
+6. Saves: close the game from recents (or `adb shell am force-stop <package>`) right after a new
+   record, start it again: the menu shows the record. Home during the game, then force-stop:
+   the record is still there (saves are written at the end of the frame and on pause).
+7. Back: in the game it goes to the menu; in the menu it closes the game.
+8. The same on armeabi-v7a (`adb install -r --abi armeabi-v7a ...`).

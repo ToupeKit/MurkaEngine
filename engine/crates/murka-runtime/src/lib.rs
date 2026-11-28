@@ -227,10 +227,15 @@ impl FramePacer {
     }
 }
 
+/// A measured frame time this close to the `fpsLimit` period counts as one period.
+const SNAP_TOLERANCE: f64 = 0.2;
+
 /// Real time between two frames, as the engine wants it (it clamps long frames itself).
 #[derive(Clone, Debug, Default)]
 pub struct FrameClock {
     last: Option<Instant>,
+    /// Measured time not handed out yet by [`FrameClock::tick_paced`] (seconds, ±).
+    debt: f64,
 }
 
 impl FrameClock {
@@ -241,6 +246,34 @@ impl FrameClock {
         });
         self.last = Some(now);
         dt
+    }
+
+    /// [`FrameClock::tick`] for frames paced by `game.fpsLimit` ([`FramePacer`]): a frame
+    /// time within 20% of the period is one period exactly. The frames are shown at an
+    /// even rate then, while the thread wakes up a little early or late; handing out that
+    /// wake-up noise as `dt` would move objects unevenly on an evenly shown screen. The
+    /// difference is kept and handed out once it reaches half a period (a frame that
+    /// really took longer), so the game time never drifts from real time. Without a limit
+    /// (or for frames far off the period) the measured time is used.
+    pub fn tick_paced(&mut self, now: Instant, fps_limit: u32) -> f64 {
+        let measured = self.tick(now);
+        if fps_limit == 0 || measured == 0.0 {
+            self.debt = 0.0;
+            return measured;
+        }
+        let period = 1.0 / f64::from(fps_limit);
+        if (measured - period).abs() > SNAP_TOLERANCE * period {
+            let dt = (measured + self.debt).max(0.0);
+            self.debt = 0.0;
+            return dt;
+        }
+        self.debt += measured - period;
+        if self.debt.abs() >= period / 2.0 {
+            let dt = (period + self.debt).max(0.0);
+            self.debt = 0.0;
+            return dt;
+        }
+        period
     }
 }
 
@@ -291,6 +324,50 @@ mod tests {
         let mut c = FrameClock::default();
         assert_eq!(c.tick(t0), 0.0);
         assert!((c.tick(t0 + Duration::from_millis(16)) - 0.016).abs() < 1e-9);
+    }
+
+    #[test]
+    fn paced_clock_snaps_wake_up_noise_to_the_period() {
+        let t0 = Instant::now();
+        let mut c = FrameClock::default();
+        assert_eq!(c.tick_paced(t0, 60), 0.0);
+        let period = 1.0 / 60.0;
+        // Wake-ups alternating 15 / 18.4 ms around an even 60 Hz: every frame is one period.
+        let mut t = t0;
+        let mut total = 0.0;
+        for i in 0..120 {
+            let ms = if i % 2 == 0 { 15.0 } else { 18.4 };
+            t += Duration::from_secs_f64(ms / 1000.0);
+            let dt = c.tick_paced(t, 60);
+            total += dt;
+            assert!((dt - period).abs() < 1e-9, "frame {i}: {dt}");
+        }
+        // No drift: the game time is the real time up to the kept difference.
+        let real = t.duration_since(t0).as_secs_f64();
+        assert!((total - real).abs() < period / 2.0);
+        // A frame that really took two periods is measured.
+        t += Duration::from_secs_f64(2.0 * period);
+        assert!((c.tick_paced(t, 60) - 2.0 * period).abs() < period / 2.0);
+        // Slightly slow frames: the kept time comes out once it is half a period.
+        let mut c = FrameClock::default();
+        let mut t = t0;
+        c.tick_paced(t, 60);
+        let mut total = 0.0;
+        let mut long = 0;
+        for _ in 0..100 {
+            t += Duration::from_secs_f64(period * 1.05);
+            let dt = c.tick_paced(t, 60);
+            total += dt;
+            if dt > period * 1.2 {
+                long += 1;
+            }
+        }
+        assert!(long > 0);
+        let real = t.duration_since(t0).as_secs_f64();
+        assert!((total - real).abs() < period / 2.0);
+        // No limit: measured as is.
+        t += Duration::from_millis(7);
+        assert!((c.tick_paced(t, 0) - 0.007).abs() < 1e-9);
     }
 
     #[test]

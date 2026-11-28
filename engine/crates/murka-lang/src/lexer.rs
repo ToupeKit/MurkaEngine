@@ -670,7 +670,7 @@ impl Lexer {
                 if !text.is_empty() {
                     pieces.push(FStringPiece::Text(std::mem::take(&mut text)));
                 }
-                if !self.scan_fstring_expr(triple, &mut pieces) {
+                if !self.scan_fstring_expr(triple, quote, &mut pieces) {
                     // The f-string ended badly (end of line or file); stop here.
                     break;
                 }
@@ -704,7 +704,12 @@ impl Lexer {
 
     /// Scans `{expr}` inside an f-string; the current character is `{`. Returns false if the
     /// f-string cannot continue (the expression ran into the end of the line or file).
-    fn scan_fstring_expr(&mut self, triple: bool, pieces: &mut Vec<FStringPiece>) -> bool {
+    fn scan_fstring_expr(
+        &mut self,
+        triple: bool,
+        quote: char,
+        pieces: &mut Vec<FStringPiece>,
+    ) -> bool {
         let open = self.here();
         if self.fstring_depth >= MAX_NESTING {
             let span = self.span_from(open);
@@ -721,15 +726,19 @@ impl Lexer {
             return false;
         }
         self.fstring_depth += 1;
-        let done = self.scan_fstring_expr_tokens(open, triple, pieces);
+        let done = self.scan_fstring_expr_tokens(open, triple, quote, pieces);
         self.fstring_depth -= 1;
         done
     }
 
+    /// The tokens of one `{expr}`. Strings inside it may use the f-string's own quote
+    /// (`f"{load.data("best", 0)}"`, like Python 3.12) or that quote escaped
+    /// (`f"{load.data(\"best\", 0)}"`, see [`Lexer::scan_escaped_string`]).
     fn scan_fstring_expr_tokens(
         &mut self,
         open: (u32, u32),
         triple: bool,
+        quote: char,
         pieces: &mut Vec<FStringPiece>,
     ) -> bool {
         self.advance();
@@ -749,6 +758,17 @@ impl Lexer {
                 let span = self.span_from(open);
                 self.fatal_error(span, "unterminated '{' in f-string: close it with '}'");
                 return false;
+            }
+            if self.peek() == Some('\\') && self.peek_at(1) == Some(quote) {
+                let start = self.here();
+                let Some(kind) = self.scan_escaped_string(quote, triple) else {
+                    return false;
+                };
+                tokens.push(Token {
+                    kind,
+                    span: self.span_from(start),
+                });
+                continue;
             }
             let Some(token) = self.scan() else {
                 if self.fstring_aborted {
@@ -778,6 +798,53 @@ impl Lexer {
                 _ => {}
             }
             tokens.push(token);
+        }
+    }
+
+    /// `\"best\"` inside an f-string's braces: a string written with the f-string's quote
+    /// escaped, as it would be in a plain string. It ends at the next escaped quote; other
+    /// escapes work as usual. The current characters are the backslash and the quote.
+    /// Returns `None` (after a fatal error) when it does not end on this line.
+    fn scan_escaped_string(&mut self, quote: char, triple: bool) -> Option<TokenKind> {
+        let start = self.here();
+        self.advance();
+        self.advance();
+        let mut text = String::new();
+        loop {
+            match self.peek() {
+                Some('\\') if self.peek_at(1) == Some(quote) => {
+                    self.advance();
+                    self.advance();
+                    return Some(TokenKind::Str(text));
+                }
+                Some('\\') => {
+                    if let Some(ch) = self.scan_escape() {
+                        text.push(ch);
+                    }
+                }
+                Some('\r') if self.peek_at(1) == Some('\n') => {
+                    self.advance();
+                }
+                Some('\n') if triple => {
+                    self.advance();
+                    text.push('\n');
+                }
+                Some(c) if c != quote && c != '\n' => {
+                    self.advance();
+                    text.push(c);
+                }
+                _ => {
+                    let span = self.span_from(start);
+                    self.fatal_error(
+                        span,
+                        format!(
+                            "unterminated string in f-string: a string that starts with \\{quote} \
+                             ends with \\{quote}"
+                        ),
+                    );
+                    return None;
+                }
+            }
         }
     }
 
@@ -1179,6 +1246,89 @@ mod tests {
         );
         // `f` alone is a normal name.
         assert_eq!(kinds("f(1)"), vec![ident("f"), LParen, Int(1), RParen, Eof]);
+    }
+
+    /// The tokens of the only `{expr}` of the f-string `text`.
+    fn fstring_expr(text: &str) -> Vec<TokenKind> {
+        let toks = kinds(text);
+        let FString(pieces) = &toks[0] else {
+            panic!("not an f-string: {toks:?}");
+        };
+        let exprs: Vec<_> = pieces
+            .iter()
+            .filter_map(|p| match p {
+                FStringPiece::Expr { tokens, .. } => Some(tokens.clone()),
+                FStringPiece::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(exprs.len(), 1, "{pieces:?}");
+        exprs[0].iter().map(|t| t.kind.clone()).collect()
+    }
+
+    #[test]
+    fn fstring_braces_hold_strings_with_quotes() {
+        let call = vec![
+            ident("load"),
+            Dot,
+            ident("data"),
+            LParen,
+            Str("best".into()),
+            Comma,
+            Int(0),
+            RParen,
+            Eof,
+        ];
+        // The f-string's own quote (Python 3.12) and the same quote escaped.
+        assert_eq!(fstring_expr(r#"f"Record: {load.data("best", 0)}""#), call);
+        assert_eq!(fstring_expr(r#"f"Record: {load.data(\"best\", 0)}""#), call);
+        assert_eq!(fstring_expr(r#"f'Record: {load.data(\'best\', 0)}'"#), call);
+        assert_eq!(fstring_expr(r#"f'Record: {load.data("best", 0)}'"#), call);
+        // Escapes inside an escaped string; a brace in it is text.
+        assert_eq!(
+            fstring_expr(r#"f"{\"a\tb}\\\"}""#),
+            vec![Str("a\tb}\\".into()), Eof]
+        );
+        assert_eq!(
+            fstring_expr(r#"f"{\"it's\"}""#),
+            vec![Str("it's".into()), Eof]
+        );
+        // Nested braces and maps.
+        assert_eq!(
+            fstring_expr(r#"f"{ {"a": "}"}["a"] }""#),
+            vec![
+                LBrace,
+                Str("a".into()),
+                Colon,
+                Str("}".into()),
+                RBrace,
+                LBracket,
+                Str("a".into()),
+                RBracket,
+                Eof
+            ]
+        );
+        // Multi-line f-strings keep line breaks of an escaped string.
+        assert_eq!(
+            fstring_expr("f\"\"\"{\\\"a\nb\\\"}\"\"\""),
+            vec![Str("a\nb".into()), Eof]
+        );
+    }
+
+    #[test]
+    fn fstring_unterminated_strings_in_braces_are_errors() {
+        let unterminated = "unterminated string in f-string: a string that starts with \\\" \
+                            ends with \\\"";
+        assert_eq!(errors(r#"f"{load.data(\"best", 0)}""#), vec![unterminated]);
+        assert_eq!(errors("f\"{\\\"best\n"), vec![unterminated]);
+        // A nested string that runs to the end of the line: the `{` is not closed.
+        assert_eq!(
+            errors("f\"{\"best\n"),
+            vec!["unterminated '{' in f-string: close it with '}'"]
+        );
+        assert_eq!(
+            errors(r#"f"{ {"a": 1}["a"] ""#),
+            vec!["unterminated '{' in f-string: close it with '}'"]
+        );
     }
 
     #[test]
