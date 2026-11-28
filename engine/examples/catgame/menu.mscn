@@ -24,7 +24,7 @@ node Menu: Node
         x = -360.0
         y = -136.0
         size = [128.0, 96.0]
-        texture = res("pictures/cat_sit_r.png")
+        texture = res("pictures/cat_sit.png")
     end
     node PlayButton: GameObject
         y = -20.0

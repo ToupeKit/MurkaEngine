@@ -375,12 +375,16 @@ impl InputState {
 
 /// Is `finger` on object `id` (its shape, in its own rotated and scaled frame)? `fixed`
 /// objects are tested in screen coordinates, the others in world coordinates. Objects
-/// count by their geometry, not their `alpha` (an invisible button still works). Not in the
-/// tree or not an object: `false`.
+/// count by their geometry, not their `alpha` (an invisible button still works), but a
+/// hidden object (`visible = false`, also through a hidden parent) takes no touches. Not in
+/// the tree or not an object: `false`.
 pub fn object_contains(tree: &SceneTree, id: NodeId, finger: &Finger) -> bool {
     let Some(node) = tree.get(id).filter(|n| n.is_in_tree()) else {
         return false;
     };
+    if is_hidden(tree, id) {
+        return false;
+    }
     let Some(xf) = crate::draw::global_xform(tree, id) else {
         return false;
     };
@@ -401,6 +405,10 @@ pub fn objects_under(tree: &SceneTree, finger: &Finger) -> Vec<NodeId> {
         let Some(node) = tree.get(id) else { continue };
         let mut xf = parent_xf;
         if let Some(o) = node.kind.object() {
+            if !o.visible {
+                // Neither it nor its children take touches.
+                continue;
+            }
             xf = parent_xf.then(Xform::of(o));
             if contains(&node.kind, xf, finger) {
                 if o.fixed { &mut fixed } else { &mut world }.push(id);
@@ -413,6 +421,18 @@ pub fn objects_under(tree: &SceneTree, finger: &Finger) -> Vec<NodeId> {
     world.reverse();
     fixed.extend(world);
     fixed
+}
+
+/// `visible = false` on the object or on an object it is a child of.
+pub fn is_hidden(tree: &SceneTree, id: NodeId) -> bool {
+    let mut at = Some(id);
+    while let Some(n) = at.and_then(|i| tree.get(i)) {
+        if n.kind.object().is_some_and(|o| !o.visible) {
+            return true;
+        }
+        at = n.parent();
+    }
+    false
 }
 
 fn contains(kind: &NodeKind, xf: Xform, finger: &Finger) -> bool {
@@ -720,5 +740,30 @@ mod tests {
         assert!(object_contains(&tree, ids[0], &finger_at(10.0, 10.0)));
         tree.destroy(ids[0]);
         assert!(!object_contains(&tree, ids[0], &finger_at(10.0, 10.0)));
+    }
+    #[test]
+    fn hidden_objects_and_their_children_take_no_touches() {
+        let mut tree = SceneTree::new();
+        let root = tree.create("Main", NodeKind::Node).unwrap();
+        tree.set_root(root).unwrap();
+        let back = tree.create("Back", square(0.0, 0.0, 100.0, 100.0)).unwrap();
+        tree.add_child(root, back).unwrap();
+        let parent = tree
+            .create("Parent", square(0.0, 0.0, 100.0, 100.0))
+            .unwrap();
+        tree.add_child(root, parent).unwrap();
+        let child = tree.create("Child", square(0.0, 0.0, 50.0, 50.0)).unwrap();
+        tree.add_child(parent, child).unwrap();
+        let at = finger_at(0.0, 0.0);
+        assert_eq!(objects_under(&tree, &at), [child, parent, back]);
+        if let Some(o) = tree.get_mut(parent).unwrap().kind.object_mut() {
+            o.visible = false;
+        }
+        // The touch goes through to what is below.
+        assert_eq!(objects_under(&tree, &at), [back]);
+        assert!(is_hidden(&tree, child) && is_hidden(&tree, parent) && !is_hidden(&tree, back));
+        assert!(!object_contains(&tree, parent, &at));
+        assert!(!object_contains(&tree, child, &at));
+        assert!(object_contains(&tree, back, &at));
     }
 }

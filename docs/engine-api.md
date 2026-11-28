@@ -368,6 +368,8 @@ one set from HEX (inside, every color is RGBA). [M6]
 | `texture.rounding` | `NameObj.texture.rounding = 20` | rounds only the picture | M6 |
 | `shape` | `destroy.shape("Square")` | `"Square"`, `"Circle"` or `nil` (set by `create.Square`/`create.Circle`, can be changed) | M6 |
 | `fixed` | — (new, E11) | `true`: the object stays on the screen and ignores the camera (for buttons, score) | M6 |
+| `visible` | `NameObj.visible = false` | `false` hides the object **and its children**: not drawn (its `draw()` does not run), no taps; physics, collisions and scripts go on (§22.9) | M12.1 |
+| `flipX` | `Cat.flipX = true` | `true` mirrors the object's own picture left to right (also animation frames); not its children; texts ignore it (§22.9) | M12.1 |
 | `type` | `self.type = dynamic` | physics: `dynamic`, `static`, `kinematic` or `nil` (no physics, the default) | M10 (done) |
 | `gravity` | `NameObj.gravity += 50` | percent of the game's gravity; 100 = normal | M10 (done) |
 | `body.rounding`, `body.shape`, `body.canRotate` | `Name.Obj.body.rounding = 20` | §10 | M10 (done) |
@@ -1676,6 +1678,39 @@ simplest option; to be confirmed by the user):
   fresh, E7). A scene without a file has nothing to prepare (its script is compiled when the
   game starts). Leaving a scene ends its objects, their animations, smooth changes, waits and
   physics bodies; sounds, globals, loaded animations and preloaded pictures stay.
+
+## 22.9 Implementation notes (M12.1: flipX, visible)
+
+Both are ordinary `GameObject` properties (also of `Text` and of every class), stored in `.mscn`
+files like any other (`visible = false`, `flipX = true`; defaults are not written), settable in a
+class body (`visible = false`) and inside methods without `self.`. Both are true/false, so they
+**cannot change smoothly** (`Btn.visible.smooth = ...` is an error that says so). Choices (to be
+confirmed by the user):
+
+- **`flipX`** (default `false`) mirrors the picture left to right around the object's center:
+  the drawn quad stays the same (size, rotation, rounding, `texture.scale`), only the picture
+  inside is mirrored, so it works with `texture` and with frame animations (each new frame is
+  mirrored too; setting `texture` keeps `flipX`). It mirrors **only the object's own picture**:
+  children keep their pictures and their places (they are not moved to the other side). Shapes
+  (`Square`, `Circle`) look the same mirrored, and **texts ignore it** (mirrored letters are not
+  readable). The collision body is not changed (v1 bodies are symmetric boxes and circles).
+  There is no `flipY`; `Player.flipY` is an error that shows `flipX`.
+- **`visible`** (default `true`), Godot-like: a hidden object is **not drawn, and neither are its
+  children** (a child's own `visible` stays `true`; it shows again with its parent). Its
+  `draw()` callback does not run. It takes **no taps**: `pressed` / `hold` / `released` (named
+  handlers and a class's `func pressed()`) go to what is below it, as if it were not there; a
+  finger that holds an object when it is hidden releases it (`released` runs, as when the finger
+  slides off). **Physics, collisions, `isTouching`, `isGrounded`, `update`, `physicsUpdate`,
+  `wait`, smooth changes and animations go on.** A camera under a hidden object still works.
+  `alpha = 0` is different: the object is see-through but still takes taps (a hidden touch zone,
+  §22.3).
+- **Wrong names.** `visible`/`visibility` no longer point to `alpha`. `obj.hide()` / `obj.show()`
+  (also inside a class: `hide()`), `isVisible`, `setVisible`, `setVisibility`, `is_visible` show
+  `obj.visible = true / false`; `visibility`, `shown`, `hidden`, ... give "did you mean
+  'visible'"; `flip`, `flipped`, `mirror`, `flipH`, ... give "did you mean 'flipX'". A value that is
+  not true/false (`visible = 0`) shows the usage `obj.visible = true / false`.
+- `engine/examples/catgame` now has one picture per pose (looking right) and turns the cat with
+  `flipX`.
 
 ## 23. Rejected alternatives
 

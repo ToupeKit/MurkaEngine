@@ -129,7 +129,8 @@ editor.
 
 **Implemented (M5):** properties of *parts* (`docs/engine-api.md` §4.2) use the dotted name of the
 scripting API: `texture.scale = 2.0`, `body.canRotate = false`, `body.friction = 0.0`,
-`body.bounce = 80.0` (M10), `groundCheck.angle = 30.0`,
+`body.bounce = 80.0` (M10), `groundCheck.angle = 30.0`, `visible = false` and `flipX = true`
+(M12.1, `engine-api.md` §22.9),
 `limit.left = 0.0`. Registry properties that are not stored in scenes (`name`, which is the block
 name, and `xy`) are reported as unknown-property warnings. The names, types, defaults and ranges are
 the class registry's (`murka-core::classdb`); out-of-range values are clamped on load, like in a

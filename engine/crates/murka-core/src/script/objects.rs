@@ -1193,7 +1193,7 @@ macro_rules! part_props {
 #[cfg(test)]
 pub(crate) const GAME_OBJECT_PROPERTIES: &[&str] = &[
     "name", "x", "y", "xy", "rotation", "scale", "size", "alpha", "color", "texture", "rounding",
-    "shape", "fixed", "type", "gravity",
+    "shape", "fixed", "visible", "flipX", "type", "gravity",
 ];
 #[cfg(test)]
 pub(crate) const TEXT_PROPERTIES: &[&str] = &["text", "font"];
@@ -1211,7 +1211,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
     };
     let game_object = props!(NativeClassDesc::<World>::new("GameObject");
         "name", "x", "y", "xy", "rotation", "scale", "size", "alpha", "color", "texture",
-        "rounding", "shape", "fixed", "type", "gravity");
+        "rounding", "shape", "fixed", "visible", "flipX", "type", "gravity");
     let game_object = read_only!(game_object; "body", "groundCheck", "isGrounded", "isTouching")
         .property(
             "animation",

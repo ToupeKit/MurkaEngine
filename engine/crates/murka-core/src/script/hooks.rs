@@ -1099,7 +1099,9 @@ impl FrameHooks for ScriptHooks {
             let Some(entry) = w.script.objects.get(&id) else {
                 continue;
             };
-            if entry.mask & callback::DRAW == 0 {
+            // A hidden object (or one under a hidden parent) shows nothing, so its `draw()`
+            // does not run either (Godot-like); `update` still does.
+            if entry.mask & callback::DRAW == 0 || crate::input::is_hidden(&w.tree, id) {
                 continue;
             }
             let object = self.vm.rooted(&entry.root);

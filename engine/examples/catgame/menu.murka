@@ -15,10 +15,9 @@ load.audio("JumpSound", "sounds/jump.wav")
 load.audio("CatchSound", "sounds/catch.wav")
 load.audio("OverSound", "sounds/over.wav")
 
-create.Animation("RunRight", "pictures/cat_run1_r.png", "pictures/cat_run2_r.png",
-    "pictures/cat_run3_r.png", "pictures/cat_run4_r.png")
-create.Animation("RunLeft", "pictures/cat_run1_l.png", "pictures/cat_run2_l.png",
-    "pictures/cat_run3_l.png", "pictures/cat_run4_l.png")
+# The frames look right; flipX mirrors them to run left.
+create.Animation("Run", "pictures/cat_run1.png", "pictures/cat_run2.png",
+    "pictures/cat_run3.png", "pictures/cat_run4.png")
 
 # The last game's score (a global survives the switch from the game scene back here).
 global lastScore = -1
@@ -54,7 +53,7 @@ end
 
 # The cat runs back and forth under the title: a frame animation plus smooth moves.
 func ready()
-    MenuCat.animation.play("RunRight", 10, true)
+    MenuCat.animation.play("Run", 10, true)
 end
 
 while true do
@@ -63,8 +62,8 @@ while true do
     wait(0.75)
     PlayButton.scale.smooth = 1, 0.75
     wait(2.25)
-    MenuCat.animation.play("RunLeft", 10, true)
+    MenuCat.flipX = true
     MenuCat.x.smooth = -360, 3
     wait(3)
-    MenuCat.animation.play("RunRight", 10, true)
+    MenuCat.flipX = false
 end

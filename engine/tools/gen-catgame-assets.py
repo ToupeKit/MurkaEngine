@@ -5,7 +5,7 @@
 
 Pictures are tiny pixel-art PNGs drawn from the text grids below (the game draws them larger
 with the "nearest" filter): four running frames of a cat, a sitting cat and a jumping cat
-(each looking right and left), a fish and a rock. Sounds are short synthetic WAV files: a jump chirp, a catch bell and a
+(all looking right; the game mirrors them with flipX to look left), a fish and a rock. Sounds are short synthetic WAV files: a jump chirp, a catch bell and a
 "game over" fall. Every pixel and sample is made here; there is no third-party art.
 """
 import math
@@ -33,7 +33,8 @@ PALETTE = {
     "l": (175, 165, 160, 255),  # rock light
 }
 
-# The cat looks right. Head and body are the same in every frame; the legs move.
+# The rows below are drawn with the head on the left; pictures() mirrors them so the saved
+# cat looks right. Head and body are the same in every frame; the legs move.
 CAT_TOP = [
     "..k.k...........",
     ".kpkpk..........",
@@ -141,21 +142,16 @@ def png(rows):
     )
 
 
-def mirrored(rows):
-    return [row[::-1] for row in rows]
-
-
 def pictures():
-    cat = {}
-    for i, legs in enumerate(CAT_LEGS):
-        cat[f"cat_run{i + 1}"] = CAT_TOP + legs
-    cat["cat_sit"] = CAT_SIT
-    cat["cat_jump"] = CAT_JUMP
     out = {}
-    # "_r" looks right, "_l" looks left (the engine does not mirror pictures).
-    for name, rows in cat.items():
-        out[f"{name}_r.png"] = rows
-        out[f"{name}_l.png"] = mirrored(rows)
+    # Only the right-looking cat: the game mirrors it with `flipX` to look left.
+    def mirror(rows):
+        return [row[::-1] for row in rows]
+
+    for i, legs in enumerate(CAT_LEGS):
+        out[f"cat_run{i + 1}.png"] = mirror(CAT_TOP + legs)
+    out["cat_sit.png"] = mirror(CAT_SIT)
+    out["cat_jump.png"] = mirror(CAT_JUMP)
     out["fish.png"] = FISH
     out["rock.png"] = ROCK
     return out

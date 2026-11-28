@@ -1,5 +1,6 @@
-//! `murka`, the desktop runner: runs games in a window (`run`), checks projects (`check`) and
-//! runs standalone MurkaPL files (`script`). See `docs/ARCHITECTURE.md` §14.
+//! `murka`, the desktop runner: runs games in a window (`run`), checks projects (`check`),
+//! runs standalone MurkaPL files (`script`) and builds game APKs (`export`, `keygen`,
+//! [`export`]). See `docs/ARCHITECTURE.md` §14.
 //!
 //! `script` works (with imports, relative to a project root), `check` checks a project,
 //! `run` opens a window ([`window`]), `run --headless` runs a game without a window or GL,
@@ -7,6 +8,7 @@
 //! plays scripted touches and keys ([`input_file`]).
 
 mod audio;
+mod export;
 mod gpu;
 mod host;
 mod input_file;
@@ -93,6 +95,21 @@ Usage:
                                every script in the root is indexed (globals and classes
                                of files that are not imported); wait(seconds)
                                really sleeps
+  murka export [--package ID] [--keystore FILE [--alias NAME]] <game_dir>
+                               check the game, then build an Android APK of it with
+                               this machine's Android SDK, NDK and Rust (through
+                               android/gradlew) into <game_dir>/export/
+                               <name>-<version>[-debug].apk; the package name is
+                               `package` of project.mproj unless --package (like
+                               com.yourname.catgame); without --keystore a debug
+                               APK (debug key, for testing), with it a release APK
+                               signed with that key (passwords are asked, or read
+                               from MURKA_KEYSTORE_PASSWORD / MURKA_KEY_PASSWORD;
+                               --alias: the key's name if the keystore has several)
+  murka keygen [--alias NAME] [--name TEXT] <file.jks>
+                               make a keystore with one signing key (alias 'game',
+                               password asked twice, or MURKA_KEYSTORE_PASSWORD);
+                               back it up and never share it
   murka --version              print the version
   murka --help                 print this help";
 
@@ -109,6 +126,8 @@ enum Command {
         timeout: bool,
         root: Option<PathBuf>,
     },
+    Export(export::ExportOptions),
+    Keygen(export::KeygenOptions),
 }
 
 /// `murka run` options.
@@ -269,6 +288,8 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
         "run" => return parse_run_args(&args[1..]),
         "check" => (Command::Check, "<game_dir>"),
         "script" => return parse_script_args(&args[1..]),
+        "export" => return export::parse_export_args(&args[1..]).map(Command::Export),
+        "keygen" => return export::parse_keygen_args(&args[1..]).map(Command::Keygen),
         other => return Err(format!("unknown command '{other}'")),
     };
     match &args[1..] {
@@ -857,11 +878,20 @@ fn run_headless(o: &RunOptions) -> ExitCode {
 
 /// `murka check`: diagnostics on stderr, a summary on stdout, exit code 1 on errors.
 fn check_game(dir: &Path) -> ExitCode {
+    if check_game_ok(dir) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// The checks of `murka check` (also run by `murka export`): `false` on errors.
+pub(crate) fn check_game_ok(dir: &Path) -> bool {
     let vfs = match DirVfs::new(dir) {
         Ok(vfs) => vfs,
         Err(e) => {
             eprintln!("murka: {}: {e}", dir.display());
-            return ExitCode::FAILURE;
+            return false;
         }
     };
     let report = check_project(Box::new(vfs));
@@ -874,11 +904,7 @@ fn check_game(dir: &Path) -> ExitCode {
         report.errors,
         report.warnings
     );
-    if report.errors > 0 {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    report.errors == 0
 }
 
 fn main() -> ExitCode {
@@ -899,6 +925,8 @@ fn main() -> ExitCode {
         }) => run_script(&path, timeout, root.as_deref()),
         Ok(Command::Run(options)) => run_game(&options),
         Ok(Command::Check(dir)) => check_game(&dir),
+        Ok(Command::Export(options)) => export::export(&options),
+        Ok(Command::Keygen(options)) => export::keygen(&options),
         Err(message) => {
             eprintln!("murka: {message}\n\n{USAGE}");
             // 2 is the conventional exit code for command-line usage errors.

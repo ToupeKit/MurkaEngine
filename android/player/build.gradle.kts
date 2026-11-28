@@ -7,6 +7,15 @@
 //   ./gradlew :player:assembleDebug -Pmurka.game=/path/to/project
 // (a relative path is relative to android/, where gradlew runs:
 //   -Pmurka.game=../engine/tests/projects/two-buttons)
+//
+// `murka export` (engine/crates/murka-cli/src/export.rs) also sets the app's identity:
+//   -Pmurka.applicationId=com.my.game   package name (default: the template's placeholder)
+//   -Pmurka.label=...                   app name on the phone (default: `name` of project.mproj)
+//   -Pmurka.versionName=1.0.0 -Pmurka.versionCode=1
+//   -Pmurka.orientation=portrait|landscape   (default: display.orientation of project.mproj)
+// Values may use \uXXXX escapes (the export sends non-ASCII text that way, so it arrives
+// intact whatever the locale of the Gradle JVM). Signing keys never pass through Gradle:
+// the export builds an unsigned release APK and signs it with apksigner itself.
 
 import java.io.File
 
@@ -14,7 +23,15 @@ plugins {
     id("com.android.application")
 }
 
-val gameDir: File = (findProperty("murka.game") as String?)
+/** `\uXXXX` escapes decoded (one UTF-16 unit each, so surrogate pairs come out whole). */
+fun unescapeUnicode(text: String): String =
+    Regex("""\\u([0-9a-fA-F]{4})""").replace(text) { it.groupValues[1].toInt(16).toChar().toString() }
+
+/** `-Pmurka.<name>`, decoded, or null when it is missing or empty. */
+fun murkaProperty(name: String): String? =
+    (findProperty("murka.$name") as String?)?.let(::unescapeUnicode)?.takeIf { it.isNotEmpty() }
+
+val gameDir: File = murkaProperty("game")
     ?.let { rootProject.file(it) }
     ?: rootProject.file("../engine/examples/hello")
 
@@ -26,10 +43,33 @@ val gameManifest: String = gameDir.resolve("project.mproj").let {
 
 fun mprojString(key: String): String? =
     Regex("""(?m)^\s*$key\s*=\s*"((?:[^"\\]|\\.)*)"""").find(gameManifest)?.groupValues?.get(1)
+        ?.replace(Regex("""\\(.)""")) { it.groupValues[1] }
 
-val gameName = mprojString("name") ?: "Murka game"
-val gameOrientation = Regex("""orientation\s*:\s*"(portrait|landscape)"""")
-    .find(gameManifest)?.groupValues?.get(1) ?: "portrait"
+/**
+ * The label as aapt2 reads an attribute: a leading `@` or `?` would make it a resource
+ * reference, so it is escaped; quotes and backslashes are escaped too (the XML escaping of
+ * `&` and `<` is done by the manifest merger).
+ */
+fun aaptText(text: String): String {
+    val escaped = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("'", "\\'")
+        .replace(Regex("""[\r\n\t]+"""), " ")
+    return if (escaped.startsWith("@") || escaped.startsWith("?")) "\\$escaped" else escaped
+}
+
+val gameName = murkaProperty("label") ?: mprojString("name") ?: "Murka game"
+val gameOrientation = murkaProperty("orientation")
+    ?: Regex("""orientation\s*:\s*"(portrait|landscape)"""").find(gameManifest)?.groupValues?.get(1)
+    ?: "portrait"
+require(gameOrientation == "portrait" || gameOrientation == "landscape") {
+    "murka.orientation must be portrait or landscape, got $gameOrientation"
+}
+val gameApplicationId = murkaProperty("applicationId") ?: "com.kbs.murkaengine.player"
+val gameVersionName = murkaProperty("versionName") ?: "0.1.0"
+val gameVersionCode = murkaProperty("versionCode")?.let {
+    requireNotNull(it.toIntOrNull()?.takeIf { code -> code in 1..2_100_000_000 }) {
+        "murka.versionCode must be a whole number from 1 to 2100000000, got $it"
+    }
+} ?: 1
 
 android {
     namespace = "com.kbs.murkaengine.player.app"
@@ -37,17 +77,17 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        // Placeholder: export replaces it with the game's package name.
-        applicationId = "com.kbs.murkaengine.player"
+        // The template's placeholder unless `murka export` gives the game's package name.
+        applicationId = gameApplicationId
         minSdk = 26
         // Google Play: new apps and updates must target API 36 since 2026-08-31.
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = gameVersionCode
+        versionName = gameVersionName
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
-        manifestPlaceholders["gameName"] = gameName
+        manifestPlaceholders["gameName"] = aaptText(gameName)
         manifestPlaceholders["gameOrientation"] =
             if (gameOrientation == "landscape") "sensorLandscape" else "sensorPortrait"
     }
@@ -87,7 +127,8 @@ dependencies {
 /**
  * Copies a MurkaEngine project into assets/game/ and writes assets/game.index, the file
  * list that `ApkAssetVfs` reads (engine/crates/murka-android/src/assets.rs). Editor-private
- * data (`.murka/`) and other hidden files are left out.
+ * data (`.murka/`) and other hidden files are left out, and so are the project's `export/`
+ * folder (earlier APKs of `murka export`) and signing keys, which must never ship.
  */
 abstract class PackGame : DefaultTask() {
     @get:InputDirectory
@@ -97,6 +138,11 @@ abstract class PackGame : DefaultTask() {
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
+    /** Key files (keystores, .pem, .key) by their usual extensions, at any depth (a script-level function would make this
+     *  task class an inner class, which Gradle cannot create). */
+    private fun isSigningKey(file: File): Boolean =
+        file.extension.lowercase() in setOf("jks", "keystore", "p12", "pfx", "pem", "key")
+
     @TaskAction
     fun pack() {
         val root = gameProject.get().asFile
@@ -104,8 +150,10 @@ abstract class PackGame : DefaultTask() {
         out.deleteRecursively()
         val game = out.resolve("game")
         val files = root.walkTopDown()
-            .onEnter { dir -> dir == root || !dir.name.startsWith(".") }
-            .filter { it.isFile && !it.name.startsWith(".") }
+            .onEnter { dir ->
+                dir == root || !(dir.name.startsWith(".") || dir.parentFile == root && dir.name == "export")
+            }
+            .filter { it.isFile && !it.name.startsWith(".") && !isSigningKey(it) }
             .map { it.relativeTo(root).invariantSeparatorsPath }
             .sorted()
             .toList()

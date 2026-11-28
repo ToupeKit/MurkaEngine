@@ -60,7 +60,7 @@ fn menu_game_over_and_the_best_score_after_a_restart() {
     let menu = play(5, "", &saves);
     assert!(menu.contains("\"Best\" text \"Рекорд: 0\""), "{menu}");
     assert!(
-        menu.contains("\"MenuCat\" sprite \"pictures/cat_run1_r.png\""),
+        menu.contains("\"MenuCat\" sprite \"pictures/cat_run1.png\""),
         "{menu}"
     );
 
@@ -72,10 +72,25 @@ fn menu_game_over_and_the_best_score_after_a_restart() {
         running.contains("\"Cat\" sprite \"pictures/cat_run"),
         "{running}"
     );
+    // Running right: the pictures as drawn; running left: mirrored (flipX).
+    let cat_line = |snapshot: &str| {
+        snapshot
+            .lines()
+            .find(|l| l.contains("\"Cat\" sprite"))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(!cat_line(&running).contains("flipX"), "{running}");
+    let left = play(60, "10 tap 0 -20\n30 down -540 -280\n", &tmp("saves-left"));
+    let cat = cat_line(&left);
+    assert!(
+        cat.contains("pictures/cat_run") && cat.ends_with(" flipX"),
+        "{left}"
+    );
     input.push_str("90 up -370 -280\n100 tap 500 -280\n");
     let jumping = play(110, &input, &saves);
     assert!(
-        jumping.contains("\"Cat\" sprite \"pictures/cat_jump_r.png\""),
+        jumping.contains("\"Cat\" sprite \"pictures/cat_jump.png\""),
         "{jumping}"
     );
     for frame in (2000..=9000).step_by(500) {

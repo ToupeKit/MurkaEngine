@@ -104,6 +104,8 @@ pub enum DrawCmd {
         rounding: f32,
         texture_scale: f32,
         tint: DrawColor,
+        /// `flipX`: the picture is mirrored left to right inside the same quad.
+        flip_x: bool,
     },
     /// A text centered on `center`; `scale` 1 = a font size of 32 game pixels. `size` (the
     /// text's box, scale applied) and `glyphs` are filled in by the engine after the list
@@ -316,6 +318,7 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
             rounding: scaled(o.texture_rounding.max(o.rounding)),
             texture_scale: o.texture_scale as f32,
             tint: DrawColor::from_color(o.color, alpha),
+            flip_x: o.flip_x,
         });
     }
     let color = DrawColor::from_color(o.color, alpha);
@@ -438,11 +441,17 @@ pub fn build_draw_list_with(
         list.items.clear();
         return;
     };
-    let mut stack: Vec<(NodeId, Xform)> = vec![(root, Xform::IDENTITY)];
-    while let Some((id, parent_xf)) = stack.pop() {
+    // `hidden`: under an object with `visible = false`. Such objects and their `draw()` are
+    // left out, but a camera there still works.
+    let mut stack: Vec<(NodeId, Xform, bool)> = vec![(root, Xform::IDENTITY, false)];
+    while let Some((id, parent_xf, parent_hidden)) = stack.pop() {
         let Some(node) = tree.get(id) else { continue };
         let mut xf = parent_xf;
+        let mut hidden = parent_hidden;
         match &node.kind {
+            NodeKind::GameObject(o) | NodeKind::Text(o, _) if hidden || !o.visible => {
+                hidden = true;
+            }
             NodeKind::GameObject(o) | NodeKind::Text(o, _) => {
                 xf = parent_xf.then(poses.xform(id, o));
                 let target = if o.fixed {
@@ -477,7 +486,7 @@ pub fn build_draw_list_with(
             NodeKind::Camera(_) | NodeKind::Node => {}
         }
         let children: Vec<NodeId> = tree.children(id).collect();
-        stack.extend(children.into_iter().rev().map(|c| (c, xf)));
+        stack.extend(children.into_iter().rev().map(|c| (c, xf, hidden)));
     }
     let mut sink = DrawSink {
         normal: &mut world,
@@ -570,15 +579,18 @@ impl DrawList {
                     rounding,
                     texture_scale,
                     tint,
+                    flip_x,
                 } => format!(
-                    "sprite {:?} at {} size {} rot {} round {} tscale {} {}",
+                    "sprite {:?} at {} size {} rot {} round {} tscale {} {}{}",
                     texture.as_str(),
                     pair(*center),
                     pair(*size),
                     num(*rotation),
                     num(*rounding),
                     num(*texture_scale),
-                    tint.hex()
+                    tint.hex(),
+                    // Only when set, so snapshots of unmirrored pictures stay as they were.
+                    if *flip_x { " flipX" } else { "" }
                 ),
                 DrawCmd::Text {
                     text,
@@ -690,5 +702,117 @@ mod tests {
         assert_eq!(normal.len(), 1);
         assert_eq!(normal[0].space, Space::World);
         assert_eq!(fixed[0].space, Space::Screen);
+    }
+    fn object(x: f64, texture: Option<&str>) -> NodeKind {
+        NodeKind::GameObject(ObjectData {
+            x,
+            size: Some([10.0, 10.0]),
+            shape: Some(Shape::Square),
+            texture: texture.map(|t| ResPath::new(t).unwrap()),
+            ..ObjectData::default()
+        })
+    }
+
+    fn snapshot_of(tree: &SceneTree) -> String {
+        let mut list = DrawList::default();
+        build_draw_list(tree, &mut NoDrawHooks, &mut list);
+        list.snapshot(tree)
+    }
+
+    #[test]
+    fn hidden_objects_hide_their_children_but_not_the_camera() {
+        let mut tree = SceneTree::new();
+        let root = tree.create("Main", NodeKind::Node).unwrap();
+        tree.set_root(root).unwrap();
+        let parent = tree.create("Parent", object(0.0, None)).unwrap();
+        tree.add_child(root, parent).unwrap();
+        let child = tree.create("Child", object(5.0, None)).unwrap();
+        tree.add_child(parent, child).unwrap();
+        let cam = tree
+            .create(
+                "Cam",
+                NodeKind::Camera(crate::node::CameraData {
+                    x: 7.0,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        tree.add_child(parent, cam).unwrap();
+        let other = tree.create("Other", object(50.0, None)).unwrap();
+        tree.add_child(root, other).unwrap();
+        let shown = snapshot_of(&tree);
+        assert!(
+            shown.contains("\"Parent\"") && shown.contains("\"Child\""),
+            "{shown}"
+        );
+        tree.get_mut(parent)
+            .unwrap()
+            .kind
+            .set("visible", crate::PropValue::Bool(false))
+            .unwrap();
+        let hidden = snapshot_of(&tree);
+        assert!(
+            !hidden.contains("\"Parent\"") && !hidden.contains("\"Child\""),
+            "{hidden}"
+        );
+        assert!(hidden.contains("\"Other\""), "{hidden}");
+        assert!(
+            hidden.starts_with("clear #000000ff design 720x1280 camera (7, 0)"),
+            "{hidden}"
+        );
+        // A hidden child alone leaves its parent drawn.
+        tree.get_mut(parent)
+            .unwrap()
+            .kind
+            .set("visible", crate::PropValue::Bool(true))
+            .unwrap();
+        tree.get_mut(child)
+            .unwrap()
+            .kind
+            .set("visible", crate::PropValue::Bool(false))
+            .unwrap();
+        let one = snapshot_of(&tree);
+        assert!(
+            one.contains("\"Parent\"") && !one.contains("\"Child\""),
+            "{one}"
+        );
+    }
+
+    #[test]
+    fn flip_x_mirrors_only_the_own_picture() {
+        let mut tree = SceneTree::new();
+        let root = tree.create("Main", NodeKind::Node).unwrap();
+        tree.set_root(root).unwrap();
+        let cat = tree.create("Cat", object(0.0, Some("cat.png"))).unwrap();
+        tree.add_child(root, cat).unwrap();
+        let hat = tree.create("Hat", object(3.0, Some("hat.png"))).unwrap();
+        tree.add_child(cat, hat).unwrap();
+        let box_ = tree.create("Box", object(-3.0, None)).unwrap();
+        tree.add_child(root, box_).unwrap();
+        let before = snapshot_of(&tree);
+        assert!(!before.contains("flipX"), "{before}");
+        for id in [cat, box_] {
+            tree.get_mut(id)
+                .unwrap()
+                .kind
+                .set("flipX", crate::PropValue::Bool(true))
+                .unwrap();
+        }
+        let after = snapshot_of(&tree);
+        let line = |name: &str| {
+            after
+                .lines()
+                .find(|l| l.contains(&format!("\"{name}\"")))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(line("Cat").ends_with(" flipX"), "{after}");
+        // Children keep their own picture, and the position of the child is not mirrored.
+        assert!(
+            !line("Hat").contains("flipX") && line("Hat").contains("at (3, 0)"),
+            "{after}"
+        );
+        // A shape has no picture to mirror.
+        assert!(!line("Box").contains("flipX"), "{after}");
     }
 }

@@ -790,7 +790,12 @@ MyGame/
   main.mscn            main scene (the manifest's scenes may point anywhere)
   scenes/  scripts/  sprites/  sounds/  fonts/      conventions only, any layout works
   .murka/              editor-private (caches, editor state, last run log); never exported
+  export/              APKs made by `murka export` (§14.1); never packed into a game
 ```
+
+Besides hidden files and folders, the packer leaves out the top-level `export/` folder and
+signing keys (`*.jks`, `*.keystore`, `*.p12`, `*.pfx`, `*.pem`, `*.key`, any depth, case-insensitive), so neither earlier APKs nor a key put
+into the game folder by mistake ever ship inside an APK.
 
 The manifest holds: name, package id, version name/code, engine version, main scene, extension for
 new scripts (`.murka` or `.mpl`), icon, display (design size, stretch mode, orientation), physics
@@ -1099,6 +1104,56 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
   touch and keyboard mapping is in section 10.
 - Argument parsing is hand-written (a handful of flags; no `clap`).
 
+### 14.1 `murka export` and `murka keygen` (M12.1)
+
+Until the on-device export of M15 exists, the desktop binary builds game APKs on this machine
+with the Android SDK, NDK and Rust it already has (user decision 10a), through the Gradle
+project in `android/` (`MURKA_ANDROID_DIR` overrides where it is; default: the source checkout
+the binary was built from).
+
+```
+murka export [--package ID] [--keystore FILE [--alias NAME]] <game_dir>
+murka keygen [--alias NAME] [--name TEXT] <file.jks>
+```
+
+- **First the checks of `murka check`**; errors stop the export. Then the package name:
+  `package` of `project.mproj`, or `--package` (it wins). It must be a legal `applicationId`
+  (two or more dot-separated parts, each starting with a Latin letter, only `a-z A-Z 0-9 _`),
+  not one of MurkaEngine's own (`com.kbs.murkaengine*`); errors show an example
+  (`com.yourname.catgame`); `com.example.*` is allowed with a warning (fine for testing,
+  Google Play refuses it). Different packages install side by side on a phone.
+- **Missing tools are reported all at once with the install command**: JDK 17+ (`pacman`),
+  the SDK platform 36, build tools 36.0.0 and NDK 27.2 (`sdkmanager`), cargo, `cargo-ndk`
+  (`cargo install`) and the two Rust targets (`rustup target add`). The SDK is found through
+  `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `android/local.properties` or `~/Android/Sdk` (then passed
+  to Gradle as `ANDROID_HOME`).
+- **Gradle** runs `:player:assembleDebug` or `:player:assembleRelease` with
+  `-Pmurka.game`, `-Pmurka.applicationId`, `-Pmurka.label` (project `name`),
+  `-Pmurka.versionName` / `-Pmurka.versionCode` (`version`, `versionCode`) and
+  `-Pmurka.orientation` (`display.orientation`). Values are ASCII with `\uXXXX` escapes (decoded
+  by `player/build.gradle.kts`), so Cyrillic names and paths survive any JVM locale. Without
+  these properties the build keeps its old defaults (placeholder package, `0.1.0`, the label
+  and orientation from `project.mproj`). Progress: one rewritten status line on a terminal
+  (task, cargo crate, elapsed time), the executed tasks otherwise; on failure the last 60 lines
+  of Gradle's output.
+- **Signing (decision 11a).** Without `--keystore`: a debug APK signed with the debug key, for
+  testing. With `--keystore`: a release build that Gradle leaves **unsigned**; `murka` then runs
+  the SDK's `zipalign -P 16 -f 4` and `apksigner sign` (v2 + v3 for minSdk 26) and
+  `apksigner verify`. Passwords are asked on the terminal without echo (or read from
+  `MURKA_KEYSTORE_PASSWORD` / `MURKA_KEY_PASSWORD` for scripts) before the build starts, and
+  reach only `apksigner`, through its own environment (`--ks-pass env:...`): never a command
+  line (`ps`), never Gradle (its configuration cache and task history would store inputs on
+  disk), never a log or the build folders; Gradle's environment has them removed. Minification
+  stays off (`isMinifyEnabled = false`). No custom icon yet (decision 12b).
+- **Output (decision 13a):** `<game_dir>/export/<name>-<version>.apk`, debug
+  `<name>-<version>-debug.apk`; characters that file systems or shells dislike become `_`,
+  letters of any script stay (`Котик_и_рыбки-1.0.0-debug.apk`).
+- **`keygen`** runs the JDK's `keytool -genkeypair` (PKCS12, RSA 2048, 10000 days, `CN=` from
+  `--name`, alias `game` by default; the key has the keystore's password) with the password from
+  keytool's environment (`-storepass:env`), refuses to overwrite a file, makes the file readable
+  by its owner only, and prints a warning to back it up and never lose or share it.
+  `.gitignore` ignores `*.jks`, `*.keystore`, `*.p12` and `export/`.
+
 ---
 
 ## 15. Build
@@ -1207,6 +1262,9 @@ skipped by symphonia's probe without the `id3v2` feature (tested), so it stays o
 
 Dev tools (not linked into anything): `bindgen-cli` (BSD-3-Clause), `cargo-ndk`
 (MIT OR Apache-2.0), `cargo-deny` (MIT OR Apache-2.0).
+M12.1 adds no crates: `murka export` / `murka keygen` run the JDK's `keytool` (GPLv2 with the
+Classpath Exception, OpenJDK) and the SDK build tools' `zipalign` and `apksigner` (Apache-2.0)
+as separate processes; passwords are read without echo with `stty` (no `rpassword`).
 Android side: AndroidX, Jetpack Compose, Material 3, Kotlin stdlib and `apksig` are Apache-2.0.
 
 Notes:

@@ -11,9 +11,8 @@ var best = load.data("best", 0)
 class Cat
     type = dynamic
     size = 96, 72
-    texture = load.texture("pictures/cat_sit_r.png")
+    texture = load.texture("pictures/cat_sit.png")
     var dir = 0                 # -1 left, 1 right, 0 standing (set by the buttons)
-    var facing = "r"
 
     func ready()
         body.canRotate = false
@@ -27,16 +26,15 @@ class Cat
     end
 
     func update(dt)
-        if dir < 0 then facing = "l" end
-        if dir > 0 then facing = "r" end
+        # The pictures look right; flipX mirrors them (and the running frames) to look left.
+        if dir < 0 then flipX = true end
+        if dir > 0 then flipX = false end
         if not isGrounded then
-            texture = load.texture(f"pictures/cat_jump_{facing}.png")    # stops the animation
+            texture = load.texture("pictures/cat_jump.png")    # stops the animation
         elif dir != 0 then
-            var run = "RunRight"
-            if dir < 0 then run = "RunLeft" end
-            animation.play(run, 12, true)   # the same animation again keeps running
+            animation.play("Run", 12, true)     # the same animation again keeps running
         else
-            texture = load.texture(f"pictures/cat_sit_{facing}.png")
+            texture = load.texture("pictures/cat_sit.png")
         end
     end
 end

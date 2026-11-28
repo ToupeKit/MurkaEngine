@@ -781,7 +781,7 @@ pub(crate) static DOCS: &[Doc] = &[
         "0 = invisible, 100 = solid",
         "Button.alpha = 50",
     )
-    .aliases(&["opacity", "transparency", "visible", "visibility"]),
+    .aliases(&["opacity", "transparency"]),
     Doc::property(
         "GameObject.color",
         "obj.color = r, g, b",
@@ -816,6 +816,28 @@ pub(crate) static DOCS: &[Doc] = &[
         "Score.fixed = true",
     )
     .aliases(&["ui", "hud"]),
+    Doc::property(
+        "GameObject.visible",
+        "obj.visible = true / false",
+        "false hides the object and its children: not drawn, no taps; physics and scripts go on",
+        "Ghost.visible = false",
+    )
+    .notes(&[
+        "alpha = 0 makes an object see-through, but it still takes taps",
+        "inside a class: visible = false",
+    ])
+    .aliases(&["visibility", "shown", "isShown", "hidden", "isHidden"]),
+    Doc::property(
+        "GameObject.flipX",
+        "obj.flipX = true / false",
+        "true mirrors the picture left to right (also its animation frames)",
+        "Player.flipX = true",
+    )
+    .notes(&[
+        "only the object's own picture is mirrored, not its children; texts ignore it",
+        "inside a class: flipX = dir < 0",
+    ])
+    .aliases(&["flip", "flipH", "flipped", "mirror", "mirrored", "mirrorX", "flipHorizontal", "flip_h", "flip_x", "flipx"]),
     Doc::property(
         "GameObject.type",
         "obj.type = dynamic / static / kinematic / nil",
@@ -2065,18 +2087,152 @@ pub(crate) static DOCS: &[Doc] = &[
     ),
     Doc::mistake(
         "mistake.GameObject.hide",
-        "obj.alpha = 0",
-        "to hide an object make it invisible: obj.alpha = 0",
-        "Ghost.alpha = 0",
+        "obj.visible = false",
+        "to hide an object write obj.visible = false",
+        "Ghost.visible = false",
     )
-    .notes(&["alpha goes from 0 (invisible) to 100 (solid)"]),
+    .notes(&["visible = false hides the object and its children; obj.alpha = 0 only makes it see-through"]),
     Doc::mistake(
         "mistake.GameObject.show",
-        "obj.alpha = 100",
-        "to show a hidden object make it solid: obj.alpha = 100",
-        "Ghost.alpha = 100",
+        "obj.visible = true",
+        "to show a hidden object write obj.visible = true",
+        "Ghost.visible = true",
     )
-    .notes(&["alpha goes from 0 (invisible) to 100 (solid)"]),
+    .notes(&["visible = false hides the object and its children; obj.alpha = 0 only makes it see-through"]),
+    Doc::mistake(
+        "mistake.GameObject.isVisible",
+        "obj.visible = true / false",
+        "an object is shown or hidden with obj.visible = true / false",
+        "if Ghost.visible then Ghost.visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.setVisible",
+        "obj.visible = true / false",
+        "an object is shown or hidden with obj.visible = true / false",
+        "if Ghost.visible then Ghost.visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.setVisibility",
+        "obj.visible = true / false",
+        "an object is shown or hidden with obj.visible = true / false",
+        "if Ghost.visible then Ghost.visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.is_visible",
+        "obj.visible = true / false",
+        "an object is shown or hidden with obj.visible = true / false",
+        "if Ghost.visible then Ghost.visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.flipY",
+        "obj.flipX = true",
+        "pictures can only be mirrored left to right: obj.flipX = true",
+        "Player.flipX = true",
+    ),
+    Doc::mistake(
+        "mistake.name.hide",
+        "visible = false",
+        "to hide an object write visible = false (obj.visible outside the class)",
+        "visible = false",
+    )
+    .notes(&["visible = false hides the object and its children; obj.alpha = 0 only makes it see-through"]),
+    Doc::mistake(
+        "mistake.name.show",
+        "visible = true",
+        "to show a hidden object write visible = true (obj.visible outside the class)",
+        "visible = true",
+    )
+    .notes(&["visible = false hides the object and its children; obj.alpha = 0 only makes it see-through"]),
+    Doc::mistake(
+        "mistake.name.isVisible",
+        "visible = true / false",
+        "an object is shown or hidden with visible = true / false (obj.visible outside the class)",
+        "if visible then visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.name.setVisible",
+        "visible = true / false",
+        "an object is shown or hidden with visible = true / false (obj.visible outside the class)",
+        "if visible then visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.name.setVisibility",
+        "visible = true / false",
+        "an object is shown or hidden with visible = true / false (obj.visible outside the class)",
+        "if visible then visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.name.is_visible",
+        "visible = true / false",
+        "an object is shown or hidden with visible = true / false (obj.visible outside the class)",
+        "if visible then visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.name.flipY",
+        "flipX = true",
+        "pictures can only be mirrored left to right: flipX = true (obj.flipX outside the class)",
+        "flipX = true",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.Hide",
+        "obj.visible = false",
+        "to hide an object write obj.visible = false",
+        "Ghost.visible = false",
+    ),
+    Doc::mistake(
+        "mistake.name.Hide",
+        "visible = false",
+        "to hide an object write visible = false (obj.visible outside the class)",
+        "visible = false",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.setHidden",
+        "obj.visible = true / false",
+        "an object is shown or hidden with obj.visible = true / false",
+        "if Ghost.visible then Ghost.visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.name.setHidden",
+        "visible = true / false",
+        "an object is shown or hidden with visible = true / false (obj.visible outside the class)",
+        "if visible then visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.toggleVisible",
+        "obj.visible = true / false",
+        "an object is shown or hidden with obj.visible = true / false",
+        "if Ghost.visible then Ghost.visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.name.toggleVisible",
+        "visible = true / false",
+        "an object is shown or hidden with visible = true / false (obj.visible outside the class)",
+        "if visible then visible = false end",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.isFlipped",
+        "obj.flipX = true / false",
+        "a picture is mirrored left to right with obj.flipX = true / false",
+        "Player.flipX = true",
+    ),
+    Doc::mistake(
+        "mistake.name.isFlipped",
+        "flipX = true / false",
+        "a picture is mirrored left to right with flipX = true / false (obj.flipX outside the class)",
+        "flipX = true",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.setFlipX",
+        "obj.flipX = true / false",
+        "a picture is mirrored left to right with obj.flipX = true / false",
+        "Player.flipX = true",
+    ),
+    Doc::mistake(
+        "mistake.name.setFlipX",
+        "flipX = true / false",
+        "a picture is mirrored left to right with flipX = true / false (obj.flipX outside the class)",
+        "flipX = true",
+    ),
     Doc::mistake(
         "mistake.GameObject.setPosition",
         "obj.xy = x, y",

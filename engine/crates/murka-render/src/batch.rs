@@ -312,6 +312,7 @@ impl Geometry {
 }
 
 const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const FLIPPED_X_UV: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
 fn quad_of(cmd: &DrawCmd, has_texture: &impl Fn(TextureId) -> bool) -> Option<(TextureKey, Quad)> {
     Some(match cmd {
@@ -355,9 +356,13 @@ fn quad_of(cmd: &DrawCmd, has_texture: &impl Fn(TextureId) -> bool) -> Option<(T
             rounding,
             texture_scale,
             tint,
+            flip_x,
             ..
         } => {
             let id = (*texture_id).filter(|&id| has_texture(id))?;
+            // `flipX` swaps u0 and u1: the same quad (and rounding mask, which is symmetric)
+            // shows the picture mirrored.
+            let uv = if *flip_x { FLIPPED_X_UV } else { FULL_UV };
             // `texture.scale` sizes the picture inside the object; the object stays as big.
             let s = texture_scale.abs();
             (
@@ -367,7 +372,7 @@ fn quad_of(cmd: &DrawCmd, has_texture: &impl Fn(TextureId) -> bool) -> Option<(T
                     half: [size[0].abs() * s / 2.0, size[1].abs() * s / 2.0],
                     rot: sin_cos_degrees(*rotation),
                     radius: rounding.max(0.0),
-                    uv: FULL_UV,
+                    uv,
                     color: premultiplied(*tint),
                 },
             )
@@ -445,6 +450,7 @@ mod tests {
                 rounding: 0.0,
                 texture_scale: 2.0,
                 tint: white(),
+                flip_x: false,
             },
         }
     }
@@ -533,6 +539,29 @@ mod tests {
         assert_eq!(tl.shape, [5.0, 2.0, 0.0]);
         // The UV runs past 0..1 by the padding.
         assert!((tl.uv[0] + 0.1).abs() < 1e-6 && (tl.uv[1] + 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn flipped_sprites_mirror_the_uv_only() {
+        let mut flipped = sprite(0);
+        if let DrawCmd::Sprite { flip_x, .. } = &mut flipped.cmd {
+            *flip_x = true;
+        }
+        let plain = Geometry::build(&list(vec![sprite(0)]), &fit100(), |_| true);
+        let g = Geometry::build(&list(vec![flipped]), &fit100(), |_| true);
+        for (a, b) in plain.vertices.iter().zip(&g.vertices) {
+            assert_eq!((a.pos, a.local, a.shape), (b.pos, b.local, b.shape));
+            // u mirrored around the middle, v unchanged (the padding stays outside 0..1).
+            assert!(
+                (a.uv[0] + b.uv[0] - 1.0).abs() < 1e-6,
+                "{:?} {:?}",
+                a.uv,
+                b.uv
+            );
+            assert_eq!(a.uv[1], b.uv[1]);
+        }
+        // Top-left corner: the right edge of the picture.
+        assert!(g.vertices[0].uv[0] > 1.0);
     }
 
     #[test]

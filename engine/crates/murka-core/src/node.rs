@@ -73,6 +73,11 @@ pub struct ObjectData {
     pub rounding: f64,
     pub shape: Option<Shape>,
     pub fixed: bool,
+    /// `false`: neither the object nor its children are drawn or take touches; physics and
+    /// scripts go on (`engine-api.md` §5.1).
+    pub visible: bool,
+    /// Mirrors the object's own picture left to right (not its children, not a text).
+    pub flip_x: bool,
     pub body_type: Option<BodyType>,
     /// Percent of the world gravity.
     pub gravity: f64,
@@ -117,6 +122,8 @@ impl Default for ObjectData {
             rounding: 0.0,
             shape: None,
             fixed: false,
+            visible: true,
+            flip_x: false,
             body_type: None,
             gravity: 100.0,
             body_rounding: 0.0,
@@ -285,6 +292,8 @@ impl NodeKind {
             "rounding" => V::Float(o.rounding),
             "shape" => o.shape.map_or(V::Nil, |s| V::Str(s.as_str().to_owned())),
             "fixed" => V::Bool(o.fixed),
+            "visible" => V::Bool(o.visible),
+            "flipX" => V::Bool(o.flip_x),
             "type" => o
                 .body_type
                 .map_or(V::Nil, |t| V::Str(t.as_str().to_owned())),
@@ -418,6 +427,8 @@ impl NodeKind {
             "rounding" => o.rounding = float(&value)?,
             "shape" => o.shape = opt_choice(&value, Shape::parse)?,
             "fixed" => o.fixed = boolean(&value)?,
+            "visible" => o.visible = boolean(&value)?,
+            "flipX" => o.flip_x = boolean(&value)?,
             "type" => o.body_type = opt_choice(&value, BodyType::parse)?,
             "gravity" => o.gravity = float(&value)?,
             "body.rounding" => o.body_rounding = float(&value)?,
@@ -439,9 +450,10 @@ mod tests {
     use crate::classdb::{PropType, ResKind};
 
     /// A non-default value of the property's type, to check that `set` reaches `get`.
-    fn sample(ty: PropType) -> PropValue {
+    fn sample(ty: PropType, default: &PropValue) -> PropValue {
         match ty {
-            PropType::Bool => PropValue::Bool(false),
+            // The opposite of the default, so set/get is really checked.
+            PropType::Bool => PropValue::Bool(*default != PropValue::Bool(true)),
             PropType::Int => PropValue::Int(7),
             PropType::Float => PropValue::Float(42.5),
             PropType::String => PropValue::Str("hi".into()),
@@ -478,7 +490,7 @@ mod tests {
                         prop.name
                     );
                 }
-                let value = sample(prop.ty);
+                let value = sample(prop.ty, &prop.default);
                 kind.set(prop.name, value.clone()).unwrap();
                 assert_eq!(kind.get(prop.name), Some(value), "set/get of {}", prop.name);
                 if prop.nullable {

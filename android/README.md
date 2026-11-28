@@ -34,6 +34,51 @@ in `assets/game/`, it carries the engine's own files in `assets/engine/`: `playe
 downloads Gradle and the Android plugin into `~/.gradle`. `../engine/tools/check.sh
 --android-apk` runs the same build after the Rust checks.
 
+### Properties (used by `murka export`)
+
+| Property | Default | What |
+|----------|---------|------|
+| `-Pmurka.game=DIR` | `../engine/examples/hello` | the project packed into `assets/game/` (without hidden files, the top-level `export/` folder and `*.jks`/`*.keystore`/`*.p12`/`*.pfx`/`*.pem`/`*.key` keys at any depth) |
+| `-Pmurka.applicationId=ID` | `com.kbs.murkaengine.player` | package name |
+| `-Pmurka.label=TEXT` | `name` of `project.mproj` | app name under the icon |
+| `-Pmurka.versionName=V`, `-Pmurka.versionCode=N` | `0.1.0`, `1` | version |
+| `-Pmurka.orientation=portrait\|landscape` | `display.orientation` of `project.mproj` | screen orientation |
+
+Values may use `\uXXXX` escapes (the export sends non-ASCII text that way). The release build
+(`:player:assembleRelease`) has no signing config: it makes
+`player/build/outputs/apk/release/player-release-unsigned.apk`, which `murka export --keystore`
+aligns and signs with `apksigner`, so signing passwords never pass through Gradle.
+
+## Game APKs: `murka export`
+
+From the engine folder (`cargo build -p murka-cli` makes `target/debug/murka`):
+
+```sh
+murka export examples/catgame                                  # debug APK, debug key
+murka export --package com.yourname.catgame examples/catgame   # another package name
+murka keygen ~/keys/my-games.jks                               # once: your own signing key
+murka export --keystore ~/keys/my-games.jks examples/catgame   # release APK, signed with it
+```
+
+- First the same checks as `murka check`; errors stop it.
+- The package name is `package` in `project.mproj` (or `--package`, which wins); the app name is
+  `name` (Cyrillic works), the version `version` / `versionCode`, the orientation
+  `display.orientation`. The default launcher icon stays (no custom icons yet). Games with
+  different package names install side by side; `com.example.*` gives a warning (fine for
+  testing, Google Play refuses it).
+- The APK goes to `<game>/export/<name>-<version>.apk` (`...-debug.apk` for debug builds), for
+  example `examples/catgame/export/Котик_и_рыбки-1.0.0-debug.apk`. Install it with
+  `adb install -r "<file>"`.
+- Missing tools (JDK, SDK platform 36, build tools 36.0.0, NDK 27.2, cargo-ndk, Rust targets) are
+  listed with the command that installs them.
+- Passwords of `--keystore` are asked without echo before the build starts (or come from
+  `MURKA_KEYSTORE_PASSWORD` / `MURKA_KEY_PASSWORD`; the key password defaults to the keystore
+  password). `--alias NAME` picks the key if the keystore has several.
+- **`murka keygen`** makes a PKCS12 keystore with one key (alias `game`, `--name` for the
+  certificate). Back the file and its password up and never share them: without them no update
+  of a published game is possible. Never put keystores into a game folder or into git
+  (`*.jks`, `*.keystore`, `*.p12` and `export/` are in `.gitignore`).
+
 ## Install and run
 
 ```sh
@@ -117,3 +162,18 @@ Build the cat example: `./gradlew :player:assembleDebug -Pmurka.game=../engine/e
    the record is still there (saves are written at the end of the frame and on pause).
 7. Back: in the game it goes to the menu; in the menu it closes the game.
 8. The same on armeabi-v7a (`adb install -r --abi armeabi-v7a ...`).
+
+## Manual checks (M12.1: flipX, visible, murka export)
+
+1. `murka export examples/catgame`, then
+   `murka export --package com.example.platformer examples/platformer`; install both with
+   `adb install -r ...`: two icons ("Котик и рыбки" and the platformer's name), both run, the
+   first one in landscape.
+2. In the cat game, hold `<`: the cat runs left with mirrored running frames, and sits looking
+   left after it stops; `>` turns it back. The menu cat turns at each end of its run.
+3. Export again with a higher `versionCode` in `project.mproj`: `adb install -r` updates the game
+   and keeps its record (same package, same debug key).
+4. `murka keygen /tmp/test.jks`, then `murka export --keystore /tmp/test.jks examples/catgame`:
+   `export/Котик_и_рыбки-1.0.0.apk`; installing it over the debug build fails with
+   `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (another key), after `adb uninstall com.example.catgame`
+   it installs and runs.

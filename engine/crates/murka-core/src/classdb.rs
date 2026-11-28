@@ -449,6 +449,8 @@ impl ClassRegistry {
             PropertyInfo::float("rounding", 0.0, Unit::Pixels, "Rounds the corners of the shape, texture and body.").range(Range::NON_NEGATIVE),
             PropertyInfo::new("shape", T::Choice(SHAPES), V::Nil, "\"Square\", \"Circle\" or nil (no shape).").nullable(),
             PropertyInfo::new("fixed", T::Bool, V::Bool(false), "Stays on the screen and ignores the camera."),
+            PropertyInfo::new("visible", T::Bool, V::Bool(true), "false hides the object and its children: not drawn, no touches; physics and scripts go on."),
+            PropertyInfo::new("flipX", T::Bool, V::Bool(false), "true mirrors the picture left to right (not the children; texts ignore it)."),
             PropertyInfo::new("type", T::Choice(BODY_TYPES), V::Nil, "Physics body type; nil = no physics.").nullable(),
             PropertyInfo::float("gravity", 100.0, Unit::Percent, "Percent of the game's gravity; 100 = normal."),
             PropertyInfo::float("body.rounding", 0.0, Unit::Pixels, "Rounds the corners of the body only.").range(Range::NON_NEGATIVE).no_smooth(),
