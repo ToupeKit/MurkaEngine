@@ -634,15 +634,37 @@ same with and without the loss (GL 3.3 and GL ES 3.0).
   (configurable). `Mixer::render(&mut [f32])` is a pure, real-time-safe function, testable by
   rendering into a buffer.
 - **Output backends** (in platform crates):
-  - Android: **AAudio directly** through the `ndk` crate (`audio` feature, API level 26):
-    float output, `PerformanceMode::LowLatency`, shared mode, data callback calls `Mixer::render`.
-    The error callback reopens the stream after `AAUDIO_ERROR_DISCONNECTED` (headphones unplugged,
-    device change) from a separate thread, as AAudio requires. The stream stops on Activity pause.
+  - Android: **AAudio directly**, declared by hand in `murka-android/src/android/ffi.rs` (no
+    `ndk` crate, §13.2; links `libaaudio`, API level 26), in `android/aaudio.rs`: float output,
+    low-latency performance mode, shared mode, data callback calls `Mixer::render` (device
+    channel counts other than 2 are converted). The error callback reopens the stream after
+    `AAUDIO_ERROR_DISCONNECTED` (headphones unplugged, device change) from a separate thread, as
+    AAudio requires. The stream stops on Activity pause and starts again on resume (a stream
+    that cannot start is reopened).
   - Desktop: **`cpal`** (ALSA backend; works under PipeWire/PulseAudio through their ALSA plugins;
     needs the `alsa-lib` system package, normally installed on Arch).
   - Rejected: `cpal` on Android (its AAudio host needs a JNI context via `ndk-context` for device
     queries and adds an indirection we don't need; direct AAudio is a few hundred lines);
     OpenSL ES (deprecated); Oboe (C++, more build complexity than it saves at minSdk 26).
+- **Who renders the mixer** (M11): `murka-core` makes the controller/mixer pair
+  (`murka_audio::channel`) in `World::audio`. A host with a device takes the mixer
+  (`Game::take_mixer`) and renders it from its callback; without one (tests, `--headless`,
+  `--screenshot`, no sound device) the game renders it each frame into a scratch buffer (a
+  null output), so sounds start, end and free their memory the same way. A device that cannot
+  be opened is a warning, never an error. `Game::set_audio_paused` (Android pause) makes the
+  mixer render silence without moving on. `game.paused` sends `Command::GamePaused`: every
+  voice fades out and holds its position (voices started meanwhile hold from the start); a
+  voice paused by `PauseGroup` stays paused when the game goes on.
+- **Real-time safety** (M11): decoded sounds are `Arc`s sent in commands; a voice that ends
+  sends its source back in an event, so memory is freed on the game thread. Streams: one
+  `rtrb` ring buffer of 0.5 s per playing copy, filled by the `murka-music` worker thread
+  (polls every 20 ms); looping restarts the decoder at the end. Volume changes, stop and pause
+  ramp over 256 frames (no clicks); the limiter is linear up to 0.8 and bends smoothly towards 1.
+  Gains are sanitized when a command arrives (NaN and negative = 0, at most `MAX_GAIN` = 16) and
+  pan to -1..1, so the output is always finite. The command queue holds 1024 commands; a burst
+  that does not fit waits in a game-thread backlog sent on the next frames, where stop / pause /
+  resume and gain commands are merged (the last state wins, so a final `stop` is never lost) and
+  at most 32 plays wait (later plays fail and are logged once per sound per frame).
 - Audio focus, ducking and Bluetooth latency handling: android-expert, later.
 
 ---
@@ -1123,7 +1145,7 @@ BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, BSL-1.0, CC0-1.0, Unlicen
 | `glutin` | 0.32 | Apache-2.0 | murka-cli | desktop GL context, offscreen EGL device context (features: `egl`, `glx`, `x11`, `wayland`) |
 | `glutin-winit` | 0.5 | MIT | murka-cli | glue for the two above (same features) |
 | `raw-window-handle` | 0.6 | MIT OR Apache-2.0 OR Zlib | murka-cli | window handle glue |
-| `cpal` | 0.18 | Apache-2.0 | murka-cli | desktop audio output |
+| `cpal` | 0.18 | Apache-2.0 | murka-cli | desktop audio output, default features (ALSA only) |
 | `jni-sys` | 0.4 | MIT OR Apache-2.0 | murka-android (Android only) | raw JNI definitions (+ `jni-sys-macros`, a build-time proc macro: `syn`/`quote`/`proc-macro2`/`unicode-ident`, MIT OR Apache-2.0, `unicode-ident` also Unicode-3.0) |
 | `libc` | 0.2 | MIT OR Apache-2.0 | murka-android (Android only) | `dlopen`/`dlsym` for the GL loader |
 | Noto Sans Regular (font file, not code) | latest release | **SIL OFL 1.1** | editor + player template assets | default font (Latin, Cyrillic, Greek) |
@@ -1139,6 +1161,17 @@ dependency tree only gains `glow`, `png` (+ `fdeflate`, `flate2`, `miniz_oxide`,
 Changed in M7: `jni` 0.22, `ndk` 0.9, `libloading` and `android_logger` are **not** used. The
 NDK's asset manager and logcat are a handful of C functions declared in `murka-android`, and the
 JNI boundary is small enough for `jni-sys`. AAudio (M11) will be declared the same way.
+
+Checked in M11 (`cargo tree`): `symphonia` 0.6 brings only its own MPL-2.0 sub-crates
+(`symphonia-core`, `-common`, `-metadata`, `-format-riff`, `-format-ogg`, `-codec-pcm`,
+`-codec-vorbis`, `-bundle-mp3`) and `lazy_static`, `log`, `regex-lite`, `smallvec`, `bitflags`,
+`bytemuck`, `num-complex`, `num-traits`, `autocfg` (MIT OR Apache-2.0, `bytemuck` also Zlib) and
+`extended` (MIT); no SIMD FFT crate (default features off). `cpal` on Linux brings `alsa` 0.11
+(MIT OR Apache-2.0), `alsa-sys` 0.4 (MIT; finds `alsa-lib` with `pkg-config`, MIT OR
+Apache-2.0), `dasp_sample` (MIT OR Apache-2.0) and `cfg-if`; its macOS/Windows-only crates in
+the lock file (`coreaudio-rs`, `objc2-*`, `block2`, `mach2`, `windows*`, `num-derive`) are MIT,
+Apache-2.0, Zlib or BSD-2-Clause and never built. The ID3v2 tag at the start of most MP3 files is
+skipped by symphonia's probe without the `id3v2` feature (tested), so it stays off.
 
 Dev tools (not linked into anything): `bindgen-cli` (BSD-3-Clause), `cargo-ndk`
 (MIT OR Apache-2.0), `cargo-deny` (MIT OR Apache-2.0).
@@ -1204,7 +1237,7 @@ has a concrete demo or test.
 | M8.5 | **Beginner error hints** (done): API docs for every native (`usage`, summary, example, notes), `usage:`/`example:`/`note:` lines under compile and runtime errors, compile-time arity/module/member checks, `xy.smooth`. | Snapshot tests of rendered messages; doc coverage test. |
 | M9 | **Text** (built; device checks pending): fontdue, glyph atlas, `Text` objects, `load.font`, default font. | Latin + Cyrillic text renders sharply on desktop and device. |
 | M10 | **Physics** (built; device checks pending): `murka-box2d-sys` on all three targets, `murka-physics`, body types on `GameObject`, automatic rectangle shapes (circles for `create.Circle`), rounding, gravity percent, `jump`, `move` with collisions, `isTouching`, `isGrounded`/`groundCheck`, `collision` handlers, fixed-step sync, debug draw. (Exact texture outlines: right after v1, decision E10.) | Platformer example (jump on platforms) on device (both ABIs); headless physics tests. |
-| M11 | **Audio**: decoders, mixer, music streaming, cpal and AAudio backends, `load.audio`, `audio` module, named sounds. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |
+| M11 | **Audio** (built; device checks pending): decoders, mixer, music streaming, cpal and AAudio backends, `load.audio`, `audio` module, named sounds. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |
 | M12 | **Animation (v1 scope: frame animations via `create.Animation`/`obj.animation`, `.smooth` tweens; no keyframe tracks), saves (`save`/`load.data`), scene switching and preloading, `game.restart`.** | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |
 | M13 | **Editor skeleton** (Compose M3): project registry and new-project dialog (name, extension, orientation, storage backend), `ProjectStorage` with internal and shared-folder (SAF) backends + run-mirror sync, project zip import/export, file browser, asset import, code editor with diagnostics from Rust, run in `:game` process with error screen, log console. | Create one internal and one shared-folder project on the phone, write a script, run it, see errors with line numbers; export a project to zip and import it back. |
 | M14 | **Scene editor**: node tree view, add/remove/reorder nodes, inspector from the class registry (incl. locked script fields), Rust-owned scene document with undo/redo, `.mscn` save. | Build the example game's scene entirely on the phone. |

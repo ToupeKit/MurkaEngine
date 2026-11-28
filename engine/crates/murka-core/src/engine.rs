@@ -24,6 +24,7 @@ use std::rc::Rc;
 
 use murka_lang::{Diagnostic, Severity, SourceMap, render_diagnostics};
 
+use crate::audio::AudioState;
 use crate::classdb::ClassRegistry;
 use crate::draw::{
     DrawCmd, DrawColor, DrawHooks, DrawItem, DrawList, DrawSink, Space, build_draw_list,
@@ -221,6 +222,8 @@ pub struct World {
     pub input: InputState,
     /// The Box2D world of the running scene and the bodies of its objects.
     pub physics: ScenePhysics,
+    /// Loaded sounds, volumes and the mixer's controller (`audio` module, M11).
+    pub audio: AudioState,
     manifest: Manifest,
     vfs: Rc<dyn Vfs>,
     library: SceneLibrary,
@@ -235,7 +238,9 @@ pub struct World {
 impl World {
     /// Takes the warnings collected since the last call (the runner logs them).
     pub fn take_warnings(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.warnings)
+        let mut warnings = std::mem::take(&mut self.warnings);
+        warnings.extend(self.audio.take_warnings());
+        warnings
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -769,6 +774,7 @@ impl Engine {
                 device: DeviceInfo::default(),
                 input: InputState::default(),
                 physics: ScenePhysics::new(manifest.physics.pixels_per_meter),
+                audio: AudioState::new(),
                 manifest,
                 vfs: Rc::from(vfs),
                 library: SceneLibrary::new(),
@@ -955,6 +961,7 @@ impl Engine {
         };
         if !paused {
             hooks.animate(&mut self.world, scaled_dt);
+            self.world.audio.advance_fades(scaled_dt);
             hooks.update(&mut self.world, scaled_dt);
         }
 
@@ -968,12 +975,19 @@ impl Engine {
             Some(SceneRequest::Switch(name)) => self.start_scene(&name, hooks)?,
             Some(SceneRequest::Restart) => {
                 hooks.game_restarting(&mut self.world);
+                self.world.audio.restart();
                 self.world.game = GameSettings::from_defaults(&self.world.manifest.game);
+                self.world.audio.set_game_paused(self.world.game.paused);
                 self.start(hooks)?;
             }
             None => {}
         }
         hooks.end_of_frame(&mut self.world);
+        // Sounds go on across scene switches; the null output (no device) and the mixer's
+        // events follow real time. `game.paused` pauses them (set at once by the script
+        // property; this catches every other way it changes).
+        self.world.audio.set_game_paused(self.world.game.paused);
+        self.world.audio.end_frame(dt);
 
         // 6. GC
         hooks.collect_garbage(&mut self.world);

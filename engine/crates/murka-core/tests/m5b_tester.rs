@@ -1496,19 +1496,12 @@ fn many_objects_and_name_lookups_stay_fast() {
 
 #[test]
 fn stubs_for_later_milestones_say_which_milestone() {
-    // (`jump` and the other physics stubs became real in M10.)
-    for (src, needle) in [
-        ("load.audio(\"J\", \"j.wav\")\n", "M11"),
-        (
-            "create.Square(\"A\", 0, 0, 1, 1)\nprint(A.animation)\n",
-            "M12",
-        ),
-    ] {
-        let mut r = run(src);
-        let e = r.err(1);
-        assert!(
-            e.contains("not available yet") && e.contains(needle),
-            "{src}: {e}"
-        );
-    }
+    // (`jump` and the other physics stubs became real in M10, sounds in M11.)
+    let src = "create.Square(\"A\", 0, 0, 1, 1)\nprint(A.animation)\n";
+    let mut r = run(src);
+    let e = r.err(1);
+    assert!(
+        e.contains("not available yet") && e.contains("M12"),
+        "{src}: {e}"
+    );
 }

@@ -237,7 +237,7 @@ pub(crate) static DOCS: &[Doc] = &[
         "load",
         "loads files and saved values",
         "Player.texture = load.texture(\"cat.png\")",
-        &["load.texture", "load.font", "load.data"],
+        &["load.texture", "load.font", "load.audio", "load.data"],
     ),
     Doc::function(
         "load.texture",
@@ -260,10 +260,14 @@ pub(crate) static DOCS: &[Doc] = &[
     Doc::function(
         "load.audio",
         "load.audio(name, path)",
-        "a sound or music (M11)",
-        "load.audio(\"Jump\", \"jump.wav\")",
+        "a sound or music file (WAV, OGG or MP3) under a name",
+        "load.audio(\"Jump\", \"sounds/jump.wav\")",
     )
-    .aliases(&["sound", "music"]),
+    .notes(&[
+        "the file is read at once: a missing or broken file is an error of this line",
+        "then play it: audio.play(\"Jump\") or Jump.play",
+    ])
+    .aliases(&["sound", "music", "sfx", "wav", "mp3", "ogg"]),
     Doc::function(
         "load.data",
         "load.data(key, default = nil)",
@@ -357,7 +361,7 @@ pub(crate) static DOCS: &[Doc] = &[
     Doc::property(
         "game.paused",
         "game.paused = true / false",
-        "stops physics, update, smooth changes and wait",
+        "stops physics, update, smooth changes, wait and sounds",
         "game.paused = true",
     )
     .aliases(&["pause"]),
@@ -604,10 +608,60 @@ pub(crate) static DOCS: &[Doc] = &[
     // ---- audio, touch ------------------------------------------------------------------
     Doc::module(
         "audio",
-        "sounds and music by name (M11)",
-        "load.audio(\"Jump\", \"jump.wav\")",
-        &["load.audio"],
+        "sounds and music by name",
+        "audio.play(\"Jump\")",
+        &["load.audio", "audio.play", "audio.volume"],
     ),
+    Doc::function(
+        "audio.play",
+        "audio.play(nameOrPath, repeat = false)",
+        "plays a sound loaded with load.audio, or a sound file",
+        "audio.play(\"Jump\")",
+    )
+    .notes(&["audio.play(\"Music\", true) repeats forever; Music.stop ends it"])
+    .aliases(&["start", "sound"]),
+    Doc::property(
+        "audio.volume",
+        "audio.volume = percent",
+        "volume of all sounds: 0 (silent) to 100 (full)",
+        "audio.volume = 50",
+    )
+    .aliases(&["masterVolume", "vol", "loudness"]),
+    Doc::method(
+        "Sound.play",
+        "sound.play(repeat = false)",
+        "plays a copy of the sound (music starts again)",
+        "Music.play(true)",
+    )
+    .notes(&["write audio.Jump.play when an object is also named Jump"])
+    .aliases(&["start"]),
+    Doc::method(
+        "Sound.pause",
+        "sound.pause()",
+        "pauses every copy of the sound",
+        "Music.pause",
+    ),
+    Doc::method(
+        "Sound.resume",
+        "sound.resume()",
+        "goes on where pause stopped",
+        "Music.resume",
+    )
+    .aliases(&["unpause", "continue"]),
+    Doc::method(
+        "Sound.stop",
+        "sound.stop()",
+        "stops every copy of the sound",
+        "Music.stop",
+    ),
+    Doc::property(
+        "Sound.volume",
+        "sound.volume = percent",
+        "0 (silent) to 100 (full), for every copy",
+        "Music.volume = 80",
+    )
+    .notes(&["Music.volume.smooth = 0, 2 fades out in 2 seconds"])
+    .aliases(&["vol", "loudness", "gain"]),
     Doc::module(
         "touch",
         "fingers on the screen",
@@ -1982,5 +2036,246 @@ pub(crate) static DOCS: &[Doc] = &[
         "obj.color = r, g, b",
         "set the color with obj.color = r, g, b (or RGB(...), \"#rrggbb\")",
         "Player.color = 255, 0, 0",
+    ),
+    // ---- sounds (M11) -------------------------------------------------------------
+    Doc::mistake(
+        "mistake.audio.playSound",
+        "audio.play(name)",
+        "use audio.play(name)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.audio.playSfx",
+        "audio.play(name)",
+        "use audio.play(name)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.audio.playMusic",
+        "audio.play(name, true)",
+        "use audio.play(name, true) to repeat music forever",
+        "audio.play(\"Music\", true)",
+    ),
+    Doc::mistake(
+        "mistake.audio.load",
+        "load.audio(name, path)",
+        "sounds are loaded with load.audio(name, path)",
+        "load.audio(\"Jump\", \"jump.wav\")",
+    ),
+    Doc::mistake(
+        "mistake.audio.loadSound",
+        "load.audio(name, path)",
+        "sounds are loaded with load.audio(name, path)",
+        "load.audio(\"Jump\", \"jump.wav\")",
+    ),
+    Doc::mistake(
+        "mistake.audio.stop",
+        "sound.stop()",
+        "stop a sound by its name: Music.stop; audio.volume = 0 silences all",
+        "Music.stop",
+    ),
+    Doc::mistake(
+        "mistake.audio.stopAll",
+        "sound.stop()",
+        "stop a sound by its name: Music.stop; audio.volume = 0 silences all",
+        "Music.stop",
+    ),
+    Doc::mistake(
+        "mistake.audio.pause",
+        "sound.pause()",
+        "pause a sound by its name: Music.pause, then Music.resume",
+        "Music.pause",
+    ),
+    Doc::mistake(
+        "mistake.audio.pauseAll",
+        "sound.pause()",
+        "pause a sound by its name: Music.pause, then Music.resume",
+        "Music.pause",
+    ),
+    Doc::mistake(
+        "mistake.audio.setVolume",
+        "audio.volume = percent",
+        "set audio.volume, 0 (silent) to 100 (full)",
+        "audio.volume = 50",
+    ),
+    Doc::mistake(
+        "mistake.audio.masterVolume",
+        "audio.volume = percent",
+        "set audio.volume, 0 (silent) to 100 (full)",
+        "audio.volume = 50",
+    ),
+    Doc::mistake(
+        "mistake.audio.setMasterVolume",
+        "audio.volume = percent",
+        "set audio.volume, 0 (silent) to 100 (full)",
+        "audio.volume = 50",
+    ),
+    Doc::mistake(
+        "mistake.audio.getVolume",
+        "audio.volume = percent",
+        "set audio.volume, 0 (silent) to 100 (full)",
+        "audio.volume = 50",
+    ),
+    Doc::mistake(
+        "mistake.audio.mute",
+        "audio.volume = 0",
+        "write audio.volume = 0, and 100 to hear it again",
+        "audio.volume = 0",
+    ),
+    Doc::mistake(
+        "mistake.load.sound",
+        "load.audio(name, path)",
+        "sounds and music are loaded with load.audio(name, path)",
+        "load.audio(\"Jump\", \"jump.wav\")",
+    ),
+    Doc::mistake(
+        "mistake.load.music",
+        "load.audio(name, path)",
+        "sounds and music are loaded with load.audio(name, path)",
+        "load.audio(\"Jump\", \"jump.wav\")",
+    ),
+    Doc::mistake(
+        "mistake.load.sfx",
+        "load.audio(name, path)",
+        "sounds and music are loaded with load.audio(name, path)",
+        "load.audio(\"Jump\", \"jump.wav\")",
+    ),
+    Doc::mistake(
+        "mistake.name.sound",
+        "audio.play(name)",
+        "sounds are in the audio module: load.audio(name, path), then audio.play(name)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.Sound",
+        "audio.play(name)",
+        "sounds are in the audio module: load.audio(name, path), then audio.play(name)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.music",
+        "audio.play(name)",
+        "sounds are in the audio module: load.audio(name, path), then audio.play(name)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.Music",
+        "audio.play(name)",
+        "sounds are in the audio module: load.audio(name, path), then audio.play(name)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.Audio",
+        "audio.play(name)",
+        "sounds are in the audio module: load.audio(name, path), then audio.play(name)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.sfx",
+        "audio.play(name)",
+        "sounds are in the audio module: load.audio(name, path), then audio.play(name)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.SoundManager",
+        "audio.play(name)",
+        "sounds are in the audio module: load.audio(name, path), then audio.play(name)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.AudioManager",
+        "audio.play(name)",
+        "sounds are in the audio module: load.audio(name, path), then audio.play(name)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.playSound",
+        "audio.play(name)",
+        "use audio.play(name) (load the sound first with load.audio)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.PlaySound",
+        "audio.play(name)",
+        "use audio.play(name) (load the sound first with load.audio)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.play_sound",
+        "audio.play(name)",
+        "use audio.play(name) (load the sound first with load.audio)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.playMusic",
+        "audio.play(name)",
+        "use audio.play(name) (load the sound first with load.audio)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.name.play",
+        "audio.play(name)",
+        "use audio.play(name) (load the sound first with load.audio)",
+        "audio.play(\"Jump\")",
+    ),
+    Doc::mistake(
+        "mistake.Sound.loop",
+        "sound.play(true)",
+        "repeat forever with Music.play(true) or audio.play(name, true)",
+        "Music.play(true)",
+    ),
+    Doc::mistake(
+        "mistake.Sound.looping",
+        "sound.play(true)",
+        "repeat forever with Music.play(true) or audio.play(name, true)",
+        "Music.play(true)",
+    ),
+    Doc::mistake(
+        "mistake.Sound.setLoop",
+        "sound.play(true)",
+        "repeat forever with Music.play(true) or audio.play(name, true)",
+        "Music.play(true)",
+    ),
+    Doc::mistake(
+        "mistake.Sound.loops",
+        "sound.play(true)",
+        "repeat forever with Music.play(true) or audio.play(name, true)",
+        "Music.play(true)",
+    ),
+    Doc::mistake(
+        "mistake.Sound.setVolume",
+        "sound.volume = percent",
+        "set Music.volume, 0 (silent) to 100 (full)",
+        "Music.volume = 80",
+    ),
+    Doc::mistake(
+        "mistake.Sound.getVolume",
+        "sound.volume = percent",
+        "set Music.volume, 0 (silent) to 100 (full)",
+        "Music.volume = 80",
+    ),
+    Doc::mistake(
+        "mistake.Sound.mute",
+        "sound.volume = 0",
+        "write Music.volume = 0, and 100 to hear it again",
+        "Music.volume = 0",
+    ),
+    Doc::mistake(
+        "mistake.Sound.unpause",
+        "sound.resume()",
+        "use Music.resume",
+        "Music.resume",
+    ),
+    Doc::mistake(
+        "mistake.Sound.fade",
+        "sound.volume.smooth = percent, seconds",
+        "fade with Music.volume.smooth = 0, 2",
+        "Music.volume.smooth = 0, 2",
+    ),
+    Doc::mistake(
+        "mistake.Sound.fadeOut",
+        "sound.volume.smooth = percent, seconds",
+        "fade with Music.volume.smooth = 0, 2",
+        "Music.volume.smooth = 0, 2",
     ),
 ];

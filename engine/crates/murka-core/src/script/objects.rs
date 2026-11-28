@@ -1370,6 +1370,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
             .method("Square", 5, Some(5), modules::shape_square)
             .method("Circle", 4, Some(4), modules::shape_circle),
     )?;
+    let sound = vm.register_native_class(super::sound::sound_class())?;
     Ok(NativeIds {
         game_object,
         text,
@@ -1386,6 +1387,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         maker,
         class_factory,
         shape_factory,
+        sound,
     })
 }
 

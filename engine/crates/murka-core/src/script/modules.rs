@@ -1,6 +1,6 @@
 //! Engine modules for scripts (`docs/engine-api.md` §6, §8, §14, §15): `create`, `destroy`,
 //! `find`, `load`, `save`, `scene`, `game`, `screen`, `draw`, `camera`, `touch`, `device`,
-//! `hardware`, and `audio` (M11), which answers with a "not available yet" error. Also the prelude (`GameObject`, `Text`, `Camera`, `RGB`,
+//! `hardware` (`audio` and `load.audio` are in `sound.rs`). Also the prelude (`GameObject`, `Text`, `Camera`, `RGB`,
 //! `RGBA`, `dynamic`, `static`, `kinematic`), the smooth-change hook and the object-name
 //! hook.
 
@@ -508,7 +508,7 @@ fn resource_path(
 /// The project file `text` names for `what` (`load.font`), or why it is none: the message
 /// and the hint lines under the call's usage. Shared by the call and by `murka check`,
 /// which checks literal paths ([`literal_path_checks`]).
-fn project_file(
+pub(crate) fn project_file(
     vfs: &dyn Vfs,
     text: &str,
     kind: ResKind,
@@ -540,19 +540,26 @@ fn project_file(
 /// The `load.*` calls whose literal path `murka check` checks against the project's files
 /// (`HostInfo::literal_args`): the same message and hints as when the call runs.
 pub(crate) fn literal_path_checks(vfs: Rc<dyn Vfs>) -> Vec<(String, LiteralArgCheck)> {
-    [
-        ("load.texture", ResKind::Texture),
-        ("load.font", ResKind::Font),
+    let mut checks: Vec<(String, LiteralArgCheck)> = [
+        ("load.texture", 1, ResKind::Texture),
+        ("load.font", 1, ResKind::Font),
+        ("load.audio", 2, ResKind::Audio),
     ]
     .into_iter()
-    .map(|(call, kind)| {
+    .map(|(call, arg, kind)| {
         let vfs = Rc::clone(&vfs);
-        let check = LiteralArgCheck::new(1, move |text| {
+        let check = LiteralArgCheck::new(arg, move |text| {
             project_file(vfs.as_ref(), text, kind, call).err()
         });
         (call.to_owned(), check)
     })
-    .collect()
+    .collect();
+    // `audio.play("sounds/hit.ogg")`: only texts that look like a file (a name is a sound).
+    let check = LiteralArgCheck::new(1, move |text| {
+        super::sound::play_path_problem(vfs.as_ref(), text)
+    });
+    checks.push(("audio.play".to_owned(), check));
+    checks
 }
 
 fn load_texture(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
@@ -689,7 +696,11 @@ fn game_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result<(
     let g = &mut w.game;
     match (name, value) {
         ("gravity", PropValue::Float(f)) => g.gravity = f,
-        ("paused", PropValue::Bool(b)) => g.paused = b,
+        ("paused", PropValue::Bool(b)) => {
+            g.paused = b;
+            // Sounds pause with the game (and sounds played after this line wait).
+            w.audio.set_game_paused(b);
+        }
         ("timeScale", PropValue::Float(f)) => g.time_scale = f,
         ("fpsLimit", PropValue::Int(i)) => g.fps_limit = u32::try_from(i).unwrap_or(u32::MAX),
         ("multitouch", PropValue::Bool(b)) => g.multitouch = b,
@@ -1156,6 +1167,11 @@ pub(crate) fn tween_hook(
         return Ok(Value::Nil);
     }
 
+    // `Music.volume.smooth = 0, 2`, `audio.volume.smooth = 0, 1`.
+    if super::sound::smooth_volume(vm, w, *object, &property, &items, seconds)? {
+        return Ok(Value::Nil);
+    }
+
     let Some(r) = vm.native_ref(*object) else {
         return Err(err(format!(
             "smooth changes work on object properties; {} has no property '{property}'",
@@ -1544,9 +1560,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
     let load = NativeClassDesc::<World>::new("load")
         .method("texture", 1, Some(1), load_texture)
         .method("font", 1, Some(1), load_font)
-        .method("audio", 2, Some(2), |_, _, _| {
-            Err(not_yet("sounds are", "M11"))
-        })
+        .method("audio", 2, Some(2), super::sound::load_audio)
         .method("data", 1, Some(2), load_data)
         .method("scene", 1, Some(1), |_, _, _| {
             Err(removed(
@@ -1607,12 +1621,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
     .method("follow", 1, Some(1), camera_follow)
     .method("stop", 0, Some(0), camera_stop)
     .method("reset", 0, Some(0), camera_reset);
-    let later = NativeClassDesc::<World>::new;
-    let audio = later("audio").hooks(NativeHooks {
-        get_member: Some(|_, _, _, _| Err(not_yet("sounds are", "M11"))),
-        set_member: Some(|_, _, _, _, _| Err(not_yet("sounds are", "M11"))),
-        ..NativeHooks::default()
-    });
+    let audio = super::sound::audio_module();
     let touch = module_read_only!(NativeClassDesc::<World>::new("touch"), touch_get;
         "x", "y", "pressed", "id", "count")
     .hooks(NativeHooks {

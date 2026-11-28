@@ -1,13 +1,10 @@
 //! `libmurka.so`, the native library of the Android player (and later the editor): JNI entry
 //! points, APK asset VFS, GL function loader and logcat logging (`docs/ARCHITECTURE.md` §13).
-//! AAudio output arrives with sound (M11).
+//! AAudio output (M11).
 //!
 //! It only adapts Android to `murka-runtime`; engine logic lives elsewhere. The modules
 //! `assets`, `host` and `logcat` are platform-independent (and tested on the desktop);
 //! `android` holds the JNI and NDK code and only exists in Android builds.
-
-// Keeps the dependency edge of ARCHITECTURE.md §4.2 until the AAudio backend (M11) uses it.
-use murka_audio as _;
 
 pub mod assets;
 pub mod host;

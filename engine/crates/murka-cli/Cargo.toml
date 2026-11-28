@@ -25,6 +25,8 @@ winit.workspace = true
 glutin.workspace = true
 glutin-winit.workspace = true
 raw-window-handle.workspace = true
+# Desktop audio output (ALSA backend; ARCHITECTURE.md §9).
+cpal.workspace = true
 
 [lints]
 workspace = true

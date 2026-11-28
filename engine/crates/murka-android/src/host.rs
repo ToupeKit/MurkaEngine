@@ -236,10 +236,21 @@ impl Host {
         }
     }
 
-    /// The activity is paused: game time stops, saves are written.
+    /// The game's mixer, for the AAudio output (see [`murka_core::Game::take_mixer`]).
+    pub fn take_mixer(&mut self) -> Option<murka_audio::Mixer> {
+        self.player.game_mut().take_mixer()
+    }
+
+    /// Gives the mixer back when no audio device could be opened.
+    pub fn return_mixer(&mut self, mixer: murka_audio::Mixer) {
+        self.player.game_mut().return_mixer(mixer);
+    }
+
+    /// The activity is paused: game time and sounds stop, saves are written.
     pub fn pause(&mut self) {
         self.check_thread();
         self.paused = true;
+        self.player.game_mut().set_audio_paused(true);
         // A finger that is down now may lift while paused with nobody to tell us: cancel
         // every finger (processed in the first frame after resume).
         if self.started && !self.stopped {
@@ -252,6 +263,7 @@ impl Host {
     pub fn resume(&mut self) {
         self.check_thread();
         self.paused = false;
+        self.player.game_mut().set_audio_paused(false);
         self.reset_timing();
     }
 

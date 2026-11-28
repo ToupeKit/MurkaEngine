@@ -553,7 +553,7 @@ impl ClassRegistry {
 
         r.add("game", None, ClassKind::Module, "The running game.", vec![
             PropertyInfo::float("gravity", 100.0, Unit::Percent, "World gravity in percent; 100 = normal (980 px/s² down)."),
-            PropertyInfo::new("paused", T::Bool, V::Bool(false), "Stops physics, update, animations, smooth changes and wait; touch still works."),
+            PropertyInfo::new("paused", T::Bool, V::Bool(false), "Stops physics, update, animations, smooth changes, wait and sounds; touch still works."),
             PropertyInfo::float("timeScale", 1.0, Unit::Factor, "Slow motion (0.5) or fast (2).").range(Range::NON_NEGATIVE),
             PropertyInfo::new("fpsLimit", T::Int, V::Int(60), "Maximum frames per second; 0 = no limit.").range(Range::NON_NEGATIVE),
             PropertyInfo::new("multitouch", T::Bool, V::Bool(true), "false: the game sees only one finger."),

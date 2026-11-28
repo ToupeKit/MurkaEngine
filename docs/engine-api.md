@@ -547,7 +547,7 @@ is normal for games (crash reports, quality settings); they never contain person
 | Your example | Proposed | Meaning |
 |--------------|----------|---------|
 | `Game.gravity = 100` | `game.gravity = 100` | world gravity in percent: 100 = normal, 0 = none |
-| `Game.paused = true` | `game.paused = true` | pause: physics, `update`, animations, smooth changes and `wait` stop; touch events still work, so a "resume" button can set `game.paused = false` |
+| `Game.paused = true` | `game.paused = true` | pause: physics, `update`, animations, smooth changes, `wait` and sounds stop; touch events still work, so a "resume" button can set `game.paused = false` |
 | `Game.timeScale = 0.5` | `game.timeScale = 0.5` | slow motion (2 = fast); effective range 0..100, NaN counts as 0 |
 | `Game.fpsLimit = 60` | `game.fpsLimit = 60` | maximum frames per second (30, 60, 90, 120; 0 = no limit) |
 | `Game.multitouch = true` | `game.multitouch = true` | §6.8 |
@@ -901,8 +901,12 @@ audio.volume = load.data("Volume")        # volume of all sounds
 - A loaded sound is a named object (§2.4): `audio.Name` always, a bare `Name` when no object has
   that name. `pause/stop/resume/play/volume` act on every playing copy of that sound.
 - `KrutoyZvuk.pause` and `Music.stop` work as written (E4).
+- `game.paused = true` pauses every sound too, and `game.paused = false` lets them go on;
+  sounds the script paused stay paused, sounds played during the pause start when it ends
+  (§22.7).
 - Long files (music) are streamed, short ones (effects) are decoded into memory; the engine picks
-  automatically by length (`ARCHITECTURE.md` §9). [M11]
+  automatically by length (`ARCHITECTURE.md` §9). [M11: built, device checks pending; details
+  in §22.7]
 
 ---
 
@@ -1243,8 +1247,8 @@ Choices made while connecting MurkaPL to the headless engine, where this documen
   which added real touches): `pressed`/`released` run in the input phase, `hold` once per
   physics step while pressed; `event.touch` is `nil`; no hit testing. Handlers run for the
   oldest object of the name.
-- **Stubs**: `jump`, `isTouching`, `isGrounded` (M10), `load.audio`/`audio` (M11),
-  `device`/`hardware` (M7) and `create.Animation`/`obj.animation` (M12) raise "... not
+- **Stubs**: `jump`, `isTouching`, `isGrounded` (M10), `load.audio`/`audio` (M11, in since
+  M11, §22.7), `device`/`hardware` (M7) and `create.Animation`/`obj.animation` (M12) raise "... not
   available yet (Mx)" (`camera.follow` works since M6); `move(dx, dy)` moves without
   collisions until M10; the `camera` module works on the scene's first `Camera` node (one is
   added when a script sets something). (Physics is in since M10, §22.6.)
@@ -1566,6 +1570,49 @@ option):
   compile warning "the engine never calls 'onCollisionEnter': write func collision(other)
   ...", and `func onCollisionEnter("A")` is "unknown event 'onCollisionEnter' (this engine's
   event is collision)" with the usage.
+
+## 22.7 Implementation notes (M11: audio)
+
+Choices made for sound, where this document left a gap (the simplest option; to be confirmed
+by the user):
+
+- **Volume curve.** `volume` is percent (0–100, E10); the mixer gain is `(volume / 100)²`, so
+  equal steps sound like equal steps of loudness (50 ≈ −12 dB, "about half as loud"). Out of
+  range: a compile error for literals (L15), a run-time error when the run stops on errors, the
+  nearest allowed value in exported games. `volume = 0.5` (a habit from engines where 1 is
+  full) is allowed but logs a warning once per game: "volume = 0.5 is 0.5 percent, almost
+  silent ... (write 50 for 0.5 of full)".
+- **Short or long.** A file of up to 10 seconds is decoded into memory when `load.audio` runs;
+  a longer one stays compressed and is streamed while it plays. A missing, wrong-extension or
+  broken file is an error of the `load.audio` line (and `murka check` reports a literal path
+  that is not a project file, also `audio.play("sounds/hit.ogg")`).
+- **Copies.** `audio.play("Jump")` / `Jump.play` start a new copy every time, so quick effects
+  overlap. A **streamed** sound (music) starts again from the beginning instead of playing
+  twice over itself. `pause`, `resume`, `stop`, `volume` and `volume.smooth` act on every copy
+  of the sound (§13); `play` after `pause` starts a new copy (use `resume`).
+- **Values.** `load.audio` returns the sound (`var s = load.audio("Jump", "jump.wav")`,
+  `s.play`); `print(Jump)` shows `<Sound "Jump">`. Loading a name again with another file
+  replaces it; one file loaded under two names is decoded once. `audio.play("hit.ogg")` loads
+  the file on first use; that sound has no name.
+- **Scenes and pause.** Sounds go on across scene switches (music keeps playing); `game.restart`
+  stops every sound and sets every volume back to 100 (loaded sounds stay loaded).
+  `game.paused = true` pauses every sound (music and effects keep their positions) and stops
+  `volume.smooth` like every other smooth change; `game.paused = false` lets them go on. A
+  sound the script paused itself (`Music.pause`) stays paused after the game goes on. A sound
+  played while the game is paused (a click in the pause menu) waits and starts when the game
+  goes on. When the app goes to the background the sound output stops and goes on where it was
+  when the app comes back.
+- **Mixer.** At most 32 sounds play at once. A new one then takes the place of the oldest
+  short sound that does not repeat (music is never cut off); if there is none, the new one
+  does not start.
+  Music (streamed sounds) and effects are on separate buses under the master volume
+  (`audio.volume`); there is no script API for the two buses and no pan in v1.
+- **Wrong names.** `audio.playSound`, `audio.playMusic`, `audio.stop`, `audio.mute`,
+  `audio.setVolume`, `load.sound`, `load.music`, a bare `sound.play(...)`, `playSound(...)`,
+  `Music.loop`, `Music.setVolume`, `Music.fadeOut`, ... are errors that show the MurkaPL way;
+  `audio.X` for a sound that was not loaded says "there is no sound named 'X'" with "did you
+  mean" and how to load it. A sound named like one of these words (`load.audio("mute", ...)`)
+  is that sound.
 
 ## 23. Rejected alternatives
 

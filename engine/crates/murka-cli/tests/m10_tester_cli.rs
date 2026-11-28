@@ -43,6 +43,12 @@ fn platformer_probe(name: &str, extra: &str) -> PathBuf {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/platformer");
     let dir = tmp(name);
     std::fs::copy(src.join("project.mproj"), dir.join("project.mproj")).unwrap();
+    // The example's sounds (M11).
+    std::fs::create_dir_all(dir.join("sounds")).unwrap();
+    for entry in std::fs::read_dir(src.join("sounds")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, dir.join("sounds").join(path.file_name().unwrap())).unwrap();
+    }
     let mut main = std::fs::read_to_string(src.join("main.murka")).unwrap();
     main.push_str(
         "\nvar probeSteps = 0\nfunc physicsUpdate(dt)\n    probeSteps += 1\n    \

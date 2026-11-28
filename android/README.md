@@ -79,3 +79,20 @@ Build the platformer example: `./gradlew :player:assembleDebug -Pmurka.game=../e
 5. Home and back: the game continues where it was (physics does not jump ahead).
 6. The same on armeabi-v7a (`adb install -r --abi armeabi-v7a ...`): Box2D runs its scalar
    (non-NEON) path there; the game must behave the same.
+
+## Manual checks (M11: audio)
+
+Build the platformer example as for M10 (it now has a jump sound, a coin sound and a streamed
+24 s background music loop). Logcat (`Murka`) shows `audio output: <rate> Hz, <n> channels` at
+start.
+
+1. The music starts at once and loops without a gap or click; jumping and collecting coins play
+   their sounds over it, without delay (low-latency stream).
+2. Home and back: the sound stops while the game is in the background and continues where it
+   was when it comes back.
+3. Headphones (wired or Bluetooth) plugged in or out while the game runs: the sound moves to
+   the new device within a second; logcat shows `audio output moved to the new device`.
+4. Reaching the flag fades the music out over 2 seconds; the scene restarts with the music.
+5. The same on armeabi-v7a (`adb install -r --abi armeabi-v7a ...`).
+6. A phone without sound output (or an emulator without audio) still runs the game; logcat has
+   one `warning: no sound: ...` line.

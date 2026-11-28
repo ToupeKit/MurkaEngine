@@ -1,4 +1,4 @@
-# Платформер (milestone M10): physics from MurkaPL.
+# Платформер (milestones M10, M11): physics and sound from MurkaPL.
 # Прыгай по платформам, собирай монетки и доберись до флага.
 #
 # Controls: the buttons on the screen (fingers on the phone, the left mouse button on the
@@ -7,6 +7,14 @@
 #
 #   murka run examples/platformer
 #   murka run --debug-physics examples/platformer    (body outlines; F2 shows/hides them)
+
+# ---- sounds (made by tools/gen-platformer-sounds.py) --------------------------------------
+
+load.audio("JumpSound", "sounds/jump.wav")
+load.audio("CoinSound", "sounds/coin.wav")
+load.audio("Music", "sounds/music.ogg")     # 24 s: long sounds are streamed
+Music.volume = 60
+audio.play("Music", true)                   # true: repeat forever
 
 var startX = -520
 var startY = -220
@@ -152,6 +160,7 @@ camera.limit.bottom = -560
 func tryJump()
     if Player.isGrounded then
         Player.jump(650)
+        JumpSound.play
     end
 end
 
@@ -189,6 +198,7 @@ end
 
 func collision("Player", "Coin")
     destroy.object(event.other)
+    CoinSound.play
     coins += 1
     Score.text = f"Монетки: {coins} / {totalCoins}"
 end
@@ -206,6 +216,7 @@ func collision("Player", "Goal")
     if not won then
         won = true
         Message.text = f"Победа! Монетки: {coins} / {totalCoins}"
+        Music.volume.smooth = 0, 2              # fade out
         wait(3)
         coins = 0
         scene.reload

@@ -6,6 +6,7 @@
 //! and `run --screenshot` renders offscreen ([`gpu`]) and writes a PNG; `--input FILE`
 //! plays scripted touches and keys ([`input_file`]).
 
+mod audio;
 mod gpu;
 mod host;
 mod input_file;
@@ -22,9 +23,7 @@ use murka_lang::{
     VmConfig, render_diagnostics,
 };
 
-// Keeps the dependency edges of ARCHITECTURE.md §4.2 in place until real code uses them
-// (cpal output, M11).
-use murka_audio as _;
+// Keeps the dependency edge of ARCHITECTURE.md §4.2 in place until real code uses it.
 use murka_render as _;
 use murka_runtime::Player;
 
@@ -632,9 +631,11 @@ fn run_game(o: &RunOptions) -> ExitCode {
         return ExitCode::FAILURE;
     };
     // The window starts the game once its surface exists.
-    let Some(player) = open_player(o) else {
+    let Some(mut player) = open_player(o) else {
         return ExitCode::FAILURE;
     };
+    // Sound only in a window: `--headless` and `--screenshot` keep the null output.
+    let _audio = audio::start(&mut player);
     window::run(
         player,
         window::WindowOptions {

@@ -21,6 +21,7 @@ mod loader;
 mod modules;
 mod objects;
 mod save;
+mod sound;
 mod values;
 
 use std::collections::HashMap;
@@ -75,6 +76,7 @@ pub(crate) struct NativeIds {
     pub maker: NativeClassId,
     pub class_factory: NativeClassId,
     pub shape_factory: NativeClassId,
+    pub sound: NativeClassId,
 }
 
 /// The VM object of a node, rooted while the node lives.
@@ -286,6 +288,23 @@ impl Game {
 
     pub fn physics_debug(&self) -> bool {
         self.engine.world.physics.debug_draw
+    }
+
+    /// The mixer, for a host with an audio device: it renders it from the device's
+    /// callback ([`murka_audio::Mixer::render`]). Without this call the game renders it
+    /// into nothing each frame (a null output: tests, `--headless`, no sound device).
+    pub fn take_mixer(&mut self) -> Option<murka_audio::Mixer> {
+        self.engine.world.audio.take_mixer()
+    }
+
+    /// Gives the mixer back when the device could not be used.
+    pub fn return_mixer(&mut self, mixer: murka_audio::Mixer) {
+        self.engine.world.audio.return_mixer(mixer);
+    }
+
+    /// The app went to the background (or came back): sounds pause where they are.
+    pub fn set_audio_paused(&mut self, paused: bool) {
+        self.engine.world.audio.set_output_paused(paused);
     }
 
     /// Where `print` writes (stdout by default).

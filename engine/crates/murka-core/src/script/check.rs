@@ -64,6 +64,10 @@ fn property_ranges(registry: &ClassRegistry) -> HashMap<String, Vec<ValueRange>>
             }
         }
     }
+    // Sound volumes (`Music.volume = 150`, `audio.volume = -5`), percent.
+    let percent = range(Range::PERCENT);
+    out.insert("volume".to_owned(), vec![percent]);
+    out.insert("audio.volume".to_owned(), vec![percent]);
     if let Some(game) = registry.id("game") {
         for p in registry.properties(game) {
             if let Some(r) = p.range {

@@ -389,17 +389,10 @@ fn create_square_with_a_square_class_is_unclear() {
 
 #[test]
 fn later_milestones_say_so() {
-    // (`jump` and `isGrounded` work since M10: tests/m10_physics.rs.)
-    for (code, milestone) in [
-        ("load.audio(\"Jump\", \"jump.wav\")\n", "M11"),
-        ("create.Animation(\"Run\", \"a.png\")\n", "M12"),
-    ] {
-        let e = script_error(code, 0);
-        assert!(
-            e.contains(&format!("not available yet ({milestone})")),
-            "{code}: {e}"
-        );
-    }
+    // (`jump` and `isGrounded` work since M10: tests/m10_physics.rs; sounds since M11:
+    // tests/m11_audio.rs.)
+    let e = script_error("create.Animation(\"Run\", \"a.png\")\n", 0);
+    assert!(e.contains("not available yet (M12)"), "{e}");
     let e = script_error("scene.load(\"Other\")\n", 0);
     assert!(e.contains("scene.preload"), "{e}");
 }

@@ -22,6 +22,7 @@ use jni_sys::{
 use murka_core::manifest::Orientation;
 use murka_core::{DefaultFont, DeviceInfo};
 
+use super::aaudio::AudioOutput;
 use super::asset_manager::ApkAssets;
 use super::ffi::AAssetManager_fromJava;
 use crate::assets::{ApkAssetVfs, read_default_font};
@@ -33,6 +34,9 @@ const BRIDGE_CLASS: &std::ffi::CStr = c"com/kbs/murkaengine/player/core/NativeBr
 
 /// One running game.
 struct NativePlayer {
+    /// Sound output; `None` without a usable device (the game then renders its mixer into
+    /// nothing). Dropped before `host`, so no callback renders a mixer whose game is gone.
+    audio: Option<AudioOutput>,
     host: Host,
     /// Global reference to the Java `AssetManager` behind the asset VFS (keeps it alive).
     assets: jobject,
@@ -229,7 +233,23 @@ extern "system" fn create(
             match opened {
                 Ok(mut host) => {
                     flush_log(&mut host);
+                    let audio =
+                        host.take_mixer()
+                            .and_then(|mixer| match AudioOutput::open(mixer) {
+                                Ok(output) => Some(output),
+                                Err(failed) => {
+                                    let (e, mixer) = *failed;
+                                    logcat::write_engine_message(&format!(
+                                        "warning: no sound: {e}; the game runs without it"
+                                    ));
+                                    if let Some(mixer) = mixer {
+                                        host.return_mixer(mixer);
+                                    }
+                                    None
+                                }
+                            });
                     let player = Box::new(NativePlayer {
+                        audio,
                         host,
                         assets: global,
                     });
@@ -335,6 +355,9 @@ extern "system" fn pause(env: *mut JNIEnv, _class: jclass, handle: jlong) {
         guard(env, "pause", || {
             let p = player(handle)?;
             p.host.pause();
+            if let Some(audio) = &p.audio {
+                audio.pause();
+            }
             flush_log(&mut p.host);
             Ok(())
         })
@@ -346,6 +369,9 @@ extern "system" fn resume(env: *mut JNIEnv, _class: jclass, handle: jlong) {
     unsafe {
         guard(env, "resume", || {
             let p = player(handle)?;
+            if let Some(audio) = &p.audio {
+                audio.resume();
+            }
             p.host.resume();
             flush_log(&mut p.host);
             Ok(())
@@ -403,7 +429,13 @@ extern "system" fn destroy(env: *mut JNIEnv, _class: jclass, handle: jlong) {
                 return Ok(());
             }
             let p = Box::from_raw(ptr);
-            let NativePlayer { host, assets } = *p;
+            let NativePlayer {
+                audio,
+                host,
+                assets,
+            } = *p;
+            // The stream closes first: its callback renders the game's mixer.
+            drop(audio);
             for line in host.destroy() {
                 logcat::write_engine_message(&line);
             }

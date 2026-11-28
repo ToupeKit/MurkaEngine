@@ -1915,6 +1915,7 @@ impl Compiler<'_> {
             return;
         };
         let Some(members) = self.known_module_members(module) else {
+            self.check_sound_module_mistake(module, name);
             return;
         };
         if members.contains(&name.name) || !self.means_prelude(module) {
@@ -1949,6 +1950,26 @@ impl Compiler<'_> {
         };
         let message = format!("module '{module}' has no member '{}'{hint}", name.name);
         self.error_hints(name.span, message, hints);
+    }
+
+    /// `audio.playSound`: the sound module's members are sound names, so only documented
+    /// mistakes that are no known sound are compile errors (`murka check` finds them).
+    fn check_sound_module_mistake(&mut self, module: &str, name: &Ident) {
+        let host = self.resolver.env().host();
+        if host.sound_module.as_deref() != Some(module) || self.is_sound(&name.name) {
+            return;
+        }
+        let Some(doc) = host.docs.mistake(module, &name.name) else {
+            return;
+        };
+        if !self.means_prelude(module) {
+            return;
+        }
+        let message = format!(
+            "module '{module}' has no member '{}' ({})",
+            name.name, doc.summary
+        );
+        self.error_hints(name.span, message, crate::docs::mistake_hints(doc));
     }
 
     /// The argument count of a call of a built-in function (`print`, `math.round`,
