@@ -13,6 +13,7 @@ use super::{GameConfig, ScriptHooks, modules};
 use crate::classdb::{ClassRegistry, Range};
 use crate::engine::{Engine, EngineError, World};
 use crate::format::{NodeDesc, parse_scene};
+use crate::json;
 use crate::manifest::MANIFEST_FILE;
 use crate::scene::{InstantiateOptions, SceneError, SceneLibrary, instantiate};
 use crate::tree::SceneTree;
@@ -335,11 +336,54 @@ pub(crate) fn missing_scene_file(what: &str, file: &ResPath, scene: &str) -> Str
     format!("{MANIFEST_FILE}: the {what} '{file}' of scene '{scene}' does not exist")
 }
 
+/// One message of [`check_project`] in structured form, for the editor (JSON over JNI,
+/// [`CheckReport::to_json`]). Problems without a position have an empty `file` and line 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckDiagnostic {
+    /// Project-relative path (`scripts/player.murka`), or "" when the problem has no file.
+    pub file: String,
+    /// 1-based line and column (columns count characters, `murka_lang::SourceLoc`).
+    pub line: u32,
+    pub col: u32,
+    /// Characters to underline; `u32::MAX` = to the end of the line.
+    pub len: u32,
+    pub error: bool,
+    pub message: String,
+    /// `usage:` / `example:` / `note:` lines for beginners.
+    pub hints: Vec<String>,
+    /// Related places (`file:line:col: note: ...`), rendered as text.
+    pub notes: Vec<String>,
+}
+
+impl CheckDiagnostic {
+    fn to_json(&self) -> String {
+        json::Object::new()
+            .str("file", &self.file)
+            .int("line", i64::from(self.line))
+            .int("col", i64::from(self.col))
+            .int(
+                "len",
+                if self.len == u32::MAX {
+                    -1
+                } else {
+                    i64::from(self.len)
+                },
+            )
+            .str("severity", if self.error { "error" } else { "warning" })
+            .str("message", &self.message)
+            .raw("hints", json::string_array(&self.hints))
+            .raw("notes", json::string_array(&self.notes))
+            .build()
+    }
+}
+
 /// What `murka check` found.
 #[derive(Clone, Debug, Default)]
 pub struct CheckReport {
     /// Every diagnostic, rendered with `file:line:col` and the source line.
     pub text: String,
+    /// The same diagnostics, structured (for the editor).
+    pub diagnostics: Vec<CheckDiagnostic>,
     pub errors: usize,
     pub warnings: usize,
     pub scripts: usize,
@@ -349,10 +393,42 @@ pub struct CheckReport {
 impl CheckReport {
     fn add(&mut self, diagnostics: &[Diagnostic], sources: &SourceMap) {
         for d in diagnostics {
-            match d.severity {
-                Severity::Error => self.errors += 1,
-                Severity::Warning => self.warnings += 1,
-            }
+            let error = match d.severity {
+                Severity::Error => {
+                    self.errors += 1;
+                    true
+                }
+                Severity::Warning => {
+                    self.warnings += 1;
+                    false
+                }
+            };
+            self.diagnostics.push(CheckDiagnostic {
+                file: sources.name(d.loc.source).to_owned(),
+                line: d.loc.line,
+                col: d.loc.col,
+                len: d.len,
+                error,
+                message: d.message.clone(),
+                hints: d
+                    .hints
+                    .iter()
+                    .take(murka_lang::docs::MAX_HINT_LINES)
+                    .cloned()
+                    .collect(),
+                notes: d
+                    .notes
+                    .iter()
+                    .map(|(loc, note)| {
+                        format!(
+                            "{}:{}:{}: note: {note}",
+                            sources.name(loc.source),
+                            loc.line,
+                            loc.col
+                        )
+                    })
+                    .collect(),
+            });
         }
         self.text
             .push_str(&render_diagnostics(diagnostics, sources));
@@ -361,6 +437,38 @@ impl CheckReport {
     fn problem(&mut self, message: String) {
         self.errors += 1;
         self.text.push_str(&format!("error: {message}\n"));
+        self.diagnostics.push(CheckDiagnostic {
+            file: String::new(),
+            line: 0,
+            col: 0,
+            len: 0,
+            error: true,
+            message,
+            hints: Vec::new(),
+            notes: Vec::new(),
+        });
+    }
+
+    /// The report as JSON for the editor (`checkProject` over JNI):
+    /// `{"errors":1,"warnings":0,"scripts":2,"scenes":0,"diagnostics":[{"file":"main.murka",
+    /// "line":3,"col":5,"len":4,"severity":"error","message":"...","hints":[...],
+    /// "notes":[...]}]}` (`len` -1 = to the end of the line).
+    pub fn to_json(&self) -> String {
+        let items: Vec<String> = self.diagnostics.iter().map(|d| d.to_json()).collect();
+        json::Object::new()
+            .int("errors", i64::try_from(self.errors).unwrap_or(i64::MAX))
+            .int("warnings", i64::try_from(self.warnings).unwrap_or(i64::MAX))
+            .int("scripts", i64::try_from(self.scripts).unwrap_or(i64::MAX))
+            .int("scenes", i64::try_from(self.scenes).unwrap_or(i64::MAX))
+            .raw("diagnostics", json::array(&items))
+            .build()
+    }
+
+    /// A report that only says why the project could not be checked at all.
+    pub fn failed(message: String) -> CheckReport {
+        let mut report = CheckReport::default();
+        report.problem(message);
+        report
     }
 }
 
@@ -440,4 +548,88 @@ pub fn check_project(vfs: Box<dyn Vfs>) -> CheckReport {
         report.problem(p);
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vfs::{MemoryVfs, OverlayVfs};
+
+    const MANIFEST: &str = "mproj 1\nname = \"Demo\"\npackage = \"com.example.demo\"\n\
+                            mainScene = \"Main\"\nscenes = {Main: {script: res(\"main.murka\")}}\n";
+
+    fn project(main: &str) -> MemoryVfs {
+        MemoryVfs::new()
+            .with_file("project.mproj", MANIFEST)
+            .unwrap()
+            .with_file("main.murka", main)
+            .unwrap()
+    }
+
+    #[test]
+    fn structured_diagnostics_match_the_text() {
+        let report = check_project(Box::new(project("print(1)\nx = = 2\n")));
+        assert_eq!(report.errors, 1, "{}", report.text);
+        let d = &report.diagnostics[0];
+        assert_eq!((d.file.as_str(), d.line, d.error), ("main.murka", 2, true));
+        assert!(d.col >= 1);
+        assert!(report.text.contains(&d.message));
+        let json = report.to_json();
+        assert!(
+            json.starts_with("{\"errors\":1,\"warnings\":0,\"scripts\":1,"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"file\":\"main.murka\",\"line\":2,"),
+            "{json}"
+        );
+        assert!(json.contains("\"severity\":\"error\""), "{json}");
+    }
+
+    #[test]
+    fn hints_and_warnings_are_kept() {
+        let report = check_project(Box::new(project("print(len(1, 2))\n")));
+        let arity = &report.diagnostics[0];
+        assert_eq!((arity.line, arity.error), (1, true));
+        assert!(
+            arity.hints.iter().any(|h| h.starts_with("usage:")),
+            "{arity:?}"
+        );
+        // A callback name of another engine: a warning that says what to write.
+        let report = check_project(Box::new(project("func _process(dt)\nend\n")));
+        assert_eq!(report.errors, 0, "{}", report.text);
+        assert!(
+            report.diagnostics.iter().any(|d| !d.error),
+            "{}",
+            report.text
+        );
+        assert!(report.to_json().contains("\"severity\":\"warning\""));
+    }
+
+    #[test]
+    fn overlay_texts_are_checked_instead_of_the_files() {
+        let mut overlay = OverlayVfs::new(Box::new(project("x = = 1\n")));
+        overlay.insert(ResPath::new("main.murka").unwrap(), "print(\"fixed\")\n");
+        let report = check_project(Box::new(overlay));
+        assert_eq!(report.errors, 0, "{}", report.text);
+        assert_eq!(report.to_json().matches("\"file\"").count(), 0);
+    }
+
+    #[test]
+    fn problems_without_position_and_failed_reports() {
+        let vfs = MemoryVfs::new()
+            .with_file(
+                "project.mproj",
+                MANIFEST.replace("main.murka", "missing.murka"),
+            )
+            .unwrap();
+        let report = check_project(Box::new(vfs));
+        assert!(report.errors >= 1);
+        let d = report.diagnostics.iter().find(|d| d.line == 0).unwrap();
+        assert_eq!(d.file, "");
+        assert!(d.message.contains("missing.murka"), "{}", d.message);
+        let failed = CheckReport::failed("no folder".into());
+        assert_eq!(failed.errors, 1);
+        assert!(failed.to_json().contains("\"message\":\"no folder\""));
+    }
 }

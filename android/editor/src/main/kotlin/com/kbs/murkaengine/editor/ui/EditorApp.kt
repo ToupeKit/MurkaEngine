@@ -16,7 +16,6 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.ui.NavDisplay
 import com.kbs.murkaengine.editor.EditorApplication
-import com.kbs.murkaengine.editor.settings.AppSettings
 import com.kbs.murkaengine.editor.ui.about.AboutScreen
 import com.kbs.murkaengine.editor.ui.ai.AiChatScreen
 import com.kbs.murkaengine.editor.ui.home.HomeScreen
@@ -85,7 +84,7 @@ class Navigator(private val stack: SnapshotStateList<Route>) {
 }
 
 @Composable
-fun EditorApp(app: EditorApplication, settings: AppSettings) {
+fun EditorApp(app: EditorApplication) {
     val stack = rememberSaveable(saver = backStackSaver) { mutableStateListOf<Route>(Route.Home) }
     if (stack.isEmpty()) stack.add(Route.Home)
     val nav = Navigator(stack)
@@ -113,7 +112,7 @@ fun EditorApp(app: EditorApplication, settings: AppSettings) {
                     Route.CreateProject -> CreateProjectScreen(app, nav)
                     is Route.Workspace -> WorkspaceScreen(app, nav, route.projectId)
                     is Route.ProjectSettings -> ProjectSettingsScreen(app, nav, route.projectId)
-                    Route.AppSettings -> AppSettingsScreen(app, nav, settings)
+                    Route.AppSettings -> AppSettingsScreen(app, nav)
                     Route.About -> AboutScreen(nav)
                     Route.AiChat -> AiChatScreen(nav)
                 }

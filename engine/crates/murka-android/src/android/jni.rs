@@ -1,10 +1,11 @@
-//! JNI entry points of the player (`docs/ARCHITECTURE.md` §13.2).
+//! JNI entry points of the player and the editor (`docs/ARCHITECTURE.md` §13.2).
 //!
 //! The natives are static methods of the Kotlin object
 //! `com.kbs.murkaengine.player.core.NativeBridge`, registered in `JNI_OnLoad` with
 //! `RegisterNatives` (no `Java_...` symbol names, so an exported game's package name never
-//! matters). A player is a `jlong` handle to a boxed [`NativePlayer`]. Every call except
-//! `create` comes from `GLSurfaceView`'s GL thread.
+//! matters). A player is a `jlong` handle to a boxed [`NativePlayer`]. Every player call
+//! comes from `GLSurfaceView`'s GL thread; the editor function `checkProject` is stateless
+//! and runs on any thread.
 //!
 //! Each entry point catches panics and turns them, like `Err` results, into a Java
 //! `RuntimeException` (release builds keep `panic = "unwind"` for this).
@@ -17,17 +18,19 @@ use std::time::Instant;
 
 use jni_sys::{
     JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jclass, jfloat,
-    jint, jlong, jobject, jobjectArray, jstring,
+    jint, jlong, jobject, jobjectArray, jsize, jstring,
 };
 use murka_core::manifest::Orientation;
-use murka_core::{DefaultFont, DeviceInfo};
+use murka_core::{DefaultFont, DeviceInfo, DirVfs, Vfs};
 
 use super::aaudio::AudioOutput;
 use super::asset_manager::ApkAssets;
 use super::ffi::AAssetManager_fromJava;
 use crate::assets::{ApkAssetVfs, read_default_font};
-use crate::host::{Host, HostConfig};
-use crate::logcat::{self, LogcatSink};
+use crate::error_report::ErrorReport;
+use crate::host::{FrameStatus, Host, HostConfig};
+use crate::logcat;
+use crate::run_log::{GameOutput, RunLog, SharedRunLog};
 
 /// The Kotlin class that declares the natives (JNI name).
 const BRIDGE_CLASS: &std::ffi::CStr = c"com/kbs/murkaengine/player/core/NativeBridge";
@@ -38,8 +41,13 @@ struct NativePlayer {
     /// nothing). Dropped before `host`, so no callback renders a mixer whose game is gone.
     audio: Option<AudioOutput>,
     host: Host,
-    /// Global reference to the Java `AssetManager` behind the asset VFS (keeps it alive).
+    /// Global reference to the Java `AssetManager` behind the asset VFS and the default
+    /// font (keeps it alive).
     assets: jobject,
+    /// Editor runs: the log file the editor reads when the game closes.
+    run_log: Option<SharedRunLog>,
+    /// The stop error went into the run log already.
+    error_logged: bool,
 }
 
 // ---- small JNI helpers ---------------------------------------------------------------------
@@ -128,6 +136,34 @@ unsafe fn string_at(env: *mut JNIEnv, array: jobjectArray, i: jint) -> String {
     }
 }
 
+/// The elements of a `String[]` (null elements are empty strings).
+///
+/// # Safety
+/// `env` is valid and `array` is null or a live `String[]` reference.
+unsafe fn strings(env: *mut JNIEnv, array: jobjectArray) -> Vec<String> {
+    if array.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: valid env and array (caller contract).
+    let len = unsafe { jni!(env, GetArrayLength, array) };
+    // SAFETY: indices are below the length.
+    (0..len)
+        .map(|i| unsafe { string_at(env, array, i) })
+        .collect()
+}
+
+/// A new Java string (UTF-16, so any text is fine, unlike `NewStringUTF`); null when the
+/// JVM is out of memory (an exception is pending then).
+///
+/// # Safety
+/// `env` is the current thread's valid `JNIEnv`.
+unsafe fn new_string(env: *mut JNIEnv, text: &str) -> jstring {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let len = jsize::try_from(units.len()).unwrap_or(jsize::MAX);
+    // SAFETY: `units` holds at least `len` UTF-16 units for the duration of the call.
+    unsafe { jni!(env, NewString, units.as_ptr(), len) }
+}
+
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     payload
         .downcast_ref::<&str>()
@@ -166,18 +202,163 @@ unsafe fn player<'a>(handle: jlong) -> Result<&'a mut NativePlayer, String> {
     unsafe { ptr.as_mut() }.ok_or_else(|| "the native player is not open".to_owned())
 }
 
-/// Writes the host's pending messages to logcat.
-fn flush_log(host: &mut Host) {
+/// Writes the host's pending messages to logcat (and the run log of editor runs).
+fn flush_log(host: &mut Host, run_log: Option<&SharedRunLog>) {
     for line in host.take_log() {
         logcat::write_engine_message(&line);
+        if let Some(log) = run_log {
+            log.borrow_mut().write("log", &line);
+        }
     }
+}
+
+impl NativePlayer {
+    fn flush_log(&mut self) {
+        flush_log(&mut self.host, self.run_log.as_ref());
+    }
+}
+
+/// Where a new player reads its game from.
+enum GameSource {
+    /// The game packed into the APK (`assets/game/`, exported games and the template).
+    Packed,
+    /// A project folder (editor runs): the project itself or its run mirror.
+    Folder(PathBuf),
 }
 
 // ---- natives ---------------------------------------------------------------------------------
 
+/// Opens a player (`create` and `createFromDir`).
+///
+/// # Safety
+/// `env` is valid and every reference is null or live for the duration of the call.
+#[allow(clippy::too_many_arguments)]
+unsafe fn open_player(
+    env: *mut JNIEnv,
+    asset_manager: jobject,
+    source: GameSource,
+    save_dir: jstring,
+    log_file: Option<String>,
+    device: jobjectArray,
+    ram_mb: jlong,
+    dpi: jfloat,
+    editor_run: jboolean,
+) -> Result<jlong, String> {
+    if asset_manager.is_null() {
+        return Err("create: no AssetManager".to_owned());
+    }
+    // SAFETY: valid env and live references (caller contract).
+    unsafe {
+        let manager = NonNull::new(AAssetManager_fromJava(env, asset_manager))
+            .ok_or("create: AAssetManager_fromJava failed")?;
+        let global = jni!(env, NewGlobalRef, asset_manager);
+        let assets = ApkAssets::new(manager);
+        let device = DeviceInfo {
+            model: string_at(env, device, 0),
+            manufacturer: string_at(env, device, 1),
+            os: "Android".to_owned(),
+            os_version: string_at(env, device, 2),
+            cpu: string_at(env, device, 3),
+            gpu: String::new(),
+            ram_mb: u64::try_from(ram_mb).unwrap_or(0),
+        };
+        let save_dir = string(env, save_dir);
+        // The editor reads this file when the game closes; without it the run still works.
+        let run_log = log_file.filter(|f| !f.is_empty()).and_then(|f| {
+            match RunLog::create(std::path::Path::new(&f)) {
+                Ok(log) => Some(std::rc::Rc::new(std::cell::RefCell::new(log))),
+                Err(e) => {
+                    logcat::write_engine_message(&format!("warning: no run log {f}: {e}"));
+                    None
+                }
+            }
+        });
+        if let Some(log) = &run_log {
+            log.borrow_mut().write("start", crate::VERSION);
+        }
+        let warn = |text: String| {
+            logcat::write_engine_message(&text);
+            if let Some(log) = &run_log {
+                log.borrow_mut().write("log", &text);
+            }
+        };
+        let default_font = match read_default_font(&assets) {
+            Ok(font) => DefaultFont::Data(font),
+            Err(e) => {
+                warn(format!("warning: {e}; texts are not drawn"));
+                DefaultFont::None
+            }
+        };
+        let config = HostConfig {
+            editor_run,
+            save_dir: (!save_dir.is_empty()).then(|| PathBuf::from(save_dir)),
+            device,
+            dpi: f64::from(dpi),
+            default_font,
+        };
+        let vfs: Result<Box<dyn Vfs>, String> = match source {
+            GameSource::Packed => ApkAssetVfs::open(assets).map(|vfs| {
+                logcat::info(&format!(
+                    "MurkaEngine {}: opening the packed game ({} files)",
+                    crate::VERSION,
+                    vfs.index().len()
+                ));
+                Box::new(vfs) as Box<dyn Vfs>
+            }),
+            GameSource::Folder(dir) => DirVfs::new(&dir)
+                .map(|vfs| {
+                    logcat::info(&format!(
+                        "MurkaEngine {}: opening the project {}",
+                        crate::VERSION,
+                        dir.display()
+                    ));
+                    Box::new(vfs) as Box<dyn Vfs>
+                })
+                .map_err(|e| format!("cannot open the project folder {}: {e}", dir.display())),
+        };
+        let output = Box::new(GameOutput::new(run_log.clone()));
+        let opened = vfs.and_then(|vfs| Host::open(vfs, config, output));
+        match opened {
+            Ok(mut host) => {
+                flush_log(&mut host, run_log.as_ref());
+                let audio = host
+                    .take_mixer()
+                    .and_then(|mixer| match AudioOutput::open(mixer) {
+                        Ok(output) => Some(output),
+                        Err(failed) => {
+                            let (e, mixer) = *failed;
+                            warn(format!("warning: no sound: {e}; the game runs without it"));
+                            if let Some(mixer) = mixer {
+                                host.return_mixer(mixer);
+                            }
+                            None
+                        }
+                    });
+                let player = Box::new(NativePlayer {
+                    audio,
+                    host,
+                    assets: global,
+                    run_log,
+                    error_logged: false,
+                });
+                Ok(Box::into_raw(player) as usize as jlong)
+            }
+            Err(e) => {
+                if let Some(log) = &run_log {
+                    let report = ErrorReport::parse(&e);
+                    log.borrow_mut().write("log", &e);
+                    log.borrow_mut().write("error", &report.to_json());
+                }
+                jni!(env, DeleteGlobalRef, global);
+                Err(e)
+            }
+        }
+    }
+}
+
 /// `create(assets, saveDir, device: [model, manufacturer, osVersion, cpu], ramMb, dpi,
-/// editorRun): Long`. Called on the UI thread or the GL thread; the player must then be used
-/// on the GL thread only (the activity queues `create` there).
+/// editorRun): Long` for the game packed in the APK. Called on the GL thread; the player
+/// must then be used on that thread only.
 extern "system" fn create(
     env: *mut JNIEnv,
     _class: jclass,
@@ -191,76 +372,100 @@ extern "system" fn create(
     // SAFETY: the JVM passes a valid env and live references for the duration of the call.
     unsafe {
         guard(env, "create", || {
-            if asset_manager.is_null() {
-                return Err("create: no AssetManager".to_owned());
-            }
-            let manager = NonNull::new(AAssetManager_fromJava(env, asset_manager))
-                .ok_or("create: AAssetManager_fromJava failed")?;
-            let global = jni!(env, NewGlobalRef, asset_manager);
-            let assets = ApkAssets::new(manager);
-            let device = DeviceInfo {
-                model: string_at(env, device, 0),
-                manufacturer: string_at(env, device, 1),
-                os: "Android".to_owned(),
-                os_version: string_at(env, device, 2),
-                cpu: string_at(env, device, 3),
-                gpu: String::new(),
-                ram_mb: u64::try_from(ram_mb).unwrap_or(0),
-            };
-            let save_dir = string(env, save_dir);
-            let default_font = match read_default_font(&assets) {
-                Ok(font) => DefaultFont::Data(font),
-                Err(e) => {
-                    logcat::write_engine_message(&format!("warning: {e}; texts are not drawn"));
-                    DefaultFont::None
-                }
-            };
-            let config = HostConfig {
-                editor_run,
-                save_dir: (!save_dir.is_empty()).then(|| PathBuf::from(save_dir)),
+            open_player(
+                env,
+                asset_manager,
+                GameSource::Packed,
+                save_dir,
+                None,
                 device,
-                dpi: f64::from(dpi),
-                default_font,
-            };
-            let opened = ApkAssetVfs::open(assets).and_then(|vfs| {
-                logcat::info(&format!(
-                    "MurkaEngine {}: opening the packed game ({} files)",
-                    crate::VERSION,
-                    vfs.index().len()
-                ));
-                Host::open(Box::new(vfs), config, Box::new(LogcatSink::new()))
-            });
-            match opened {
-                Ok(mut host) => {
-                    flush_log(&mut host);
-                    let audio =
-                        host.take_mixer()
-                            .and_then(|mixer| match AudioOutput::open(mixer) {
-                                Ok(output) => Some(output),
-                                Err(failed) => {
-                                    let (e, mixer) = *failed;
-                                    logcat::write_engine_message(&format!(
-                                        "warning: no sound: {e}; the game runs without it"
-                                    ));
-                                    if let Some(mixer) = mixer {
-                                        host.return_mixer(mixer);
-                                    }
-                                    None
-                                }
-                            });
-                    let player = Box::new(NativePlayer {
-                        audio,
-                        host,
-                        assets: global,
-                    });
-                    Ok(Box::into_raw(player) as usize as jlong)
-                }
-                Err(e) => {
-                    jni!(env, DeleteGlobalRef, global);
-                    Err(e)
-                }
-            }
+                ram_mb,
+                dpi,
+                editor_run,
+            )
         })
+    }
+}
+
+/// `createFromDir(assets, projectDir, saveDir, logFile, device, ramMb, dpi, editorRun): Long`
+/// for a project folder (editor runs, `docs/ARCHITECTURE.md` §13.1). `assets` still gives
+/// the default font; `logFile` ("" = none) receives the run log ([`crate::run_log`]).
+#[allow(clippy::too_many_arguments)]
+extern "system" fn create_from_dir(
+    env: *mut JNIEnv,
+    _class: jclass,
+    asset_manager: jobject,
+    project_dir: jstring,
+    save_dir: jstring,
+    log_file: jstring,
+    device: jobjectArray,
+    ram_mb: jlong,
+    dpi: jfloat,
+    editor_run: jboolean,
+) -> jlong {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        guard(env, "createFromDir", || {
+            let dir = string(env, project_dir);
+            if dir.is_empty() {
+                return Err("createFromDir: no project folder".to_owned());
+            }
+            let log = string(env, log_file);
+            open_player(
+                env,
+                asset_manager,
+                GameSource::Folder(PathBuf::from(dir)),
+                save_dir,
+                Some(log),
+                device,
+                ram_mb,
+                dpi,
+                editor_run,
+            )
+        })
+    }
+}
+
+/// `errorReport(h): String`: the error that stopped the game as JSON
+/// ([`ErrorReport::to_json`]), or "" while no error stopped it.
+extern "system" fn error_report(env: *mut JNIEnv, _class: jclass, handle: jlong) -> jstring {
+    // SAFETY: valid env; handle contract of `player`.
+    unsafe {
+        let json = guard(env, "errorReport", || {
+            Ok(player(handle)?
+                .host
+                .stop_error()
+                .map(|text| ErrorReport::parse(text).to_json())
+                .unwrap_or_default())
+        });
+        new_string(env, &json)
+    }
+}
+
+/// `checkProject(projectDir, paths: String[], texts: String[]): String`: `murka check` of a
+/// project folder with the editor's unsaved texts over its files, as JSON
+/// (`CheckReport::to_json`). Stateless; any thread (the editor uses a background one).
+extern "system" fn check_project(
+    env: *mut JNIEnv,
+    _class: jclass,
+    project_dir: jstring,
+    paths: jobjectArray,
+    texts: jobjectArray,
+) -> jstring {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        let json = guard(env, "checkProject", || {
+            let dir = string(env, project_dir);
+            let overlays: Vec<(String, String)> = strings(env, paths)
+                .into_iter()
+                .zip(strings(env, texts))
+                .collect();
+            Ok(crate::editor::check_project_json(
+                std::path::Path::new(&dir),
+                &overlays,
+            ))
+        });
+        new_string(env, &json)
     }
 }
 
@@ -295,7 +500,7 @@ extern "system" fn surface_created(env: *mut JNIEnv, _class: jclass, handle: jlo
             let p = player(handle)?;
             let gl = super::gl::load()?;
             p.host.surface_created(gl);
-            flush_log(&mut p.host);
+            p.flush_log();
             Ok(())
         })
     }
@@ -315,7 +520,7 @@ extern "system" fn surface_changed(
             let p = player(handle)?;
             let size = |v: jint| u32::try_from(v).unwrap_or(1).max(1);
             p.host.surface_changed(size(width), size(height));
-            flush_log(&mut p.host);
+            p.flush_log();
             Ok(())
         })
     }
@@ -343,7 +548,14 @@ extern "system" fn draw_frame(env: *mut JNIEnv, _class: jclass, handle: jlong) -
                 std::thread::sleep(wait);
             }
             let status = p.host.draw_frame(Instant::now());
-            flush_log(&mut p.host);
+            p.flush_log();
+            if status == FrameStatus::Stopped && !p.error_logged {
+                p.error_logged = true;
+                if let (Some(log), Some(text)) = (&p.run_log, p.host.stop_error()) {
+                    log.borrow_mut()
+                        .write("error", &ErrorReport::parse(text).to_json());
+                }
+            }
             Ok(status as jint)
         })
     }
@@ -358,7 +570,7 @@ extern "system" fn pause(env: *mut JNIEnv, _class: jclass, handle: jlong) {
             if let Some(audio) = &p.audio {
                 audio.pause();
             }
-            flush_log(&mut p.host);
+            p.flush_log();
             Ok(())
         })
     }
@@ -373,7 +585,7 @@ extern "system" fn resume(env: *mut JNIEnv, _class: jclass, handle: jlong) {
                 audio.resume();
             }
             p.host.resume();
-            flush_log(&mut p.host);
+            p.flush_log();
             Ok(())
         })
     }
@@ -433,11 +645,19 @@ extern "system" fn destroy(env: *mut JNIEnv, _class: jclass, handle: jlong) {
                 audio,
                 host,
                 assets,
+                run_log,
+                ..
             } = *p;
             // The stream closes first: its callback renders the game's mixer.
             drop(audio);
             for line in host.destroy() {
                 logcat::write_engine_message(&line);
+                if let Some(log) = &run_log {
+                    log.borrow_mut().write("log", &line);
+                }
+            }
+            if let Some(log) = &run_log {
+                log.borrow_mut().write("end", "");
             }
             // The VFS (and its AAssetManager pointer) is gone; the Java object may go too.
             jni!(env, DeleteGlobalRef, assets);
@@ -483,6 +703,21 @@ fn natives() -> Vec<JNINativeMethod> {
         method(c"key", c"(JI)V", key as *mut c_void),
         method(c"back", c"(J)Z", back as *mut c_void),
         method(c"destroy", c"(J)V", destroy as *mut c_void),
+        method(
+            c"createFromDir",
+            c"(Landroid/content/res/AssetManager;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;JFZ)J",
+            create_from_dir as *mut c_void,
+        ),
+        method(
+            c"errorReport",
+            c"(J)Ljava/lang/String;",
+            error_report as *mut c_void,
+        ),
+        method(
+            c"checkProject",
+            c"(Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/String;",
+            check_project as *mut c_void,
+        ),
     ]
 }
 

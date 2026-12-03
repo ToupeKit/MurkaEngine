@@ -129,21 +129,16 @@
     <string name="project_export_later">Export project (.zip), Build APK and Build AAB are coming in a later version.</string>
 
     <!-- Workspace (an open project) -->
-    <string name="workspace_title">Project</string>
     <string name="workspace_open_drawer">Open the project menu</string>
     <string name="workspace_ai">AI assistant</string>
     <string name="workspace_save">Save</string>
     <string name="workspace_run">Run</string>
     <string name="workspace_files">Files</string>
-    <string name="workspace_files_loading">Loading…</string>
     <string name="workspace_collision_editor">Collision editor</string>
     <string name="workspace_import_resource">Import resource</string>
     <string name="workspace_scene_editor">Visual scene editor</string>
     <string name="workspace_leave">Leave project</string>
-    <string name="workspace_placeholder_title">Code editor comes in M13.2</string>
-    <string name="workspace_placeholder_text">Editing scripts, running the game and the console arrive with the next part of the editor. The project menu already shows the project\'s files.</string>
     <string name="workspace_coming_later">Coming in a later version</string>
-    <string name="workspace_file_later">Opening files comes with the code editor (M13.2)</string>
     <string name="workspace_not_found">This project is no longer in the project list.</string>
 
     <!-- App settings -->
@@ -195,6 +190,7 @@
     <string name="about_use_kotlin">Language runtime</string>
     <string name="about_use_colors">Color schemes</string>
     <string name="about_use_icons">Icons</string>
+    <string name="about_use_code_editor">Code editor</string>
     <string name="about_use_physics">Physics</string>
     <string name="about_use_font">Default font</string>
     <string name="about_use_audio">Sound and music</string>
@@ -203,4 +199,82 @@
     <string name="about_use_math">Math</string>
     <string name="about_use_images">Pictures</string>
     <string name="about_use_language">MurkaPL</string>
+
+    <!-- Code editor (M13.2) -->
+    <string name="workspace_ai_unavailable">AI assistant is not available yet</string>
+    <string name="workspace_unsaved">Unsaved changes</string>
+    <string name="workspace_no_file_title">No file open</string>
+    <string name="workspace_no_file_text">Open a script from the project menu, or create a new file there.</string>
+    <string name="workspace_open_menu">Open the menu</string>
+    <string name="workspace_new_file">New file</string>
+    <string name="workspace_new_folder">New folder</string>
+    <string name="workspace_file_menu">More options for %1$s</string>
+    <string name="workspace_folder_expand">Show the files of %1$s</string>
+    <string name="workspace_folder_collapse">Hide the files of %1$s</string>
+    <string name="workspace_files_empty">No files yet</string>
+    <string name="workspace_undo">Undo</string>
+    <string name="workspace_redo">Redo</string>
+    <string name="workspace_console">Console</string>
+    <string name="workspace_problems_none">No problems</string>
+    <string name="workspace_problems_count">Errors: %1$d · Warnings: %2$d</string>
+    <string name="workspace_problems_failed">Check failed</string>
+
+    <string name="dialog_new_file_title">New file</string>
+    <string name="dialog_new_file_in">In %1$s</string>
+    <string name="dialog_new_file_hint">A name without an extension gets %1$s</string>
+    <string name="dialog_new_folder_title">New folder</string>
+    <string name="dialog_name">Name</string>
+    <string name="dialog_rename_title">Rename “%1$s”</string>
+    <string name="dialog_delete_title">Delete “%1$s”?</string>
+    <string name="dialog_delete_file_text">The file is deleted from the project. This cannot be undone.</string>
+    <string name="dialog_delete_folder_text">The folder and everything in it are deleted from the project. This cannot be undone.</string>
+    <string name="project_root">the project folder</string>
+
+    <string name="leave_title">Save changes?</string>
+    <string name="leave_text">These files have unsaved changes: %1$s</string>
+    <string name="leave_save">Save</string>
+    <string name="leave_discard">Don\'t save</string>
+
+    <string name="recovery_title">Unsaved work found</string>
+    <string name="recovery_text">An autosave from %1$s is newer than your last manual save (%2$s). Files: %3$s.\n\nChoose which one to keep. The other one will be deleted.</string>
+    <string name="recovery_manual">Last manual save</string>
+    <string name="recovery_autosave">Last autosave</string>
+    <string name="recovery_never">none</string>
+
+    <string name="import_title">Import resource</string>
+    <string name="import_name">File name</string>
+    <string name="import_folder">Folder in the project</string>
+    <string name="import_folder_hint">pictures/, sounds/ and fonts/ keep the project tidy. Empty = the project folder.</string>
+    <string name="import_conflict">“%1$s” already exists there.</string>
+    <string name="import_keep_both">Keep both</string>
+    <string name="import_replace">Replace</string>
+    <string name="import_action">Import</string>
+
+    <string name="msg_saved">Saved</string>
+    <string name="msg_save_failed">Could not save: %1$s</string>
+    <string name="msg_not_text">“%1$s” is not a text file. The code editor opens scripts and other text files.</string>
+    <string name="msg_open_failed">Could not open the file: %1$s</string>
+    <string name="msg_exists">“%1$s” already exists</string>
+    <string name="msg_invalid_name">“%1$s” cannot be a file name</string>
+    <string name="msg_op_failed">That did not work: %1$s</string>
+    <string name="msg_imported">Imported as %1$s</string>
+    <string name="msg_run_error">The game stopped: %1$s</string>
+    <string name="msg_run_crashed">The game closed unexpectedly</string>
+    <string name="msg_run_failed">Could not start the game: %1$s</string>
+    <string name="msg_recovered">The autosave was restored</string>
+
+    <string name="console_title">Console</string>
+    <string name="console_empty">Nothing here yet. The output of print() and the engine\'s messages from the last run appear here.</string>
+    <string name="console_clear">Clear</string>
+    <string name="console_copy">Copy</string>
+    <string name="console_crash">The game closed unexpectedly (it may have crashed). Logcat has the details.</string>
+    <string name="console_error_title">The last run stopped with an error</string>
+
+    <string name="problems_title">Problems</string>
+    <string name="problems_failed">The check could not run: %1$s</string>
+    <string name="diag_error">Error</string>
+    <string name="diag_warning">Warning</string>
+    <string name="diag_location">%1$s, line %2$d</string>
+    <string name="diag_location_col">%1$s, line %2$d, column %3$d</string>
+    <string name="diag_project">Project</string>
 </resources>

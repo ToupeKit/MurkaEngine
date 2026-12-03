@@ -1,8 +1,9 @@
 // editor: the MurkaEngine editor app (docs/ARCHITECTURE.md §13.1, docs/editor-ui.md).
-// Jetpack Compose with Material 3 Expressive. M13.1 is the app shell: home, project list,
-// new-project dialog, project and app settings, about. It does not load libmurka.so yet: the
-// few engine rules it needs (package names, project.mproj) are mirrored in Kotlin; running and
-// checking games through JNI comes with the code editor (M13.2).
+// Jetpack Compose with Material 3 Expressive. M13.1: the app shell (home, project list,
+// new-project dialog, project and app settings, about). M13.2: the code editor (Sora Editor),
+// file tree, resource import, save/autosave, runs in the ":game" process and the console.
+// It depends on player-core: PlayerActivity for runs and libmurka.so (both ABIs, built by
+// player-core's cargoNdk task) for script checks over JNI.
 
 plugins {
     id("com.android.application")
@@ -17,6 +18,9 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
+    // Same NDK as player-core: without it AGP cannot strip libmurka.so (the debug APK grew to
+    // 171 MB with the unstripped debug info of both ABIs).
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         // docs/ARCHITECTURE.md §20.2 D12.
@@ -50,6 +54,13 @@ android {
 }
 
 dependencies {
+    // PlayerActivity (runs in the ":game" process), NativeBridge and libmurka.so.
+    implementation(project(":player-core"))
+
+    // The code editor widget: Sora Editor core (LGPL-2.1-or-later, GPLv3-compatible; only the
+    // core module, no TextMate/tree-sitter). Highlighting comes from our own MurkaPL tokenizer.
+    implementation("io.github.rosemoe:editor:0.24.7")
+
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     // material3 1.5.0 through the BOM: Material 3 Expressive (MaterialExpressiveTheme,

@@ -81,29 +81,53 @@ murka export --keystore ~/keys/my-games.jks examples/catgame   # release APK, si
   of a published game is possible. Never put keystores into a game folder or into git
   (`*.jks`, `*.keystore`, `*.p12` and `export/` are in `.gitignore`).
 
-## Editor (M13.1: the app shell)
+## Editor (M13.1 app shell, M13.2 code editor)
 
 ```sh
 cd android
 ./gradlew :editor:assembleDebug        # editor/build/outputs/apk/debug/editor-debug.apk
-./gradlew :editor:testDebugUnitTest    # JVM tests: package names, project.mproj, registry, colors
+./gradlew :editor:testDebugUnitTest    # JVM tests: projects, colors, tokenizer, autosave, files, run log
 adb install -r editor/build/outputs/apk/debug/editor-debug.apk
 adb shell am start -n com.kbs.murkaengine/com.kbs.murkaengine.editor.LauncherSaturn
 ```
 
-It needs no Rust build yet (no `libmurka.so` in the editor until M13.2). Libraries: Compose BOM
-2026.12.00 (material3 1.5.0), Activity, Lifecycle, Navigation 3, DataStore (all Apache-2.0) and
-MaterialKolor `material-color-utilities` 6.1.0 (MIT; Google's original code Apache-2.0) for the
-seed-color schemes.
+Since M13.2 the editor depends on `player-core`: it ships `libmurka.so` (both ABIs, built by
+`cargoNdk<Variant>`, so the editor build needs Rust and cargo-ndk like the player) and declares
+`PlayerActivity` in its `:game` process for runs. Libraries: Compose BOM 2026.12.00
+(material3 1.5.0), Activity, Lifecycle, Navigation 3, DataStore (all Apache-2.0), MaterialKolor
+`material-color-utilities` 6.1.0 (MIT; Google's original code Apache-2.0) for the seed-color
+schemes, and Sora Editor 0.24.7 core (`io.github.rosemoe:editor`, LGPL-2.1-or-later) for the
+code editor.
 
 - Projects live in `filesDir/projects/<id>/` ("Inside the app") or in a folder picked with the
   system picker ("In a folder…": the picked folder itself becomes the project folder, decision
   44b in `docs/editor-ui.md`). The list
   is `filesDir/projects.mreg`. A folder project whose permission or folder is gone stays in the
   list, marked, with "Choose folder" and "Remove from list".
+- Editor-private data per project (never in the project folder): `filesDir/autosave/<id>/`,
+  `filesDir/mirror/<id>/` (run mirror of folder projects), `filesDir/runs/<id>/run.log` (the
+  console of the last run), `filesDir/run-saves/<id>/` (saves of editor runs).
 - The launcher icon is one of three `activity-alias` entries (`LauncherSaturn`, `LauncherKitten`,
   `LauncherVolumetric`); App settings switch them. The icon layers in `editor/src/main/res/drawable-*`
   were made from `примеры/icon*.png` (WebP, 108 dp adaptive layers, art inside the 66 dp safe zone).
+- Logs of a run from the editor: the console in the editor, or
+  `adb logcat -s MurkaGame:V Murka:V` (the `:game` process is `com.kbs.murkaengine:game`).
+
+### Manual checks (M13.2)
+
+1. Create a project, open it: `main.murka` opens with colors and line numbers.
+2. Type `x = = 1`: after a moment the line gets a wavy underline and a red marker; tap the
+   marker: the message with hints. The bar below says "Errors: 1 · Warnings: 0".
+3. Fix it, add `print("hi")`, tap Run: the game starts (saved first); Back closes it; the
+   console (button under the editor) shows `hi`.
+4. `print([1][5])` and Run: the error screen shows the message, file and line; "Back to
+   editor" opens the file at that line with a marker.
+5. Change something and leave (Back): "Save changes?" Save / Don't save / Cancel.
+6. Change something, wait 2 minutes (or send the app to the background), force-stop it
+   (`adb shell am force-stop com.kbs.murkaengine`), open the project again: the recovery dialog
+   offers "Last manual save" / "Last autosave".
+7. Menu: new file, new folder, rename, delete; Import resource puts a picture into `pictures/`
+   (a second import of the same name offers "Keep both" / "Replace").
 
 ## Install and run
 

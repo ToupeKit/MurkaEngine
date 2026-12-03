@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kbs.murkaengine.editor.EditorApplication
 import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.editor.settings.AppSettings
+import com.kbs.murkaengine.editor.settings.LocalAppSettings
 import com.kbs.murkaengine.editor.ui.Navigator
 import com.kbs.murkaengine.editor.ui.Route
 import com.kbs.murkaengine.editor.ui.components.AppIconImage
@@ -77,7 +78,7 @@ fun openLink(context: Context, url: String): Boolean = try {
 @Composable
 fun HomeScreen(app: EditorApplication, nav: Navigator) {
     val projects by app.projects.projects.collectAsStateWithLifecycle()
-    val settings by app.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings = LocalAppSettings.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current

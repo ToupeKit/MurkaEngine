@@ -305,6 +305,7 @@ An error that escapes a callback is logged with message and trace (`file:line`).
 
 - **Editor run and desktop `murka run`** (debug): the game stops and shows an error screen
   (message, trace, "back to editor"); the editor console highlights the location.
+  (Implemented on Android in M13.2, §13.1; the editor also opens the file at that line.)
 - **Exported game**: log and continue (the failing callback is skipped for that frame).
   (Decided by the user, §20 D9.)
 
@@ -789,7 +790,7 @@ MyGame/
   project.mproj        manifest (required, at the root); format in docs/mscn.md §8.1
   main.mscn            main scene (the manifest's scenes may point anywhere)
   scenes/  scripts/  sprites/  sounds/  fonts/      conventions only, any layout works
-  .murka/              editor-private (caches, editor state, last run log); never exported
+  .murka/              editor-private (reserved; tolerated, never packed or exported)
   export/              APKs made by `murka export` (§14.1); never packed into a game
 ```
 
@@ -841,6 +842,14 @@ Design:
 - Editor-private data for shared-folder projects (caches, run mirror, editor state) stays in
   internal storage, not in the user's folder. `.murka/` in a shared folder is tolerated and excluded
   from export.
+- **Implemented (M13.2):** editor-private data of **every** project lives in the editor's
+  `filesDir`, keyed by project id: `autosave/<id>/` (autosave snapshots and the time of the last
+  manual save, `editor-ui.md` "Saving"), `mirror/<id>/` (run mirror, folder projects only),
+  `runs/<id>/run.log` (the log of the last editor run, §13.1) and `run-saves/<id>/` (§12).
+  Deleting a project deletes them. `RunMirror.sync` compares size and last-modified time per
+  file, skips hidden entries and `export/`, and the editor writes each saved file into the
+  mirror directly; it re-syncs before every run, after file operations and when the editor
+  comes back to the front.
 
 SAF pitfalls the implementation must handle (android-expert to verify and extend):
 
@@ -920,6 +929,18 @@ The android-expert owns the details of this section; this is the architectural f
   with a fresh process. The editor passes the project path, start scene and debug flags in the
   Intent; logs and errors come back over a bound-service `Messenger` (or similar; android-expert
   decides).
+  **Implemented (M13.2):** the editor starts `PlayerActivity` (same task) with the extras
+  `EDITOR_RUN`, `PROJECT_DIR` (the project folder or its run mirror), `SAVE_DIR`
+  (`run-saves/<id>/`), `LOG_FILE` and `ORIENTATION`. Logs and the stop error come back through
+  a **file** instead of a `Messenger`: the `:game` process writes the run log
+  (`murka-android/src/run_log.rs`: one record per line, `start`, `out` for `print` output,
+  `log` for engine messages, `error` with the structured stop error as JSON, `end`), written
+  through at once so a crash keeps everything up to it, capped at 4 MB. The editor reads it
+  when it comes back to the front (`RunLog.kt`); no live connection between the processes is
+  needed, and the console keeps the last run across restarts. A script error shows the error
+  screen of §6.4 (plain Views, player-core has no AndroidX): message, `file, line`, hints,
+  trace, "Back to editor". When an editor-run activity finishes, its process ends
+  (`Process.killProcess` after `onDestroy`), so the next run starts fresh.
 - Both apps ship the same `libmurka.so`. Manifest: `minSdk 26`, ABIs `arm64-v8a` and
   `armeabi-v7a`, `<uses-feature android:glEsVersion="0x00030000" android:required="true"/>`.
 
@@ -986,6 +1007,19 @@ layout direction. Native libraries are stored uncompressed and 16 KB-aligned
   `checkScripts(projectDir) -> diagnostics JSON`, `parseScene(text) -> JSON`,
   `writeScene(json) -> text`, `classRegistry() -> JSON`, `tokenize(source) -> JSON` (for syntax
   highlighting later). JSON is produced by a small hand-written writer in `murka-core` (no serde).
+- **Implemented (M13.2):** `checkProject(projectDir, paths: String[], texts: String[]): String`
+  (the `checkScripts` above, with the editor's unsaved texts laid over the files through
+  `murka-core`'s `OverlayVfs`; the answer is `CheckReport::to_json`: counts and a list of
+  `{file, line, col, len, severity, message, hints, notes}`, columns in code points, `len` -1 =
+  to the end of the line; `murka-core/src/json.rs` writes it), `createFromDir(assets,
+  projectDir, saveDir, logFile, device, ramMb, dpi, editorRun): Long` (a player over a
+  `DirVfs`; the `AssetManager` still gives the default font) and `errorReport(h): String` (the
+  error that stopped the game as JSON, `murka-android/src/error_report.rs`, which reads the
+  first error back from the engine's rendered text). Java strings are returned with
+  `NewString` (UTF-16), never `NewStringUTF`. Syntax highlighting is done in Kotlin (a
+  per-line tokenizer for the code editor) instead of `tokenize` over JNI: it runs for each
+  changed line while typing, where a JNI round trip per line would cost more than the lexing.
+  `parseScene`/`writeScene`/`classRegistry` come with the scene editor (M14).
 - Every JNI entry point wraps its body in `catch_unwind` and converts panics into a Java
   `RuntimeException`. Release builds keep `panic = "unwind"` for this reason.
 - No global mutable state in Rust except the panic hook (logs panics to logcat, set in
@@ -1236,6 +1270,7 @@ BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, BSL-1.0, CC0-1.0, Unlicen
 | `jni-sys` | 0.4 | MIT OR Apache-2.0 | murka-android (Android only) | raw JNI definitions (+ `jni-sys-macros`, a build-time proc macro: `syn`/`quote`/`proc-macro2`/`unicode-ident`, MIT OR Apache-2.0, `unicode-ident` also Unicode-3.0) |
 | `libc` | 0.2 | MIT OR Apache-2.0 | murka-android (Android only) | `dlopen`/`dlsym` for the GL loader |
 | Noto Sans Regular (font file, not code) | latest release | **SIL OFL 1.1** | editor + player template assets | default font (Latin, Cyrillic, Greek) |
+| Sora Editor core (`io.github.rosemoe:editor`, Kotlin/Java) | 0.24.7 | **LGPL-2.1-or-later** | editor app only | code editor widget (M13.2); brings `androidx.annotation`, `androidx.collection` (Apache-2.0) and the Kotlin stdlib |
 
 Checked in M6 (`cargo tree --target all`): every transitive dependency of the new crates is in
 the allowlist (mostly MIT / Apache-2.0 / Zlib; `adler2` 0BSD OR MIT OR Apache-2.0; `rustix`
@@ -1266,6 +1301,8 @@ M12.1 adds no crates: `murka export` / `murka keygen` run the JDK's `keytool` (G
 Classpath Exception, OpenJDK) and the SDK build tools' `zipalign` and `apksigner` (Apache-2.0)
 as separate processes; passwords are read without echo with `stty` (no `rpassword`).
 Android side: AndroidX, Jetpack Compose, Material 3, Kotlin stdlib and `apksig` are Apache-2.0.
+Sora Editor (M13.2) is LGPL-2.1-or-later, which is GPLv3-compatible (LGPL 2.1 §3 allows
+conveying it under the GPL); it is only in the editor app, never in exported games.
 
 Notes:
 
@@ -1329,7 +1366,7 @@ has a concrete demo or test.
 | M10 | **Physics** (built; device checks pending): `murka-box2d-sys` on all three targets, `murka-physics`, body types on `GameObject`, automatic rectangle shapes (circles for `create.Circle`), rounding, gravity percent, `jump`, `move` with collisions, `isTouching`, `isGrounded`/`groundCheck`, `collision` handlers, fixed-step sync, debug draw. (Exact texture outlines: right after v1, decision E10.) | Platformer example (jump on platforms) on device (both ABIs); headless physics tests. |
 | M11 | **Audio** (built; device checks pending): decoders, mixer, music streaming, cpal and AAudio backends, `load.audio`, `audio` module, named sounds. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |
 | M12 | **Animation** (built; device checks pending) **(v1 scope: frame animations via `create.Animation`/`obj.animation`, `.smooth` tweens; no keyframe tracks), saves (`save`/`load.data`), scene switching and preloading, `game.restart`.** Example `examples/catgame`; details in `engine-api.md` §22.8. | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |
-| M13 | **Editor skeleton** (Compose M3): project registry and new-project dialog (name, extension, orientation, storage backend), `ProjectStorage` with internal and shared-folder (SAF) backends + run-mirror sync, project zip import/export, file browser, asset import, code editor with diagnostics from Rust, run in `:game` process with error screen, log console. | Create one internal and one shared-folder project on the phone, write a script, run it, see errors with line numbers; export a project to zip and import it back. |
+| M13 | **Editor skeleton** (Compose M3): project registry and new-project dialog (name, extension, orientation, storage backend), `ProjectStorage` with internal and shared-folder (SAF) backends + run-mirror sync, project zip import/export, file browser, asset import, code editor with diagnostics from Rust, run in `:game` process with error screen, log console. **M13.1 done** (app shell); **M13.2 built** (code editor, file tree, import, save/autosave, runs, console; `docs/editor-ui.md`); project zip import/export moves to M15 with export. | Create one internal and one shared-folder project on the phone, write a script, run it, see errors with line numbers; export a project to zip and import it back. |
 | M14 | **Scene editor**: node tree view, add/remove/reorder nodes, inspector from the class registry (incl. locked script fields), Rust-owned scene document with undo/redo, `.mscn` save. | Build the example game's scene entirely on the phone. |
 | M15 | **Export**: player template in editor assets, asset injection, manifest/icon patch, alignment (incl. 16 KB `.so`), v2/v3 signing, keystore management, license notices. | An exported APK installs and runs on a device without the editor. **Version 1.** |
 

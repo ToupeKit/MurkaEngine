@@ -2,6 +2,7 @@ package com.kbs.murkaengine.editor.project
 
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -105,9 +106,13 @@ class InternalProjectStorage(val root: File) : ProjectStorage {
         val target = file(path)
         if (target == root) throw IOException("cannot write the project folder itself")
         target.parentFile?.mkdirs()
-        // Write next to the file and rename over it: an interrupted save never leaves half a file.
+        // Write next to the file, sync it to the disk, then rename over it: an interrupted
+        // save (crash, empty battery) leaves the old file or the new one, never half a file.
         val tmp = File(target.parentFile, ".${target.name}.tmp")
-        tmp.writeBytes(data)
+        FileOutputStream(tmp).use {
+            it.write(data)
+            it.fd.sync()
+        }
         if (!tmp.renameTo(target)) {
             tmp.delete()
             throw IOException("cannot write ${target.name}")

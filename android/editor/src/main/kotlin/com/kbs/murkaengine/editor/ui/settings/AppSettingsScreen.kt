@@ -49,6 +49,7 @@ import com.kbs.murkaengine.editor.EditorApplication
 import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.editor.settings.AppIcon
 import com.kbs.murkaengine.editor.settings.AppSettings
+import com.kbs.murkaengine.editor.settings.LocalAppSettings
 import com.kbs.murkaengine.editor.settings.SeedColor
 import com.kbs.murkaengine.editor.settings.ThemeMode
 import com.kbs.murkaengine.editor.ui.Navigator
@@ -88,7 +89,9 @@ private fun iconLabel(icon: AppIcon): String = stringResource(
 
 /** App settings (docs/editor-ui.md): every change is saved and applied at once. */
 @Composable
-fun AppSettingsScreen(app: EditorApplication, nav: Navigator, settings: AppSettings) {
+fun AppSettingsScreen(app: EditorApplication, nav: Navigator) {
+    // From the composition local, not a parameter: see LocalAppSettings.
+    val settings = LocalAppSettings.current
     val scope = rememberCoroutineScope()
     var pendingIcon by rememberSaveable { mutableStateOf<AppIcon?>(null) }
 

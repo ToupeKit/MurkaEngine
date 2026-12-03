@@ -98,6 +98,8 @@ pub struct Host {
     pacer: FramePacer,
     /// Engine messages for logcat (errors, warnings, lifecycle notes).
     log: Vec<String>,
+    /// The rendered error that stopped the game (the editor run's error screen).
+    stop_error: Option<String>,
     thread: ThreadId,
 }
 
@@ -131,6 +133,7 @@ impl Host {
             clock: FrameClock::default(),
             pacer: FramePacer::new(),
             log: Vec::new(),
+            stop_error: None,
             thread: std::thread::current().id(),
         })
     }
@@ -322,9 +325,13 @@ impl Host {
     }
 
     fn fail(&mut self, e: GameError) {
+        let text = e.render();
         // Script errors are already in the game's log (with their trace).
         if !matches!(e, GameError::Script(_)) {
-            self.log.push(e.render());
+            self.log.push(text.clone());
+        }
+        if self.stop_error.is_none() {
+            self.stop_error = Some(text);
         }
         self.log
             .push("error: the game stopped because of the error above".to_owned());
@@ -340,6 +347,11 @@ impl Host {
     fn reset_timing(&mut self) {
         self.clock = FrameClock::default();
         self.pacer = FramePacer::new();
+    }
+
+    /// The rendered error that stopped the game (`None` while it runs or after `game.exit`).
+    pub fn stop_error(&self) -> Option<&str> {
+        self.stop_error.as_deref()
     }
 
     pub fn has_surface(&self) -> bool {
@@ -471,6 +483,8 @@ mod tests {
             log.contains("main.murka:3") && log.contains("stopped"),
             "{log}"
         );
+        let report = crate::error_report::ErrorReport::parse(h.stop_error().unwrap());
+        assert_eq!((report.file.as_str(), report.line), ("main.murka", 3));
         // Exported games log the error and go on.
         let (mut h, _) = host(
             "func update(dt)\n    var a = [1]\n    print(a[5])\nend\n",
@@ -479,10 +493,13 @@ mod tests {
         h.surface_changed(720, 1280);
         assert_eq!(h.draw_frame(Instant::now()), FrameStatus::Running);
         assert!(h.take_log().join("").contains("main.murka:3"));
+        assert_eq!(h.stop_error(), None);
         // Compile errors stop every game.
         let (mut h, _) = host("func (\n", false);
         h.surface_changed(720, 1280);
         assert_eq!(h.draw_frame(Instant::now()), FrameStatus::Stopped);
+        let report = crate::error_report::ErrorReport::parse(h.stop_error().unwrap());
+        assert_eq!(report.file, "main.murka");
         let (mut h, _) = host("game.exit\n", false);
         h.surface_changed(720, 1280);
         assert_eq!(h.draw_frame(Instant::now()), FrameStatus::Exit);

@@ -23,6 +23,7 @@ pub mod draw;
 pub mod engine;
 pub mod format;
 pub mod input;
+pub mod json;
 pub mod manifest;
 pub mod node;
 pub mod physics;
@@ -44,12 +45,14 @@ pub use manifest::Manifest;
 /// The script output sink of [`Game::set_output`] (hosts implement it).
 pub use murka_lang::OutputSink;
 pub use node::NodeKind;
-pub use script::{CheckReport, Game, GameConfig, GameError, ScriptHooks, check_project};
+pub use script::{
+    CheckDiagnostic, CheckReport, Game, GameConfig, GameError, ScriptHooks, check_project,
+};
 pub use text::{CoverageUpload, DefaultFont, FontData, TextSystem};
 pub use texture::{TextureId, TextureInfo, TextureStore, TextureUpload};
 pub use tree::{NodeId, SceneTree};
 pub use value::{Color, DataValue};
-pub use vfs::{DirVfs, MemoryVfs, ResPath, Vfs};
+pub use vfs::{DirVfs, MemoryVfs, OverlayVfs, ResPath, Vfs};
 pub use view::{ViewFit, fit};
 
 /// Version of this crate (shared by the whole workspace).

@@ -4,7 +4,8 @@ import android.content.res.AssetManager
 
 /**
  * The natives of libmurka.so (engine/crates/murka-android/src/android/jni.rs), registered by
- * the library's JNI_OnLoad. A player is a handle (a native pointer, 0 = none).
+ * the library's JNI_OnLoad. A player is a handle (a native pointer, 0 = none). The editor
+ * uses the same library ([checkProject]).
  *
  * Threading (docs/ARCHITECTURE.md §5): every call with a handle, and [create] too, runs on
  * GLSurfaceView's GL thread. Errors and Rust panics arrive as [RuntimeException].
@@ -42,6 +43,36 @@ object NativeBridge {
         dpi: Float,
         editorRun: Boolean,
     ): Long
+
+    /**
+     * Opens the project in the folder [projectDir] (editor runs: the project itself or its
+     * run mirror). [assets] still gives the engine's default font. [logFile] ("" = none)
+     * receives the run log the editor reads afterwards (murka-android `run_log.rs`).
+     */
+    @JvmStatic
+    external fun createFromDir(
+        assets: AssetManager,
+        projectDir: String,
+        saveDir: String,
+        logFile: String,
+        device: Array<String>,
+        ramMb: Long,
+        dpi: Float,
+        editorRun: Boolean,
+    ): Long
+
+    /**
+     * The error that stopped the game, as JSON (`file`, `line`, `col`, `message`, `hints`,
+     * `trace`, `errors`, `text`), or "" while no error stopped it.
+     */
+    @JvmStatic external fun errorReport(handle: Long): String
+
+    /**
+     * Editor function (any thread, no handle): checks the project in [projectDir] like
+     * `murka check`, with [texts] standing in for the files at [paths] (unsaved editor
+     * texts). Returns the diagnostics as JSON (murka-core `CheckReport::to_json`).
+     */
+    @JvmStatic external fun checkProject(projectDir: String, paths: Array<String>, texts: Array<String>): String
 
     @JvmStatic external fun orientation(handle: Long): Int
 

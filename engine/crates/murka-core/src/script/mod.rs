@@ -39,7 +39,7 @@ use crate::tree::NodeId;
 use crate::value::Color;
 use crate::vfs::{ResPath, Vfs};
 
-pub use check::{CheckReport, check_project};
+pub use check::{CheckDiagnostic, CheckReport, check_project};
 pub use hooks::ScriptHooks;
 pub use loader::VfsLoader;
 

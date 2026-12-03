@@ -54,6 +54,7 @@ private val editorComponents = listOf(
     Component("MaterialKolor material-color-utilities", "MIT, Apache-2.0", R.string.about_use_colors, "https://github.com/jordond/materialkolor"),
     Component("Poko", "Apache-2.0", R.string.about_use_kotlin, "https://github.com/drewhamilton/Poko"),
     Component("Material icons", "Apache-2.0", R.string.about_use_icons, "https://fonts.google.com/icons"),
+    Component("Sora Editor", "LGPL-2.1-or-later", R.string.about_use_code_editor, "https://github.com/Rosemoe/sora-editor"),
 )
 
 private val engineComponents = listOf(

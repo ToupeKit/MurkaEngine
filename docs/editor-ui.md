@@ -87,6 +87,55 @@ key" (.jks / .keystore) or "Reset own key" (debug key), Cancel / Export APK.
 - Drawer: project files, Collision editor, Import resource, Visual scene editor, Project settings,
   App settings, Leave project.
 
+### How M13.2 implements it (details decided while building; confirm with the user)
+
+- **Editor widget:** Sora Editor 0.24.7 core (`io.github.rosemoe:editor`, LGPL-2.1-or-later,
+  GPLv3-compatible; checked on github.com/Rosemoe/sora-editor and its Maven POM). It is a View
+  inside Compose; it stays smooth on files of thousands of lines (incremental layout and
+  highlighting on a background thread). Highlighting comes from our own MurkaPL tokenizer
+  (`code/MurkaTokenizer.kt`: keywords, constants, numbers, strings, f-strings with their
+  `{...}` parts, `"""` strings across lines, comments, engine modules, core functions, names
+  after `func`/`class`/`extends`); colors are fixed hues harmonized to the app's theme color.
+  Auto-indent after block openers (`func`, `if ... then`, `for ... do`, ...). Undo/redo buttons
+  under the editor (Sora's history, kept per file while the project is open). No word wrap
+  (line numbers stay exact; the code scrolls sideways).
+- **Diagnostics:** `NativeBridge.checkProject` (the `murka check` checks) runs on a background
+  thread 0.7 s after the last edit and when a file opens, with the **unsaved texts** of all
+  changed files over the files on disk. Errors and warnings get a wavy underline and a marker
+  in the line-number gutter; a tap on the marker opens a sheet with the full messages and
+  hints. The bar under the editor shows "Errors: n · Warnings: m" (tap: list of all problems
+  of the project, tap one to jump there).
+- **Files in the drawer:** a tree (folders open in place, hidden files and `export/` are not
+  shown). Every file and folder has a menu (rename, delete with confirmation; folders also new
+  file / new folder); "New file" / "New folder" buttons for the project folder. A new script
+  name without an extension gets the project's extension. Text files open in the editor
+  (`.murka`, `.mpl`, `.mscn`, `.mproj`, `.txt`, `.json`, ...); other files show a message.
+  Several files can be open with unsaved changes at once (the drawer marks them with •).
+- **Saving:** Save writes every changed file. Autosave every 2 minutes and whenever the app
+  goes to the background (so a phone that closes the app in the background loses nothing).
+  Autosaves live in the editor's private storage (`filesDir/autosave/<project id>/`), never in
+  the project folder, so games, exports and other apps never see them. A manual save first
+  stores the texts as an autosave snapshot, then writes the files, then records the save and
+  deletes the snapshot: a phone that dies in the middle offers the snapshot on the next open.
+  Internal project files are written to a temporary file, synced and renamed (never half a
+  file). The recovery dialog shows both times and the changed files, and cannot be dismissed
+  without a choice; "Last autosave" writes the autosave into the project files (it becomes
+  the manual save), "Last manual save" deletes the autosave. "Don't save" when leaving also
+  deletes the autosave.
+- **Import resource:** the system file picker (any file); a dialog proposes the folder by
+  type (`pictures/`, `sounds/`, `fonts/`, else the project folder) and the name; if the name
+  exists there (ignoring case) it offers "Keep both" (`cat_2.png`) or "Replace".
+- **Run:** Run **saves the changed files first**, then starts the game (like Godot): the game
+  runs exactly what is in the project, and export later ships the same files. The game runs in
+  the `:game` process (PlayerActivity of player-core) from the project folder (folder projects:
+  from the run mirror, synced right before). A script error stops the game and shows the error
+  screen (message, file and line, hints, call trace, "Back to editor"); back in the editor the
+  file opens at that line with an error marker, and a snackbar offers the console.
+- **Console:** a bottom sheet (button under the editor) with the `print()` output and the
+  engine's messages of the last run, kept after the game closes and across app restarts
+  (until the next run or "Clear"); "Copy" copies it; a tap on a `file:line` message jumps
+  there. Saves of editor runs go to `filesDir/run-saves/<project id>/`.
+
 ## Visual scene editor (M14)
 
 - **Changes are written into the code** (user decision, instead of `.mscn`): the editor edits the

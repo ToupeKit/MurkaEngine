@@ -265,6 +265,10 @@ class ProjectRepository(private val context: Context) {
             }
             registry.remove(id)
             (entry.location as? ProjectLocation.Folder)?.let { releaseIfUnused(it.treeUri) }
+            // The editor's private data of the project: autosaves, run mirror, run log, saves.
+            for (dir in listOf("autosave", "mirror", "runs", "run-saves")) {
+                File(File(context.filesDir, dir), id).deleteRecursively()
+            }
         }
         publish()
     }

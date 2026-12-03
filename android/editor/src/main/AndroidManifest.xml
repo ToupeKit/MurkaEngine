@@ -7,6 +7,10 @@
     show the other icon.
     allowBackup is off for now: Android's auto backup stops at 25 MB (projects would soon
     exceed it), and the project list holds folder grants that do not move to another device.
+    PlayerActivity (player-core) runs games from the code editor in the separate ":game"
+    process (docs/ARCHITECTURE.md §13.1): a crash or a stuck script never takes the editor
+    down, and the process ends with every run. The orientation is locked at run time from the
+    project (EXTRA_ORIENTATION).
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -25,6 +29,13 @@
             android:exported="false"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name="com.kbs.murkaengine.player.core.PlayerActivity"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+            android:exported="false"
+            android:process=":game"
+            android:theme="@style/Theme.Murka.Game" />
 
         <activity-alias
             android:name="com.kbs.murkaengine.editor.LauncherSaturn"

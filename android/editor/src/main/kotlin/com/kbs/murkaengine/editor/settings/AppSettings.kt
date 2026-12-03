@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -43,6 +44,14 @@ data class AppSettings(
         fun defaultSeed(): SeedColor = if (wallpaperColorsAvailable) SeedColor.Wallpaper else SeedColor.Purple
     }
 }
+
+/**
+ * The current app settings for every screen. Screens must read them from here, never from a
+ * parameter: Navigation 3 keeps each back-stack entry's content lambda from the time the
+ * entry was created, so a parameter captured there stays stale (the M13.1 bug where the
+ * selected color and theme did not follow the stored setting).
+ */
+val LocalAppSettings = staticCompositionLocalOf { AppSettings() }
 
 private val Context.settingsStore by preferencesDataStore(name = "settings")
 

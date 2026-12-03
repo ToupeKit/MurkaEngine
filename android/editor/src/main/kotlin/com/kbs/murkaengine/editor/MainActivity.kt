@@ -6,10 +6,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kbs.murkaengine.editor.settings.AppSettings
+import com.kbs.murkaengine.editor.settings.LocalAppSettings
 import com.kbs.murkaengine.editor.ui.EditorApp
 import com.kbs.murkaengine.editor.ui.theme.MurkaTheme
 import com.kbs.murkaengine.editor.ui.theme.isDark
@@ -36,9 +38,17 @@ class MainActivity : ComponentActivity() {
                 }
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
-            MurkaTheme(current) {
-                EditorApp(app, current)
+            CompositionLocalProvider(LocalAppSettings provides current) {
+                MurkaTheme(current) {
+                    EditorApp(app)
+                }
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // The app may be closed in the background without asking: keep unsaved texts safe.
+        (application as EditorApplication).autosaveAll()
     }
 }

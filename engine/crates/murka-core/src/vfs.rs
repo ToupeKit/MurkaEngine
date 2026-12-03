@@ -311,6 +311,82 @@ impl Vfs for MemoryVfs {
     }
 }
 
+/// A project with some files replaced: the editor's unsaved texts over the project folder
+/// (`docs/ARCHITECTURE.md` §13.2, `checkProject`). Overlay files win over the base; a file
+/// only in the overlay (and its folders) appears in listings too.
+pub struct OverlayVfs {
+    base: Box<dyn Vfs>,
+    files: BTreeMap<ResPath, Vec<u8>>,
+}
+
+impl OverlayVfs {
+    pub fn new(base: Box<dyn Vfs>) -> Self {
+        OverlayVfs {
+            base,
+            files: BTreeMap::new(),
+        }
+    }
+
+    /// Adds or replaces a file of the overlay.
+    pub fn insert(&mut self, path: ResPath, data: impl Into<Vec<u8>>) {
+        self.files.insert(path, data.into());
+    }
+
+    fn overlay_has_dir(&self, dir: &ResPath) -> bool {
+        let prefix = format!("{dir}/");
+        self.files.keys().any(|p| p.as_str().starts_with(&prefix))
+    }
+}
+
+impl Vfs for OverlayVfs {
+    fn read(&self, path: &ResPath) -> io::Result<Vec<u8>> {
+        match self.files.get(path) {
+            Some(data) => Ok(data.clone()),
+            None => self.base.read(path),
+        }
+    }
+
+    fn exists(&self, path: &ResPath) -> bool {
+        self.files.contains_key(path) || self.overlay_has_dir(path) || self.base.exists(path)
+    }
+
+    fn list(&self, dir: &ResPath) -> io::Result<Vec<DirEntry>> {
+        let mut entries: BTreeMap<ResPath, bool> = BTreeMap::new();
+        let base = self.base.list(dir);
+        let base_ok = base.is_ok();
+        for e in base.unwrap_or_default() {
+            entries.insert(e.path, e.is_dir);
+        }
+        let prefix = if dir.is_root() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        for path in self.files.keys() {
+            let Some(rest) = path.as_str().strip_prefix(&prefix) else {
+                continue;
+            };
+            let (name, is_dir) = match rest.split_once('/') {
+                Some((name, _)) => (name, true),
+                None => (rest, false),
+            };
+            if let Ok(child) = dir.join(name) {
+                *entries.entry(child).or_insert(false) |= is_dir;
+            }
+        }
+        if !base_ok && entries.is_empty() && !dir.is_root() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("'{dir}' is not a directory"),
+            ));
+        }
+        Ok(entries
+            .into_iter()
+            .map(|(path, is_dir)| DirEntry { path, is_dir })
+            .collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,5 +458,84 @@ mod tests {
         assert_eq!(sprites.len(), 2);
         assert!(sprites[1].is_dir);
         assert!(vfs.list(&p("main.mscn")).is_err());
+    }
+
+    #[test]
+    fn overlay_replaces_and_adds_files() {
+        let base = MemoryVfs::new()
+            .with_file("main.murka", "old")
+            .unwrap()
+            .with_file("sprites/cat.png", "png")
+            .unwrap();
+        let mut o = OverlayVfs::new(Box::new(base));
+        o.insert(p("main.murka"), "new");
+        o.insert(p("scripts/enemy.murka"), "class Enemy\nend\n");
+        assert_eq!(o.read(&p("main.murka")).unwrap(), b"new");
+        assert_eq!(o.read(&p("sprites/cat.png")).unwrap(), b"png");
+        assert!(o.exists(&p("scripts")));
+        assert!(o.exists(&p("scripts/enemy.murka")));
+        assert!(!o.exists(&p("nope.murka")));
+        let root: Vec<(String, bool)> = o
+            .list(&ResPath::root())
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.path.to_string(), e.is_dir))
+            .collect();
+        assert_eq!(
+            root,
+            [
+                ("main.murka".to_owned(), false),
+                ("scripts".to_owned(), true),
+                ("sprites".to_owned(), true)
+            ]
+        );
+        assert_eq!(o.list(&p("scripts")).unwrap().len(), 1);
+        assert!(o.list(&p("missing")).is_err());
+    }
+
+    #[test]
+    fn overlay_edge_cases() {
+        let base = MemoryVfs::new().with_file("a/b.txt", "b").unwrap();
+        let mut o = OverlayVfs::new(Box::new(base));
+        // The root always exists and lists, also when the base is empty.
+        let empty = OverlayVfs::new(Box::new(MemoryVfs::new()));
+        assert!(empty.list(&ResPath::root()).unwrap().is_empty());
+        assert!(empty.read(&p("nope")).is_err());
+        assert!(!empty.exists(&p("nope")));
+        // Overlay file under an existing base folder merges into its listing.
+        o.insert(p("a/c.txt"), "c");
+        let names: Vec<String> = o
+            .list(&p("a"))
+            .unwrap()
+            .into_iter()
+            .map(|e| e.path.to_string())
+            .collect();
+        assert_eq!(names, ["a/b.txt", "a/c.txt"]);
+        // Deep new folders: every level exists and lists the next one.
+        o.insert(p("x/y/z.txt"), "z");
+        assert!(o.exists(&p("x")) && o.exists(&p("x/y")));
+        let x = o.list(&p("x")).unwrap();
+        assert_eq!((x.len(), x[0].is_dir), (1, true));
+        // A file is not a directory; reading a directory fails.
+        assert!(o.list(&p("x/y/z.txt")).is_err());
+        assert!(o.read(&p("x")).is_err());
+        // Replacing twice keeps the last text; empty text is a real (empty) file.
+        o.insert(p("a/b.txt"), "");
+        assert_eq!(o.read(&p("a/b.txt")).unwrap(), b"");
+        // A prefix that is only a name prefix is not a folder: "ab" vs "a".
+        assert!(!o.exists(&p("a/b")));
+        o.insert(p("ab.txt"), "1");
+        assert_eq!(o.list(&p("a")).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn overlay_path_inputs_are_normalized_or_rejected_by_respath() {
+        for bad in ["..", "../x", "a/../..", "/abs", "a\\b", "a\0b"] {
+            assert!(ResPath::new(bad).is_err(), "{bad}");
+        }
+        let mut o = OverlayVfs::new(Box::new(MemoryVfs::new()));
+        o.insert(p("./a//b/../c.txt"), "x");
+        assert!(o.exists(&p("a/c.txt")));
+        assert_eq!(o.read(&p("a/c.txt")).unwrap(), b"x");
     }
 }

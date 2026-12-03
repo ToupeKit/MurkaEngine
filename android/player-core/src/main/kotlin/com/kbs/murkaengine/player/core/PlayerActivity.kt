@@ -5,18 +5,28 @@ import android.app.ActivityManager
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.io.File
+import org.json.JSONObject
 
 /** What the native player is started with. */
 class PlayerOptions(
@@ -27,6 +37,10 @@ class PlayerOptions(
     val dpi: Float,
     /** Editor runs stop at the first script error and limit script calls to 5 s. */
     val editorRun: Boolean,
+    /** A project folder to run instead of the packed game (editor runs). */
+    val projectDir: String? = null,
+    /** The run log file of editor runs (murka-android `run_log.rs`). */
+    val logFile: String? = null,
 )
 
 /**
@@ -44,19 +58,38 @@ class PlayerOptions(
  * Apps declare it in their manifest with the fully qualified name
  * `com.kbs.murkaengine.player.core.PlayerActivity`. Intent extra [EXTRA_EDITOR_RUN] (Boolean)
  * selects editor-run error handling.
+ *
+ * Editor runs (the editor declares this activity in its `:game` process,
+ * docs/ARCHITECTURE.md §13.1) also pass [EXTRA_PROJECT_DIR] (the folder to run),
+ * [EXTRA_SAVE_DIR], [EXTRA_LOG_FILE] and [EXTRA_ORIENTATION]. A script error then shows the
+ * error screen (message, place, hints, "Back to editor"), and the process ends with the
+ * activity, so every run starts in a fresh process.
  */
 open class PlayerActivity : Activity() {
 
     private var gameView: GameView? = null
     private var backCallback: Any? = null
+    private var root: FrameLayout? = null
+    private var errorShown = false
+    private var editorRun = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         drawIntoCutouts()
-        val view = GameView(this, options())
+        val options = options()
+        editorRun = options.editorRun
+        // The editor knows the project's orientation: lock it before the first frame.
+        when (intent?.getStringExtra(EXTRA_ORIENTATION)) {
+            "landscape" -> applyOrientation(NativeBridge.ORIENTATION_LANDSCAPE)
+            "portrait" -> applyOrientation(NativeBridge.ORIENTATION_PORTRAIT)
+        }
+        val view = GameView(this, options)
         gameView = view
-        setContentView(view)
+        val frame = FrameLayout(this)
+        frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root = frame
+        setContentView(frame)
         hideSystemBars()
         registerBack()
     }
@@ -76,6 +109,11 @@ open class PlayerActivity : Activity() {
         gameView?.destroyGame()
         gameView = null
         super.onDestroy()
+        if (editorRun && isFinishing) {
+            // Editor runs own the ":game" process: end it, so the next run starts fresh (no
+            // leftover audio threads or native state) and its run log is complete.
+            Handler(Looper.getMainLooper()).post { Process.killProcess(Process.myPid()) }
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -86,8 +124,12 @@ open class PlayerActivity : Activity() {
 
     @Deprecated("Back before Android 13; later OnBackInvokedCallback is used")
     override fun onBackPressed() {
+        onBack()
+    }
+
+    private fun onBack() {
         val view = gameView
-        if (view != null) view.backPressed() else finish()
+        if (view != null && !errorShown) view.backPressed() else finish()
     }
 
     /** Locks the screen to the game's orientation (180° turns stay allowed). */
@@ -114,8 +156,105 @@ open class PlayerActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(text) })
     }
 
+    /**
+     * The error screen of editor runs (docs/ARCHITECTURE.md §6.4) over the last frame:
+     * [reportJson] is `NativeBridge.errorReport` (message, place, hints, trace), or null with
+     * [rawMessage] when the project could not even be opened.
+     */
+    fun showErrorScreen(reportJson: String?, rawMessage: String?) {
+        if (errorShown || isFinishing) return
+        errorShown = true
+        val dp = resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+        fun text(value: String, sp: Float, color: Int, mono: Boolean = false, bold: Boolean = false) =
+            TextView(this).apply {
+                text = value
+                setTextColor(color)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+                typeface = when {
+                    mono -> Typeface.MONOSPACE
+                    bold -> Typeface.DEFAULT_BOLD
+                    else -> Typeface.DEFAULT
+                }
+                setTextIsSelectable(true)
+                setPadding(0, px(6), 0, px(6))
+            }
+        val onSurface = Color.rgb(0xEC, 0xE6, 0xF0)
+        val muted = Color.rgb(0xC9, 0xC2, 0xD3)
+        val errorColor = Color.rgb(0xFF, 0xB4, 0xAB)
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(24), px(24), px(24), px(24))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(0x2B, 0x29, 0x30))
+                cornerRadius = px(28).toFloat()
+            }
+        }
+        column.addView(text(getString(R.string.murka_error_title), 22f, onSurface, bold = true))
+        val report = reportJson?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (report != null) {
+            val file = report.optString("file")
+            val line = report.optInt("line")
+            if (file.isNotEmpty() && line > 0) {
+                column.addView(text(getString(R.string.murka_error_location, file, line), 15f, muted))
+            }
+            column.addView(text(report.optString("message"), 18f, errorColor, bold = true))
+            val hints = report.optJSONArray("hints")
+            if (hints != null && hints.length() > 0) {
+                val lines = (0 until hints.length()).joinToString("\n") { hints.optString(it) }
+                column.addView(text(lines, 14f, onSurface, mono = true))
+            }
+            val trace = report.optJSONArray("trace")
+            if (trace != null && trace.length() > 1) {
+                column.addView(text(getString(R.string.murka_error_trace), 14f, muted, bold = true))
+                val lines = (0 until trace.length()).joinToString("\n") { i ->
+                    val t = trace.getJSONObject(i)
+                    "${t.optString("file")}:${t.optInt("line")}  ${t.optString("function")}"
+                }
+                column.addView(text(lines, 13f, muted, mono = true))
+            }
+            val more = report.optInt("errors") - 1
+            if (more > 0) column.addView(text(getString(R.string.murka_error_more, more), 14f, muted))
+        } else {
+            column.addView(text(rawMessage ?: "", 15f, errorColor, mono = true))
+        }
+        val back = Button(this).apply {
+            text = getString(R.string.murka_error_back)
+            isAllCaps = false
+            setTextColor(Color.rgb(0x38, 0x1E, 0x72))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(0xD0, 0xBC, 0xFF))
+                cornerRadius = px(24).toFloat()
+            }
+            setPadding(px(24), px(12), px(24), px(12))
+            setOnClickListener { finish() }
+        }
+        column.addView(
+            back,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = px(16)
+                gravity = Gravity.END
+            },
+        )
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.argb(0xCC, 0, 0, 0))
+            isFillViewport = true
+            setPadding(px(24), px(24), px(24), px(24))
+            val holder = FrameLayout(this@PlayerActivity)
+            holder.addView(
+                column,
+                FrameLayout.LayoutParams(px(560).coerceAtMost(resources.displayMetrics.widthPixels - px(48)), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+            )
+            addView(holder, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        root?.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            ?: setContentView(scroll)
+        back.requestFocus()
+    }
+
     private fun options(): PlayerOptions {
-        val saves = File(filesDir, "saves")
+        val saves = intent?.getStringExtra(EXTRA_SAVE_DIR)?.let(::File) ?: File(filesDir, "saves")
         val cpu = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             Build.SOC_MODEL.isNotBlank() && Build.SOC_MODEL != Build.UNKNOWN
         ) {
@@ -131,6 +270,8 @@ open class PlayerActivity : Activity() {
             ramMb = memory.totalMem / (1024 * 1024),
             dpi = physicalDpi(),
             editorRun = intent?.getBooleanExtra(EXTRA_EDITOR_RUN, false) ?: false,
+            projectDir = intent?.getStringExtra(EXTRA_PROJECT_DIR),
+            logFile = intent?.getStringExtra(EXTRA_LOG_FILE),
         )
     }
 
@@ -187,10 +328,7 @@ open class PlayerActivity : Activity() {
      */
     private fun registerBack() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val callback = OnBackInvokedCallback {
-                val view = gameView
-                if (view != null) view.backPressed() else finish()
-            }
+            val callback = OnBackInvokedCallback { onBack() }
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
                 callback,
@@ -211,5 +349,17 @@ open class PlayerActivity : Activity() {
     companion object {
         /** Boolean extra: run with editor-run error handling (stop at the first error). */
         const val EXTRA_EDITOR_RUN = "com.kbs.murkaengine.EDITOR_RUN"
+
+        /** String extra: run the project in this folder instead of the packed game. */
+        const val EXTRA_PROJECT_DIR = "com.kbs.murkaengine.PROJECT_DIR"
+
+        /** String extra: the folder for `save.data` (default `filesDir/saves`). */
+        const val EXTRA_SAVE_DIR = "com.kbs.murkaengine.SAVE_DIR"
+
+        /** String extra: the run log file the editor reads (editor runs). */
+        const val EXTRA_LOG_FILE = "com.kbs.murkaengine.LOG_FILE"
+
+        /** String extra: "landscape" or "portrait", locked before the game opens. */
+        const val EXTRA_ORIENTATION = "com.kbs.murkaengine.ORIENTATION"
     }
 }

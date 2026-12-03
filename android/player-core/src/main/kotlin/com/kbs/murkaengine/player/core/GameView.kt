@@ -34,6 +34,8 @@ class GameView(
     private var exitPosted = false
     private var stopped = false
     private var appliedFrameRate = -1
+    /** FRAME_STOPPED was handled (GL thread). */
+    private var stopHandled = false
 
     init {
         setEGLContextClientVersion(3)
@@ -112,18 +114,35 @@ class GameView(
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         if (handle == 0L && !stopped) {
             try {
-                handle = NativeBridge.create(
-                    activity.assets,
-                    options.saveDir,
-                    options.device,
-                    options.ramMb,
-                    options.dpi,
-                    options.editorRun,
-                )
+                val dir = options.projectDir
+                handle = if (dir != null) {
+                    NativeBridge.createFromDir(
+                        activity.assets,
+                        dir,
+                        options.saveDir,
+                        options.logFile ?: "",
+                        options.device,
+                        options.ramMb,
+                        options.dpi,
+                        options.editorRun,
+                    )
+                } else {
+                    NativeBridge.create(
+                        activity.assets,
+                        options.saveDir,
+                        options.device,
+                        options.ramMb,
+                        options.dpi,
+                        options.editorRun,
+                    )
+                }
             } catch (e: RuntimeException) {
                 Log.e(TAG, "the game cannot start", e)
                 stopped = true
-                activity.runOnUiThread { activity.showError(e.message ?: e.toString()) }
+                val message = e.message ?: e.toString()
+                activity.runOnUiThread {
+                    if (options.editorRun) activity.showErrorScreen(null, message) else activity.showError(message)
+                }
                 return
             }
             val wanted = NativeBridge.orientation(handle)
@@ -150,7 +169,15 @@ class GameView(
                 activity.runOnUiThread { activity.finish() }
             }
             // The game stopped with an error: the last frame stays; redraw only on request.
-            NativeBridge.FRAME_STOPPED -> renderMode = RENDERMODE_WHEN_DIRTY
+            // Editor runs show the error screen over it (docs/ARCHITECTURE.md §6.4).
+            NativeBridge.FRAME_STOPPED -> if (!stopHandled) {
+                stopHandled = true
+                renderMode = RENDERMODE_WHEN_DIRTY
+                if (options.editorRun) {
+                    val report = NativeBridge.errorReport(handle)
+                    activity.runOnUiThread { activity.showErrorScreen(report, null) }
+                }
+            }
         }
         updateFrameRate(NativeBridge.fpsLimit(handle))
     }
