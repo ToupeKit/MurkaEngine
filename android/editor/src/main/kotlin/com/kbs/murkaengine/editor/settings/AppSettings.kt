@@ -1,0 +1,90 @@
+package com.kbs.murkaengine.editor.settings
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+/** Seed colors of the app settings (docs/editor-ui.md); the scheme is generated from them. */
+enum class SeedColor(val argb: Long?) {
+    /** Material You: the system's wallpaper-based scheme (Android 12+). */
+    Wallpaper(null),
+    Purple(0xFF7E5BB5),
+    Blue(0xFF3F6FB5),
+    Green(0xFF4A7D4C),
+    Red(0xFFB3423C),
+    Orange(0xFFC4702A),
+    Yellow(0xFFB8960F),
+    Gray(0xFF70757C),
+}
+
+enum class ThemeMode { System, Light, Dark, Black }
+
+/** Launcher icons, each an `activity-alias` in the manifest (only one is enabled). */
+enum class AppIcon(val aliasClass: String) {
+    Saturn("com.kbs.murkaengine.editor.LauncherSaturn"),
+    Kitten("com.kbs.murkaengine.editor.LauncherKitten"),
+    Volumetric("com.kbs.murkaengine.editor.LauncherVolumetric"),
+}
+
+data class AppSettings(
+    val seed: SeedColor = defaultSeed(),
+    val theme: ThemeMode = ThemeMode.System,
+    val icon: AppIcon = AppIcon.Saturn,
+) {
+    companion object {
+        val wallpaperColorsAvailable: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+        fun defaultSeed(): SeedColor = if (wallpaperColorsAvailable) SeedColor.Wallpaper else SeedColor.Purple
+    }
+}
+
+private val Context.settingsStore by preferencesDataStore(name = "settings")
+
+/** App settings, persisted with DataStore; every change applies at once (the UI observes [settings]). */
+class SettingsRepository(private val context: Context) {
+    private val seedKey = stringPreferencesKey("seedColor")
+    private val themeKey = stringPreferencesKey("theme")
+    private val iconKey = stringPreferencesKey("appIcon")
+
+    val settings: Flow<AppSettings> = context.settingsStore.data.map { p ->
+        val seed = SeedColor.entries.firstOrNull { it.name == p[seedKey] }
+            ?.takeIf { it != SeedColor.Wallpaper || AppSettings.wallpaperColorsAvailable }
+            ?: AppSettings.defaultSeed()
+        AppSettings(
+            seed = seed,
+            theme = ThemeMode.entries.firstOrNull { it.name == p[themeKey] } ?: ThemeMode.System,
+            icon = AppIcon.entries.firstOrNull { it.name == p[iconKey] } ?: AppIcon.Saturn,
+        )
+    }
+
+    suspend fun setSeed(seed: SeedColor) {
+        context.settingsStore.edit { it[seedKey] = seed.name }
+    }
+
+    suspend fun setTheme(theme: ThemeMode) {
+        context.settingsStore.edit { it[themeKey] = theme.name }
+    }
+
+    /**
+     * Switches the launcher icon: the new alias is enabled before the old ones are disabled,
+     * so the app always has a launcher entry. The launcher may refresh and drop home-screen
+     * shortcuts (the UI warns first).
+     */
+    suspend fun setIcon(icon: AppIcon) {
+        val pm = context.packageManager
+        fun set(alias: AppIcon, enabled: Boolean) = pm.setComponentEnabledSetting(
+            ComponentName(context.packageName, alias.aliasClass),
+            if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+        set(icon, true)
+        AppIcon.entries.filter { it != icon }.forEach { set(it, false) }
+        context.settingsStore.edit { it[iconKey] = icon.name }
+    }
+}

@@ -31,3 +31,9 @@ keystore.properties
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Project instructions for Claude Code: local only (kept in old commits)
+CLAUDE.md
+
+# UI mockups (local only)
+/примеры/

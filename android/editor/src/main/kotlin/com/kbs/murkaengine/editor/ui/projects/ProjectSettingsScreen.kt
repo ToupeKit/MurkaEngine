@@ -1,0 +1,337 @@
+package com.kbs.murkaengine.editor.ui.projects
+
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.kbs.murkaengine.editor.EditorApplication
+import com.kbs.murkaengine.editor.R
+import com.kbs.murkaengine.editor.project.DataValue
+import com.kbs.murkaengine.editor.project.FpsSlider
+import com.kbs.murkaengine.editor.project.GameIcon
+import com.kbs.murkaengine.editor.project.MprojDocument
+import com.kbs.murkaengine.editor.project.Orientation
+import com.kbs.murkaengine.editor.project.PackageName
+import com.kbs.murkaengine.editor.ui.Navigator
+import com.kbs.murkaengine.editor.ui.components.FormColumn
+import com.kbs.murkaengine.editor.ui.components.Placeholder
+import com.kbs.murkaengine.editor.ui.components.ScreenScaffold
+import com.kbs.murkaengine.editor.ui.components.icon
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Highest `versionCode` Google Play accepts. */
+private const val MAX_VERSION_CODE = 2_100_000_000L
+
+/**
+ * Settings of one project, stored in its project.mproj (export buttons come in M15).
+ * Every valid change is written by itself after a short pause; invalid values (an empty
+ * name, a bad package) are shown as errors and not written.
+ */
+@Composable
+fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: String) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val entry = remember(projectId) { app.projects.entry(projectId) }
+
+    var doc by remember { mutableStateOf<MprojDocument?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var name by remember { mutableStateOf("") }
+    var packageName by remember { mutableStateOf("") }
+    var version by remember { mutableStateOf("") }
+    var versionCode by remember { mutableStateOf("") }
+    var fpsPosition by remember { mutableFloatStateOf(0f) }
+    var orientation by remember { mutableStateOf(Orientation.Landscape) }
+    var iconBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var iconBusy by remember { mutableStateOf(false) }
+    // A save runs after edits stop for a moment.
+    var pendingSave by remember { mutableStateOf<Job?>(null) }
+
+    suspend fun loadIcon(d: MprojDocument) {
+        val path = d.icon
+        iconBitmap = if (path == null || entry == null) {
+            null
+        } else {
+            runCatching {
+                val bytes = app.projects.storageFor(entry).read(path)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    LaunchedEffect(projectId) {
+        if (entry == null) {
+            loadError = ""
+            return@LaunchedEffect
+        }
+        runCatching { app.projects.readManifest(entry) }
+            .onSuccess { d ->
+                doc = d
+                name = d.name.orEmpty()
+                packageName = d.packageName.orEmpty()
+                version = d.version ?: "1.0.0"
+                versionCode = (d.versionCode ?: 1L).toString()
+                fpsPosition = FpsSlider.positionOf(d.fpsLimit)
+                orientation = d.orientation
+                loadIcon(d)
+            }
+            .onFailure { loadError = it.message ?: it.javaClass.simpleName }
+    }
+
+    val nameValid = name.isNotBlank()
+    val packageValid = PackageName.check(packageName).isValid
+    val versionValid = version.isNotBlank()
+    val codeValue = versionCode.toLongOrNull()
+    val codeValid = codeValue != null && codeValue in 1..MAX_VERSION_CODE
+
+    /** Applies the valid fields to the manifest and writes it (in the app scope, so leaving the screen never loses it). */
+    fun save() {
+        val d = doc ?: return
+        if (entry == null) return
+        if (nameValid) d["name"] = DataValue.Str(name.trim())
+        if (packageValid) d["package"] = DataValue.Str(packageName)
+        if (versionValid) d["version"] = DataValue.Str(version.trim())
+        if (codeValid) d["versionCode"] = DataValue.Int(codeValue)
+        if (FpsSlider.fpsAt(fpsPosition) != d.fpsLimit) d.setFpsLimit(FpsSlider.fpsAt(fpsPosition))
+        if (orientation != d.orientation) d.setOrientation(orientation)
+        val text = d.text
+        app.appScope.launch {
+            runCatching { app.projects.writeManifest(entry, MprojDocument.parse(text)) }
+                .onFailure { snackbar.showSnackbar(it.message ?: "") }
+        }
+    }
+
+    fun edited() {
+        pendingSave?.cancel()
+        pendingSave = scope.launch {
+            delay(600)
+            pendingSave = null
+            save()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (pendingSave != null) {
+                pendingSave?.cancel()
+                save()
+            }
+        }
+    }
+
+    val iconError = stringResource(R.string.project_icon_error)
+    val pickIcon = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val d = doc
+        if (uri != null && d != null && entry != null) {
+            iconBusy = true
+            scope.launch {
+                runCatching {
+                    val bytes = GameIcon.fromPicture(context, uri)
+                    app.projects.storageFor(entry).write(GameIcon.PATH, bytes)
+                    d["icon"] = DataValue.Res(GameIcon.PATH)
+                    app.projects.writeManifest(entry, d)
+                    loadIcon(d)
+                }.onFailure { snackbar.showSnackbar(iconError) }
+                iconBusy = false
+            }
+        }
+    }
+
+    fun resetIcon() {
+        val d = doc ?: return
+        if (entry == null) return
+        scope.launch {
+            runCatching {
+                val path = d.icon
+                d.remove("icon")
+                app.projects.writeManifest(entry, d)
+                // Only the editor's own icon file is removed; another picture the manifest pointed to stays.
+                if (path == GameIcon.PATH) app.projects.storageFor(entry).delete(GameIcon.PATH)
+                iconBitmap = null
+            }.onFailure { snackbar.showSnackbar(it.message ?: "") }
+        }
+    }
+
+    ScreenScaffold(
+        title = stringResource(R.string.project_settings_title),
+        onBack = nav::back,
+        snackbarHostState = snackbar,
+    ) { padding ->
+        val error = loadError
+        when {
+            error != null -> Placeholder(
+                padding = padding,
+                iconPainter = rememberVectorPainter(Icons.Filled.Warning),
+                title = stringResource(R.string.project_settings_error_title),
+                text = if (error.isEmpty()) stringResource(R.string.workspace_not_found) else stringResource(R.string.project_settings_error_text, error),
+            )
+            doc == null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            else -> FormColumn(padding) {
+                Text(
+                    stringResource(R.string.project_settings_autosave),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                FieldCard(stringResource(R.string.project_app_name), rememberVectorPainter(Icons.Filled.Edit)) {
+                    NameField(name, {
+                        name = it
+                        edited()
+                    }, stringResource(R.string.project_app_name))
+                }
+                FieldCard(stringResource(R.string.create_package), icon(R.drawable.ic_tag)) {
+                    PackageField(packageName, {
+                        packageName = it
+                        edited()
+                    })
+                }
+                FieldCard(stringResource(R.string.project_version), icon(R.drawable.ic_update)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedTextField(
+                            value = version,
+                            onValueChange = {
+                                version = it.replace("\n", "")
+                                edited()
+                            },
+                            label = { Text(stringResource(R.string.project_version_name)) },
+                            singleLine = true,
+                            isError = !versionValid,
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = versionCode,
+                            onValueChange = { v ->
+                                versionCode = v.filter { it.isDigit() }.take(10)
+                                edited()
+                            },
+                            label = { Text(stringResource(R.string.project_version_code)) },
+                            singleLine = true,
+                            isError = !codeValid,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        stringResource(if (codeValid) R.string.project_version_hint else R.string.project_version_code_error),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (codeValid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                    )
+                }
+                FieldCard(stringResource(R.string.create_max_fps), icon(R.drawable.ic_speed)) {
+                    FpsField(fpsPosition, {
+                        fpsPosition = it
+                    }, onChangeFinished = ::edited)
+                }
+                FieldCard(stringResource(R.string.create_orientation), icon(R.drawable.ic_landscape)) {
+                    OrientationChoice(orientation) {
+                        orientation = it
+                        edited()
+                    }
+                }
+                FieldCard(stringResource(R.string.project_icon), icon(R.drawable.ic_image)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Box(
+                            Modifier
+                                .size(96.dp)
+                                .clip(MaterialTheme.shapes.extraLarge)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val bmp = iconBitmap
+                            when {
+                                iconBusy -> CircularProgressIndicator()
+                                bmp != null -> Image(bmp, stringResource(R.string.project_icon), Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                else -> Icon(icon(R.drawable.ic_image), stringResource(R.string.project_icon_default), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = { pickIcon.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                shapes = ButtonDefaults.shapes(),
+                                enabled = !iconBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(icon(R.drawable.ic_image), null, Modifier.size(18.dp))
+                                Spacer(Modifier.size(8.dp))
+                                Text(stringResource(R.string.project_icon_pick))
+                            }
+                            OutlinedButton(
+                                onClick = ::resetIcon,
+                                shapes = ButtonDefaults.shapes(),
+                                enabled = !iconBusy && iconBitmap != null,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
+                                Spacer(Modifier.size(8.dp))
+                                Text(stringResource(R.string.project_icon_reset))
+                            }
+                        }
+                    }
+                    Text(
+                        stringResource(R.string.project_icon_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FieldCard(stringResource(R.string.project_export), icon(R.drawable.ic_download)) {
+                    Text(
+                        stringResource(R.string.project_export_later),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,11 +1,13 @@
 # MurkaEngine Android build
 
-Gradle project for the game player (`docs/ARCHITECTURE.md` §13, §15).
+Gradle project for the game player and the editor (`docs/ARCHITECTURE.md` §13, §15,
+`docs/editor-ui.md`).
 
 | Module | What |
 |--------|------|
 | `player-core` | Android library: `PlayerActivity`, `GameView` (GLSurfaceView), `NativeBridge` (JNI), and `libmurka.so` for arm64-v8a + armeabi-v7a, built from `../engine` by cargo-ndk |
 | `player` | the player template APK (`com.kbs.murkaengine.player`) with a packed game in `assets/game/` |
+| `editor` | the editor app (`com.kbs.murkaengine`): Jetpack Compose, Material 3 Expressive |
 
 Versions: Gradle 9.9.2 (wrapper), Android Gradle plugin 9.5.3, Kotlin 2.4.21 (AGP built-in
 Kotlin), compileSdk/targetSdk 36, minSdk 26, NDK 27.2.12479018, JDK 17 or newer (21 works).
@@ -78,6 +80,30 @@ murka export --keystore ~/keys/my-games.jks examples/catgame   # release APK, si
   certificate). Back the file and its password up and never share them: without them no update
   of a published game is possible. Never put keystores into a game folder or into git
   (`*.jks`, `*.keystore`, `*.p12` and `export/` are in `.gitignore`).
+
+## Editor (M13.1: the app shell)
+
+```sh
+cd android
+./gradlew :editor:assembleDebug        # editor/build/outputs/apk/debug/editor-debug.apk
+./gradlew :editor:testDebugUnitTest    # JVM tests: package names, project.mproj, registry, colors
+adb install -r editor/build/outputs/apk/debug/editor-debug.apk
+adb shell am start -n com.kbs.murkaengine/com.kbs.murkaengine.editor.LauncherSaturn
+```
+
+It needs no Rust build yet (no `libmurka.so` in the editor until M13.2). Libraries: Compose BOM
+2026.12.00 (material3 1.5.0), Activity, Lifecycle, Navigation 3, DataStore (all Apache-2.0) and
+MaterialKolor `material-color-utilities` 6.1.0 (MIT; Google's original code Apache-2.0) for the
+seed-color schemes.
+
+- Projects live in `filesDir/projects/<id>/` ("Inside the app") or in a folder picked with the
+  system picker ("In a folder…": the picked folder itself becomes the project folder, decision
+  44b in `docs/editor-ui.md`). The list
+  is `filesDir/projects.mreg`. A folder project whose permission or folder is gone stays in the
+  list, marked, with "Choose folder" and "Remove from list".
+- The launcher icon is one of three `activity-alias` entries (`LauncherSaturn`, `LauncherKitten`,
+  `LauncherVolumetric`); App settings switch them. The icon layers in `editor/src/main/res/drawable-*`
+  were made from `примеры/icon*.png` (WebP, 108 dp adaptive layers, art inside the 66 dp safe zone).
 
 ## Install and run
 

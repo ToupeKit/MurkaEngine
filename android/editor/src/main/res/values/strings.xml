@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Every user-visible text of the editor (English; translations go into values-ru etc.). -->
+<resources>
+    <string name="app_name" translatable="false">MurkaEngine</string>
+    <!-- The language of these strings (BCP 47): dates are formatted in it, not in the system's. -->
+    <string name="ui_locale" translatable="false">en</string>
+
+    <!-- Relative times (no plural forms: Android picks them by the system locale) -->
+    <string name="time_just_now">just now</string>
+    <string name="time_minutes_ago">%1$d min ago</string>
+    <string name="time_hours_ago">%1$d h ago</string>
+    <string name="time_yesterday">yesterday</string>
+    <string name="time_days_ago">%1$d days ago</string>
+
+    <!-- Common actions -->
+    <string name="action_back">Back</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_change">Change</string>
+    <string name="action_create">Create</string>
+    <string name="action_create_project">Create project</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_rename">Rename</string>
+    <string name="error_no_app_for_link">No app on this phone can open the link</string>
+
+    <!-- Home -->
+    <string name="home_tagline">2D games on your phone</string>
+    <string name="home_projects">Projects</string>
+    <string name="home_telegram">Telegram channel</string>
+    <string name="home_telegram_hint">News and updates</string>
+    <string name="home_github">GitHub</string>
+    <string name="home_github_hint">Source code</string>
+
+    <!-- Project list -->
+    <string name="projects_title">Projects</string>
+    <string name="projects_empty_title">No projects yet</string>
+    <string name="projects_empty_text">Create your first game: it gets a main script that shows some text, ready to run.</string>
+    <string name="projects_unnamed">Unnamed project</string>
+    <string name="projects_opened">Opened %1$s</string>
+    <string name="projects_created">Created %1$s</string>
+    <string name="projects_menu">More options for %1$s</string>
+    <string name="projects_status_no_access">No access to the folder</string>
+    <string name="projects_status_missing">Folder not found</string>
+    <string name="projects_rename_title">Rename project</string>
+    <string name="projects_delete_title">Delete “%1$s”?</string>
+    <string name="projects_delete_text">All files of this project are deleted from the app. This cannot be undone.</string>
+    <string name="projects_remove_title">Remove “%1$s”?</string>
+    <string name="projects_remove_text">The project leaves the list. Its folder stays on your device, so you can open it again later.</string>
+    <string name="projects_delete_folder_too">Also delete the project folder and everything in it</string>
+    <string name="projects_remove_from_list">Remove from list</string>
+    <string name="projects_unavailable_title">Project not available</string>
+    <string name="projects_unavailable_no_access">MurkaEngine lost the permission to use this project\'s folder (for example after reinstalling). Choose the project folder again to get it back.</string>
+    <string name="projects_unavailable_missing">The project\'s folder or its project.mproj is gone: it may have been moved or deleted, or it is on a memory card that is not inserted. Choose the project folder again if it was moved.</string>
+    <string name="projects_relink">Choose folder</string>
+    <string name="projects_relink_not_project">That folder has no project.mproj. Choose the project\'s own folder.</string>
+
+    <!-- Create project -->
+    <string name="create_title">Create project</string>
+    <string name="create_name">Project name</string>
+    <string name="create_name_empty">The name cannot be empty</string>
+    <string name="create_package">Package name</string>
+    <string name="create_storage">Storage</string>
+    <string name="storage_internal">In the app</string>
+    <string name="storage_folder">In a folder…</string>
+    <string name="storage_internal_short">In the app</string>
+    <string name="storage_folder_short">In a folder</string>
+    <string name="storage_internal_hint">Fast and private. Removed when MurkaEngine is uninstalled; export the project to keep a copy.</string>
+    <string name="storage_folder_hint">A folder you choose becomes the project folder: visible in file managers and on a computer, kept after uninstalling.</string>
+    <string name="create_folder_checking">Checking the folder…</string>
+    <string name="create_folder_target">The project files go directly into “%1$s”.</string>
+    <string name="create_folder_target_not_empty">The project files go directly into “%1$s”, next to what is already there (items: %2$d).</string>
+    <string name="create_folder_has_project">“%1$s” already holds a project.</string>
+    <string name="create_error_folder_unreadable">Cannot read that folder. Choose another one.</string>
+    <string name="create_error_project_exists">That folder already holds a project (project.mproj). Choose an empty folder or add the existing project.</string>
+    <string name="create_existing_title">This folder already holds a project</string>
+    <string name="create_existing_text">“%1$s” has a project.mproj (“%2$s”). Add this project to your list? Nothing in the folder is changed.</string>
+    <string name="create_existing_listed">The project in “%1$s” is already in your list.</string>
+    <string name="create_existing_add">Add project</string>
+    <string name="create_existing_open">Open project</string>
+    <string name="create_choose_other_folder">Choose another folder</string>
+    <string name="create_not_empty_title">The folder is not empty</string>
+    <string name="create_not_empty_text">“%1$s” already has files in it (items: %2$d). project.mproj and %3$s are added next to them; nothing already there is changed or deleted.</string>
+    <string name="create_here">Create here</string>
+    <string name="create_orientation">Orientation</string>
+    <string name="orientation_landscape">Landscape</string>
+    <string name="orientation_portrait">Portrait</string>
+    <string name="create_max_fps">Max FPS</string>
+    <string name="fps_value">%1$d FPS</string>
+    <string name="fps_unlimited">Unlimited</string>
+    <string name="create_coding_mode">Coding mode</string>
+    <string name="coding_text">Text</string>
+    <string name="coding_visual">Visual</string>
+    <string name="coding_visual_soon">Visual coding is coming soon.</string>
+    <string name="create_extension">Script file extension</string>
+    <string name="create_extension_hint">For new script files. Both .murka and .mpl always work.</string>
+    <string name="create_error_failed">Could not create the project: %1$s</string>
+
+    <!-- Package names: the rules and messages of `murka export` (engine/crates/murka-cli/src/export.rs) -->
+    <string name="package_hint">The game\'s id on the phone and in Google Play: two or more parts with dots between them, each starting with a Latin letter; only a-z, A-Z, 0-9 and _</string>
+    <string name="package_error_empty">The game has no package name</string>
+    <string name="package_error_space">Package name \"%1$s\" has a space in it</string>
+    <string name="package_error_reserved">Package name \"%1$s\" belongs to MurkaEngine itself; choose your own</string>
+    <string name="package_error_one_part">Package name \"%1$s\" needs at least two parts with a dot between them</string>
+    <string name="package_error_empty_part">Package name \"%1$s\" has an empty part (two dots together, or a dot at the start or end)</string>
+    <string name="package_error_bad_char">Package name \"%1$s\": \'%2$s\' is not allowed, only Latin letters, digits and _</string>
+    <string name="package_error_bad_start">Package name \"%1$s\": the part \'%2$s\' must start with a Latin letter</string>
+    <string name="package_error_too_long">Package name \"%1$s\" is too long (%2$d characters, at most %3$d)</string>
+    <string name="package_warning_example">Package name \"%1$s\" is fine for testing, but Google Play does not accept com.example: choose your own before publishing (like %2$s)</string>
+    <string name="package_warning_keyword">Package name \"%1$s\" has the part \'%2$s\', a reserved word of Java; it may break some Android tools: choose a different word (like %3$s)</string>
+    <string name="package_warning_uppercase">Package name \"%1$s\" has capital letters; package names are usually all lowercase</string>
+
+    <!-- Project settings -->
+    <string name="project_settings_title">Project settings</string>
+    <string name="project_settings_autosave">Changes are saved to project.mproj automatically.</string>
+    <string name="project_settings_error_title">Cannot open the project</string>
+    <string name="project_settings_error_text">project.mproj could not be read: %1$s</string>
+    <string name="project_app_name">App name</string>
+    <string name="project_version">Version</string>
+    <string name="project_version_name">Version name</string>
+    <string name="project_version_code">Version code</string>
+    <string name="project_version_hint">Raise the version code with every update you publish.</string>
+    <string name="project_version_code_error">The version code is a whole number from 1 to 2100000000</string>
+    <string name="project_icon">Game icon</string>
+    <string name="project_icon_default">Default icon</string>
+    <string name="project_icon_pick">Choose from gallery</string>
+    <string name="project_icon_reset">Reset</string>
+    <string name="project_icon_hint">Stored in the project as icon.png (512 × 512) and used when the game is exported.</string>
+    <string name="project_icon_error">Could not use this picture</string>
+    <string name="project_export">Export</string>
+    <string name="project_export_later">Export project (.zip), Build APK and Build AAB are coming in a later version.</string>
+
+    <!-- Workspace (an open project) -->
+    <string name="workspace_title">Project</string>
+    <string name="workspace_open_drawer">Open the project menu</string>
+    <string name="workspace_ai">AI assistant</string>
+    <string name="workspace_save">Save</string>
+    <string name="workspace_run">Run</string>
+    <string name="workspace_files">Files</string>
+    <string name="workspace_files_loading">Loading…</string>
+    <string name="workspace_collision_editor">Collision editor</string>
+    <string name="workspace_import_resource">Import resource</string>
+    <string name="workspace_scene_editor">Visual scene editor</string>
+    <string name="workspace_leave">Leave project</string>
+    <string name="workspace_placeholder_title">Code editor comes in M13.2</string>
+    <string name="workspace_placeholder_text">Editing scripts, running the game and the console arrive with the next part of the editor. The project menu already shows the project\'s files.</string>
+    <string name="workspace_coming_later">Coming in a later version</string>
+    <string name="workspace_file_later">Opening files comes with the code editor (M13.2)</string>
+    <string name="workspace_not_found">This project is no longer in the project list.</string>
+
+    <!-- App settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_app_title">App settings</string>
+    <string name="settings_color">Color</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_app_icon">App icon</string>
+    <string name="settings_apply_note">Changes apply immediately.</string>
+    <string name="color_wallpaper">Wallpaper colors</string>
+    <string name="color_purple">Purple</string>
+    <string name="color_blue">Blue</string>
+    <string name="color_green">Green</string>
+    <string name="color_red">Red</string>
+    <string name="color_orange">Orange</string>
+    <string name="color_yellow">Yellow</string>
+    <string name="color_gray">Gray</string>
+    <string name="color_wallpaper_unavailable">Wallpaper colors need Android 12 or newer.</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_black">Black</string>
+    <string name="icon_saturn">Saturn</string>
+    <string name="icon_kitten">Kitten</string>
+    <string name="icon_volumetric">Volumetric</string>
+    <string name="icon_dialog_title">Switch to the %1$s icon?</string>
+    <string name="icon_dialog_text">Your launcher may refresh, and the MurkaEngine shortcut on the home screen may disappear. You can add it again from the app list.</string>
+    <string name="icon_dialog_confirm">Switch</string>
+
+    <!-- AI assistant -->
+    <string name="ai_title">AI assistant</string>
+    <string name="ai_soon_title">Coming soon</string>
+    <string name="ai_soon_text">An assistant that knows MurkaPL and MurkaEngine and runs on your phone is planned for a later version.</string>
+    <string name="ai_input_disabled">Not available yet</string>
+
+    <!-- About -->
+    <string name="about_title">About</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_license">License</string>
+    <string name="about_license_text">MurkaEngine is free software: you can redistribute it and modify it under the terms of the GNU General Public License, version 3, with additional terms (LICENSE-ADDITIONAL-TERMS.md).</string>
+    <string name="about_game_exception">Games you make with MurkaEngine are yours: you may publish them under any license, including closed-source and commercial.</string>
+    <string name="about_fork_terms">Modified versions must say clearly that they are a fork of MurkaEngine and must not present themselves as the official app.</string>
+    <string name="about_gpl">GNU General Public License v3</string>
+    <string name="about_third_party_editor">Third-party software: editor</string>
+    <string name="about_third_party_engine">Third-party software: engine and games</string>
+    <string name="about_component">%1$s · %2$s</string>
+    <string name="about_use_ui">User interface</string>
+    <string name="about_use_android">Android integration</string>
+    <string name="about_use_kotlin">Language runtime</string>
+    <string name="about_use_colors">Color schemes</string>
+    <string name="about_use_icons">Icons</string>
+    <string name="about_use_physics">Physics</string>
+    <string name="about_use_font">Default font</string>
+    <string name="about_use_audio">Sound and music</string>
+    <string name="about_use_text">Text and fonts</string>
+    <string name="about_use_graphics">Graphics</string>
+    <string name="about_use_math">Math</string>
+    <string name="about_use_images">Pictures</string>
+    <string name="about_use_language">MurkaPL</string>
+</resources>
