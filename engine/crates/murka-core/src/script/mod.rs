@@ -16,7 +16,7 @@
 
 mod anim;
 mod check;
-mod docs;
+pub(crate) mod docs;
 mod hooks;
 mod loader;
 mod modules;
@@ -39,9 +39,17 @@ use crate::tree::NodeId;
 use crate::value::Color;
 use crate::vfs::{ResPath, Vfs};
 
-pub use check::{CheckDiagnostic, CheckReport, check_project};
+pub use check::{CheckDiagnostic, CheckReport, NameUses, check_project, project_name_uses};
 pub use hooks::ScriptHooks;
 pub use loader::VfsLoader;
+
+/// The project files with one of `extensions`, sorted (hidden folders are skipped).
+pub fn list_project_files(vfs: &dyn crate::vfs::Vfs, extensions: &[&str]) -> Vec<String> {
+    loader::list_files(vfs, extensions)
+        .into_iter()
+        .map(|p| p.as_str().to_owned())
+        .collect()
+}
 
 use save::SaveStore;
 use values::Slab;
@@ -367,6 +375,13 @@ impl Game {
     /// `"back"` also runs the scripts' `func back()` (`engine-api.md` §22.3).
     pub fn key(&mut self, name: &str) {
         self.engine.world.input.push(RawInput::Key(name.to_owned()));
+    }
+
+    /// Whether the game defines a `func back()` that Back would run now (top level of the
+    /// current scene's script or of an imported file; a class's `back` does not count).
+    /// The editor run uses it: without one Back returns to the editor.
+    pub fn has_back_handler(&self) -> bool {
+        !self.hooks.back_handlers(&self.engine.world).is_empty()
     }
 
     /// A finger goes down on the (oldest) object named `name`, without hit testing: `pressed`

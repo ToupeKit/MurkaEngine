@@ -742,10 +742,9 @@ impl ScriptHooks {
         self.vm.unroot(root);
     }
 
-    /// Back: runs the top-level `func back()` of the scene script and of every imported file
-    /// on a fiber each (so `wait` works). Without one, Back does nothing: the game never
-    /// closes by itself (`engine-api.md` §22.3).
-    fn run_back(&mut self, w: &mut World) {
+    /// The `func back()` handlers Back would run now: the top-level ones of the current
+    /// scene's script and of the imported files (scripts of other scenes do not count).
+    pub fn back_handlers(&self, w: &World) -> Vec<Value> {
         let current = w
             .current_scene()
             .and_then(|s| s.script.as_ref())
@@ -761,6 +760,14 @@ impl ScriptHooks {
                 }
             }
         }
+        handlers
+    }
+
+    /// Back: runs the top-level `func back()` of the scene script and of every imported file
+    /// on a fiber each (so `wait` works). Without one, Back does nothing: the game never
+    /// closes by itself (`engine-api.md` §22.3).
+    fn run_back(&mut self, w: &mut World) {
+        let handlers = self.back_handlers(w);
         for f in handlers {
             if !self.running() {
                 break;

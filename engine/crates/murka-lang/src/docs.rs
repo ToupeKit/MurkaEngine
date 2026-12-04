@@ -64,6 +64,10 @@ pub struct Doc {
     pub notes: &'static [&'static str],
     /// Words a beginner may write instead (`opacity` for `alpha`), for "did you mean".
     pub aliases: &'static [&'static str],
+    /// Other ways to write the same call with another number of arguments
+    /// (`create.Picture(name, x, y, path, width, height)`), shown as more `usage:` lines.
+    /// When set, the call takes exactly the argument counts of these forms and `usage`.
+    pub more_usage: &'static [&'static str],
     /// For a [`DocKind::Param`]: beginners often write this kind of argument as several
     /// values (a color as three numbers), so the note is shown when a call of a function
     /// with such a parameter has too many arguments.
@@ -87,6 +91,7 @@ impl Doc {
             variants: &[],
             notes: &[],
             aliases: &[],
+            more_usage: &[],
             split: false,
         }
     }
@@ -177,6 +182,11 @@ impl Doc {
         Doc { aliases, ..self }
     }
 
+    /// See [`Doc::more_usage`].
+    pub const fn more_usage(self, more_usage: &'static [&'static str]) -> Doc {
+        Doc { more_usage, ..self }
+    }
+
     /// See [`Doc::split`].
     pub const fn often_split(self) -> Doc {
         Doc {
@@ -190,22 +200,38 @@ impl Doc {
         self.name.rsplit('.').next().unwrap_or(self.name)
     }
 
-    /// The parameter names in the usage (`["name", "x", "y"]` for `create.Square(name, x,
-    /// y, ...)`), without default values; empty when the usage has no parentheses.
-    pub fn params(&self) -> Vec<&'static str> {
-        let usage = self.usage;
-        let (Some(open), Some(close)) = (usage.find('('), usage.rfind(')')) else {
-            return Vec::new();
-        };
-        if close <= open {
-            return Vec::new();
+    /// The `usage:` hint lines: `usage: <usage>`, then each of [`Doc::more_usage`] lined up
+    /// under it.
+    pub fn usage_lines(&self) -> Vec<String> {
+        let mut lines = vec![format!("usage: {}", self.usage)];
+        lines.extend(self.more_usage.iter().map(|u| format!("       {u}")));
+        lines
+    }
+
+    /// The argument counts the call takes when it has [`Doc::more_usage`] forms (sorted,
+    /// without repeats); `None` otherwise.
+    pub fn arg_counts(&self) -> Option<Vec<usize>> {
+        if self.more_usage.is_empty() {
+            return None;
         }
-        usage[open + 1..close]
-            .split(',')
-            .map(|p| p.split('=').next().unwrap_or("").trim())
-            .map(|p| p.trim_start_matches('[').trim_end_matches(']').trim())
-            .filter(|p| !p.is_empty())
-            .collect()
+        let mut counts: Vec<usize> = std::iter::once(self.usage)
+            .chain(self.more_usage.iter().copied())
+            .map(|u| params_of(u).len())
+            .collect();
+        counts.sort_unstable();
+        counts.dedup();
+        Some(counts)
+    }
+
+    /// The parameter names in the usage (`["name", "x", "y"]` for `create.Square(name, x,
+    /// y, ...)`), without default values; empty when the usage has no parentheses. With
+    /// [`Doc::more_usage`], the form with the most parameters.
+    pub fn params(&self) -> Vec<&'static str> {
+        std::iter::once(self.usage)
+            .chain(self.more_usage.iter().copied())
+            .map(params_of)
+            .max_by_key(Vec::len)
+            .unwrap_or_default()
     }
 
     /// The name of parameter `n` (1-based); a trailing `...` parameter covers the rest.
@@ -221,6 +247,44 @@ impl Doc {
                 .copied(),
         }
     }
+}
+
+/// The parameter names of one usage form (see [`Doc::params`]).
+fn params_of(usage: &'static str) -> Vec<&'static str> {
+    let (Some(open), Some(close)) = (usage.find('('), usage.rfind(')')) else {
+        return Vec::new();
+    };
+    if close <= open {
+        return Vec::new();
+    }
+    usage[open + 1..close]
+        .split(',')
+        .map(|p| p.split('=').next().unwrap_or("").trim())
+        .map(|p| p.trim_start_matches('[').trim_end_matches(']').trim())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// "4 or 6 arguments", "1, 2 or 4 arguments" (see [`Doc::arg_counts`]).
+pub fn counts_text(counts: &[usize]) -> String {
+    let words: Vec<String> = counts.iter().map(usize::to_string).collect();
+    let text = match words.split_last() {
+        None => "no".to_owned(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    };
+    let plural = counts != [1];
+    format!("{text} {}", if plural { "arguments" } else { "argument" })
+}
+
+/// "create.Picture() takes 4 or 6 arguments but 5 were given".
+pub fn wrong_count_message(name: &str, counts: &[usize], argc: usize) -> String {
+    let given = if argc == 1 {
+        "1 was given".to_owned()
+    } else {
+        format!("{argc} were given")
+    };
+    format!("{name}() takes {} but {given}", counts_text(counts))
 }
 
 /// Every documented name, by qualified name. Later tables replace earlier entries of the
@@ -293,7 +357,7 @@ pub fn usage_hints(index: &DocIndex, doc: &Doc) -> Vec<String> {
     }
     shown.extend(doc.variants.iter().filter_map(|v| index.get(v)));
     if shown.len() == 1 {
-        lines.push(format!("usage: {}", shown[0].usage));
+        lines.extend(shown[0].usage_lines());
     } else if !shown.is_empty() {
         lines.push("usage:".to_owned());
         lines.extend(listed(&shown[..shown.len().min(3)]));
@@ -320,7 +384,7 @@ pub fn example_lines(example: &str) -> Vec<String> {
 
 /// The hint lines of a documented mistake: the right usage, the example and the notes.
 pub fn mistake_hints(doc: &Doc) -> Vec<String> {
-    let mut lines = vec![format!("usage: {}", doc.usage)];
+    let mut lines = doc.usage_lines();
     lines.extend(example_lines(doc.example));
     lines.extend(doc.notes.iter().map(|n| format!("note: {n}")));
     lines.truncate(MAX_HINT_LINES);
@@ -367,7 +431,7 @@ pub fn suggestion_hints(docs: &[&Doc]) -> Vec<String> {
     match docs {
         [] => Vec::new(),
         [one] => {
-            let mut lines = vec![format!("usage: {}", one.usage)];
+            let mut lines = one.usage_lines();
             lines.extend(example_lines(one.example));
             lines.truncate(MAX_HINT_LINES);
             lines

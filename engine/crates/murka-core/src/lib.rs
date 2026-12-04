@@ -28,6 +28,7 @@ pub mod manifest;
 pub mod node;
 pub mod physics;
 pub mod scene;
+pub mod scenecode;
 pub mod script;
 pub mod text;
 pub mod texture;

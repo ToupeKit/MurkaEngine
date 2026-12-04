@@ -9,12 +9,15 @@
 //! [`Player::set_dpi`], and set the script output with `game_mut().set_output`; they pass
 //! touches and keys on with [`Player::touch`] and [`Player::key`].
 
+mod preview;
+
 use std::time::{Duration, Instant};
 
 use murka_core::{DeviceInfo, Game, GameConfig, GameError, PointerId, TouchPhase, Vfs};
 use murka_render::{RenderError, Renderer};
 
 pub use murka_render;
+pub use preview::{EditorGrid, Override, ScenePreview};
 
 /// The player of one game.
 pub struct Player {

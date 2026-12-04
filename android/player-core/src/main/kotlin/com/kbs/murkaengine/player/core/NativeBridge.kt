@@ -74,6 +74,62 @@ object NativeBridge {
      */
     @JvmStatic external fun checkProject(projectDir: String, paths: Array<String>, texts: Array<String>): String
 
+    // ---- scene editor (docs/scene-editor.md §5.3) ----------------------------------------
+
+    /**
+     * Editor function (any thread, no handle): runs the scene editor's edit operation [op]
+     * (data syntax) on [scene] of the project in [projectDir], with [texts] standing in for
+     * the files at [paths]. Returns `{"ok":true,"files":{...}}` or `{"ok":false,...}`.
+     */
+    @JvmStatic
+    external fun sceneEdit(projectDir: String, paths: Array<String>, texts: Array<String>, scene: String, op: String): String
+
+    /** Editor function (any thread): where the project uses the object name [name]. */
+    @JvmStatic
+    external fun sceneUses(projectDir: String, paths: Array<String>, texts: Array<String>, scene: String, name: String): String
+
+    /**
+     * The scene preview of the project in [projectDir] (a handle). This and every other
+     * `preview*` call run on the preview's GL thread.
+     */
+    @JvmStatic external fun previewCreate(assets: AssetManager, projectDir: String): Long
+
+    /** A new EGL context is current (a second call: the old one was lost). */
+    @JvmStatic external fun previewSurfaceCreated(handle: Long)
+
+    @JvmStatic external fun previewSurfaceChanged(handle: Long, width: Int, height: Int)
+
+    /** Reads [scene] with the unsaved [texts], rebuilds the preview; the scene document JSON. */
+    @JvmStatic
+    external fun previewLoad(handle: Long, paths: Array<String>, texts: Array<String>, scene: String): String
+
+    /** Draws object [index] at a temporary box (a drag), without touching any text. */
+    @JvmStatic
+    external fun previewOverride(handle: Long, index: Int, x: Double, y: Double, w: Double, h: Double, rotation: Double)
+
+    @JvmStatic external fun previewClearOverride(handle: Long)
+
+    /** Forgets decoded pictures and fonts (after an import or a change on disk). */
+    @JvmStatic external fun previewReloadFiles(handle: Long)
+
+    /** Draws with the editor view: [cx], [cy] in game pixels, [s] screen pixels per game pixel. */
+    @JvmStatic external fun previewDraw(handle: Long, cx: Double, cy: Double, s: Double)
+
+    /** Frees the preview; the handle is invalid afterwards. */
+    /** The grid drawn under the scene (step 0 = none); colors are ARGB ints. */
+    @JvmStatic external fun previewSetGrid(
+        handle: Long,
+        step: Double,
+        base: Double,
+        weak: Int,
+        strong: Int,
+        axis: Int,
+        linePx: Double,
+        axisPx: Double,
+    )
+
+    @JvmStatic external fun previewDestroy(handle: Long)
+
     @JvmStatic external fun orientation(handle: Long): Int
 
     @JvmStatic external fun fpsLimit(handle: Long): Int
@@ -104,7 +160,7 @@ object NativeBridge {
     /**
      * Back: `true` while a game runs (it handles Back through `func back()`, or ignores
      * it; the system must not finish the activity); `false` when no game runs, and the
-     * activity should close now.
+     * activity should close now (also in editor runs when the game has no `func back()`).
      */
     @JvmStatic external fun back(handle: Long): Boolean
 

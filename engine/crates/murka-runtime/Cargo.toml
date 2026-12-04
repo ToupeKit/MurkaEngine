@@ -15,6 +15,7 @@ glow.workspace = true
 
 [dev-dependencies]
 murka-lang.workspace = true
+png.workspace = true
 
 [lints]
 workspace = true

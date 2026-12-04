@@ -154,6 +154,22 @@ pub trait Vfs {
     }
 }
 
+/// A shared project (the scene editor reads one project in several places).
+impl<T: Vfs + ?Sized> Vfs for std::rc::Rc<T> {
+    fn read(&self, path: &ResPath) -> io::Result<Vec<u8>> {
+        (**self).read(path)
+    }
+    fn exists(&self, path: &ResPath) -> bool {
+        (**self).exists(path)
+    }
+    fn list(&self, dir: &ResPath) -> io::Result<Vec<DirEntry>> {
+        (**self).list(dir)
+    }
+    fn read_to_string(&self, path: &ResPath) -> io::Result<String> {
+        (**self).read_to_string(path)
+    }
+}
+
 /// A project folder on disk.
 ///
 /// Every access resolves symlinks and checks that the real path is still inside the

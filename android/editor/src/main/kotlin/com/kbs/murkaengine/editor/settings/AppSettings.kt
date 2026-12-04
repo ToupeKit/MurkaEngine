@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -37,9 +39,17 @@ data class AppSettings(
     val seed: SeedColor = defaultSeed(),
     val theme: ThemeMode = ThemeMode.System,
     val icon: AppIcon = AppIcon.Saturn,
+    /** Scene editor (docs/scene-editor.md §6.5): the grid is shown. */
+    val sceneGrid: Boolean = true,
+    /** Scene editor: moving, resizing and rotating snap. */
+    val sceneSnap: Boolean = true,
+    /** Scene editor: grid size in game pixels (one of [GRID_SIZES]). */
+    val sceneGridSize: Int = 32,
 ) {
     companion object {
         val wallpaperColorsAvailable: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+        val GRID_SIZES = listOf(8, 16, 32, 64, 128)
 
         fun defaultSeed(): SeedColor = if (wallpaperColorsAvailable) SeedColor.Wallpaper else SeedColor.Purple
     }
@@ -60,6 +70,9 @@ class SettingsRepository(private val context: Context) {
     private val seedKey = stringPreferencesKey("seedColor")
     private val themeKey = stringPreferencesKey("theme")
     private val iconKey = stringPreferencesKey("appIcon")
+    private val gridKey = booleanPreferencesKey("sceneGrid")
+    private val snapKey = booleanPreferencesKey("sceneSnap")
+    private val gridSizeKey = intPreferencesKey("sceneGridSize")
 
     val settings: Flow<AppSettings> = context.settingsStore.data.map { p ->
         val seed = SeedColor.entries.firstOrNull { it.name == p[seedKey] }
@@ -69,11 +82,26 @@ class SettingsRepository(private val context: Context) {
             seed = seed,
             theme = ThemeMode.entries.firstOrNull { it.name == p[themeKey] } ?: ThemeMode.System,
             icon = AppIcon.entries.firstOrNull { it.name == p[iconKey] } ?: AppIcon.Saturn,
+            sceneGrid = p[gridKey] ?: true,
+            sceneSnap = p[snapKey] ?: true,
+            sceneGridSize = p[gridSizeKey]?.takeIf { it in AppSettings.GRID_SIZES } ?: 32,
         )
     }
 
     suspend fun setSeed(seed: SeedColor) {
         context.settingsStore.edit { it[seedKey] = seed.name }
+    }
+
+    suspend fun setSceneGrid(show: Boolean) {
+        context.settingsStore.edit { it[gridKey] = show }
+    }
+
+    suspend fun setSceneSnap(snap: Boolean) {
+        context.settingsStore.edit { it[snapKey] = snap }
+    }
+
+    suspend fun setSceneGridSize(size: Int) {
+        context.settingsStore.edit { it[gridSizeKey] = size }
     }
 
     suspend fun setTheme(theme: ThemeMode) {

@@ -36,9 +36,106 @@ pub const MAX_ARGS: usize = 255;
 /// grow exponentially; this stops such a program with an error instead of exhausting memory.
 const MAX_CODE: usize = 1 << 22;
 
+/// The literal an argument is written as (a negated number literal counts), if any.
+fn literal_value(expr: &Expr) -> Option<crate::resolver::LiteralValue<'_>> {
+    use crate::resolver::LiteralValue as L;
+    Some(match &expr.kind {
+        ExprKind::Str(s) => L::Str(s),
+        ExprKind::Int(i) => L::Int(*i),
+        ExprKind::Float(f) => L::Float(*f),
+        ExprKind::Bool(b) => L::Bool(*b),
+        ExprKind::Nil => L::Nil,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => match operand.kind {
+            ExprKind::Int(i) => L::Int(i.checked_neg()?),
+            ExprKind::Float(f) => L::Float(-f),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// What a bare name means where it is read (`docs/scene-editor.md` §4.7: the scene editor
+/// renames objects only where the compiler resolves the name to the object).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NameMeaning {
+    /// A local variable, parameter or captured variable.
+    Local,
+    /// A member of the class whose method this is (optional `self`).
+    Member,
+    /// A module-level name of the file (variable, function, class, import).
+    Module,
+    /// A `global` variable.
+    Global,
+    /// A built-in (`print`, `camera`, `dynamic`, ...).
+    Builtin,
+    /// A known object name, looked up at run time.
+    Object,
+    /// A known sound name.
+    Sound,
+    /// Nothing: an "undefined name" error.
+    Undefined,
+}
+
+impl NameMeaning {
+    /// "a local variable", for messages.
+    pub fn describe(self) -> &'static str {
+        match self {
+            NameMeaning::Local => "a local variable or parameter",
+            NameMeaning::Member => "a member of the class",
+            NameMeaning::Module => "a variable, function or class of the file",
+            NameMeaning::Global => "a global variable",
+            NameMeaning::Builtin => "a built-in name",
+            NameMeaning::Object => "an object",
+            NameMeaning::Sound => "a sound",
+            NameMeaning::Undefined => "not defined",
+        }
+    }
+}
+
+/// One read of a watched bare name (see [`compile_watching`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameUse {
+    pub name: String,
+    pub span: Span,
+    pub meaning: NameMeaning,
+}
+
+/// The names [`compile_watching`] records, and what it found.
+struct NameWatch {
+    names: HashSet<String>,
+    uses: Vec<NameUse>,
+}
+
 /// Compiles a parsed module. Returns every error found, sorted by position. Warnings of a
 /// successful compile are in [`ModuleProto::warnings`].
 pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Diagnostic>> {
+    compile_with(module, env, None).0
+}
+
+/// [`compile`] that also records every bare-name read of one of `names` with what the name
+/// means there, in compile order (editor tools only; normal compiles record nothing). The
+/// uses are returned also when the module has compile errors.
+pub fn compile_watching(
+    module: &Module,
+    env: &CompileEnv,
+    names: &HashSet<String>,
+) -> (Result<ModuleProto, Vec<Diagnostic>>, Vec<NameUse>) {
+    let watch = NameWatch {
+        names: names.clone(),
+        uses: Vec::new(),
+    };
+    let (result, watch) = compile_with(module, env, Some(watch));
+    (result, watch.map(|w| w.uses).unwrap_or_default())
+}
+
+fn compile_with(
+    module: &Module,
+    env: &CompileEnv,
+    watch: Option<NameWatch>,
+) -> (Result<ModuleProto, Vec<Diagnostic>>, Option<NameWatch>) {
     let mut diagnostics = Vec::new();
     let own_globals = collect_own_globals(module, env, &mut diagnostics);
     let mut visible: HashSet<String> = env.globals().keys().cloned().collect();
@@ -84,15 +181,17 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
         globals: Vec::new(),
         global_index: HashMap::new(),
         handlers: Vec::new(),
+        watch,
     };
     compiler.compile_block(&module.body);
     let end = module.body.last().map_or(Span::new(1, 1, 1, 1), |s| s.span);
     compiler.emit(Instr::ReturnNil, end);
 
+    let watch = compiler.watch.take();
     let mut diagnostics = compiler.diagnostics;
     if !diagnostics.is_empty() {
         limit_errors(&mut diagnostics);
-        return Err(diagnostics);
+        return (Err(diagnostics), watch);
     }
     let main_state = compiler
         .states
@@ -125,7 +224,7 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
         .enumerate()
         .map(|(i, name)| (name.clone(), u32::try_from(i).unwrap_or(u32::MAX)))
         .collect();
-    Ok(ModuleProto {
+    let proto = ModuleProto {
         source: module.source,
         main: Rc::new(main),
         functions: compiler.functions,
@@ -138,7 +237,8 @@ pub fn compile(module: &Module, env: &CompileEnv) -> Result<ModuleProto, Vec<Dia
         globals: compiler.globals,
         handlers: compiler.handlers,
         warnings,
-    })
+    };
+    (Ok(proto), watch)
 }
 
 /// A `global` declaration of the module being compiled.
@@ -562,6 +662,8 @@ struct Compiler<'e> {
     global_index: HashMap<String, u32>,
     /// Top-level event handlers.
     handlers: Vec<Rc<HandlerProto>>,
+    /// See [`compile_watching`].
+    watch: Option<NameWatch>,
 }
 
 impl Compiler<'_> {
@@ -1861,7 +1963,17 @@ impl Compiler<'_> {
             self.resolver.resolve_read(path[0]),
             Ok(Some(Binding::Prelude(_)))
         ) {
-            self.error(callee.span, message);
+            // A word that a documented member lists as an alias (`create.Image` for
+            // `create.Picture`): its usage, as for the run-time error.
+            let docs = &self.resolver.env().host().docs;
+            let (module, member) = path.split_at(path.len() - 1);
+            let meant: Vec<&crate::docs::Doc> = docs
+                .members(&module.join("."))
+                .into_iter()
+                .filter(|d| d.aliases.iter().any(|a| *a == member[0]))
+                .collect();
+            let hints = crate::docs::suggestion_hints(&meant);
+            self.error_hints(callee.span, message, hints);
         }
     }
 
@@ -1986,13 +2098,27 @@ impl Compiler<'_> {
         let Some(arity) = host.functions.get(&key).copied() else {
             return;
         };
-        if arity.accepts(argc) || !self.means_prelude(path[0]) {
+        // A call with several forms (`create.Picture` with 4 or 6 arguments) takes only
+        // their counts, not everything between.
+        let counts = host.docs.get(&key).and_then(|d| d.arg_counts());
+        let accepted = match &counts {
+            Some(counts) => counts.contains(&argc),
+            None => arity.accepts(argc),
+        };
+        if accepted || !self.means_prelude(path[0]) {
             return;
         }
-        let Err(message) =
-            crate::vm::check_arity(&key, argc, arity.min.into(), arity.max.map(usize::from))
-        else {
-            return;
+        let message = match &counts {
+            Some(counts) => crate::docs::wrong_count_message(&key, counts, argc),
+            None => match crate::vm::check_arity(
+                &key,
+                argc,
+                arity.min.into(),
+                arity.max.map(usize::from),
+            ) {
+                Err(message) => message,
+                Ok(()) => return,
+            },
         };
         let docs = &self.resolver.env().host().docs;
         let too_many = arity.max.is_some_and(|m| argc > usize::from(m));
@@ -2025,7 +2151,27 @@ impl Compiler<'_> {
         } else {
             first.saturating_add(1).min(args.len())
         };
-        if first >= last || !self.means_prelude(path[0]) {
+        if !self.means_prelude(path[0]) {
+            return;
+        }
+        if let Some(typed) = &check.typed {
+            for (i, arg) in args.iter().enumerate() {
+                let Some(literal) = literal_value(arg) else {
+                    continue;
+                };
+                if let Some((message, extra)) = typed(i + 1, &literal) {
+                    let docs = &self.resolver.env().host().docs;
+                    let mut hints = docs
+                        .get(&key)
+                        .map(|d| crate::docs::call_hints(docs, d, false, None))
+                        .unwrap_or_default();
+                    hints.extend(extra);
+                    hints.truncate(crate::docs::MAX_HINT_LINES);
+                    self.error_hints(arg.span, message, hints);
+                }
+            }
+        }
+        if first >= last {
             return;
         }
         let mut texts: Vec<&str> = Vec::new();
@@ -2877,6 +3023,17 @@ impl Compiler<'_> {
     // ---- expressions ------------------------------------------------------------------------
 
     /// Emits a read of `name`. Returns false (after reporting) if it cannot be resolved.
+    /// Records a read of a watched name (see [`compile_watching`]).
+    fn note_name(&mut self, name: &str, span: Span, meaning: NameMeaning) {
+        if let Some(watch) = self.watch.as_mut().filter(|w| w.names.contains(name)) {
+            watch.uses.push(NameUse {
+                name: name.to_owned(),
+                span,
+                meaning,
+            });
+        }
+    }
+
     fn compile_name(&mut self, name: &str, span: Span) -> bool {
         self.compile_name_as(name, span, false)
     }
@@ -2912,10 +3069,14 @@ impl Compiler<'_> {
         let result = self.resolver.resolve_local(name);
         match self.check(result, span) {
             None => return false,
-            Some(Some(binding)) => return self.emit_binding(name, binding, span),
+            Some(Some(binding)) => {
+                self.note_name(name, span, NameMeaning::Local);
+                return self.emit_binding(name, binding, span);
+            }
             Some(None) => {}
         }
         if self.self_member(name).is_some() {
+            self.note_name(name, span, NameMeaning::Member);
             return self.emit_self_field(name, span);
         }
         let result = self.resolver.resolve_read(name);
@@ -2927,17 +3088,35 @@ impl Compiler<'_> {
         }
         match binding {
             Some(Binding::Module(i)) if !class_only && self.is_class_and_object(name, i) => {
+                self.note_name(name, span, NameMeaning::Object);
                 self.emit_object_name(name, span)
             }
             Some(Binding::Prelude(_)) if !class_only && self.is_engine_class_and_object(name) => {
+                self.note_name(name, span, NameMeaning::Object);
                 self.emit_object_name(name, span)
             }
-            Some(binding) => self.emit_binding(name, binding, span),
+            Some(binding) => {
+                let meaning = match binding {
+                    Binding::Local(_) | Binding::Upvalue(_) => NameMeaning::Local,
+                    Binding::Module(_) => NameMeaning::Module,
+                    Binding::Global => NameMeaning::Global,
+                    Binding::Prelude(_) => NameMeaning::Builtin,
+                };
+                self.note_name(name, span, meaning);
+                self.emit_binding(name, binding, span)
+            }
             // A name the host knows (an object or a sound, engine-api.md §2): looked up at
             // run time.
-            None if self.is_object(name) => self.emit_object_name(name, span),
-            None if self.is_sound(name) => self.emit_sound_name(name, span),
+            None if self.is_object(name) => {
+                self.note_name(name, span, NameMeaning::Object);
+                self.emit_object_name(name, span)
+            }
+            None if self.is_sound(name) => {
+                self.note_name(name, span, NameMeaning::Sound);
+                self.emit_sound_name(name, span)
+            }
             None => {
+                self.note_name(name, span, NameMeaning::Undefined);
                 let members = self.class_ctx.as_ref().map(|c| &c.members);
                 let extra = members
                     .into_iter()

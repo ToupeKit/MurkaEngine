@@ -55,7 +55,7 @@ pub mod value;
 pub mod vm;
 
 pub use bytecode::{HandlerFilter, HandlerProto, LockType};
-pub use compiler::compile;
+pub use compiler::{NameMeaning, NameUse, compile, compile_watching};
 pub use diagnostic::{
     Diagnostic, MurkaError, ScriptError, Severity, TraceEntry, render_diagnostics,
 };
@@ -69,7 +69,8 @@ pub use parser::parse;
 pub use project::ProjectIndex;
 pub use resolver::{
     Arity, CallbackParams, CompileEnv, GlobalInfo, HandlerEvent, HostInfo, LiteralArgCheck,
-    LiteralCheckFn, NameDefiningCall, NameKind, NativeClassInfo, ValueRange,
+    LiteralCheckFn, LiteralValue, NameDefiningCall, NameKind, NativeClassInfo, TypedLiteralFn,
+    ValueRange,
 };
 pub use source::{SourceFile, SourceId, SourceLoc, SourceMap, Span};
 pub use value::{GcRef, Value};

@@ -318,7 +318,16 @@ impl<H> Vm<H> {
     fn compile_parsed(&mut self, parsed: ParsedModule, env: &CompileEnv) -> CompileResult {
         let ast = parsed.ast?;
         let errors = parsed.errors;
-        let mut proto = match compile(&ast, env) {
+        let compiled = match &self.name_watch {
+            Some(names) => {
+                let (result, uses) = crate::compiler::compile_watching(&ast, env, names);
+                self.name_uses
+                    .extend(uses.into_iter().map(|u| (ast.source, u)));
+                result
+            }
+            None => compile(&ast, env),
+        };
+        let mut proto = match compiled {
             Ok(proto) if errors.is_empty() => proto,
             Ok(_) => return Err(errors),
             Err(mut diagnostics) => {

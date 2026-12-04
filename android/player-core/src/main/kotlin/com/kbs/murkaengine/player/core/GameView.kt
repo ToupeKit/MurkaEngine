@@ -220,7 +220,8 @@ class GameView(
 
     /**
      * Back: a running game gets it in its next frame (`func back()`) and quits only through
-     * `game.exit` (FRAME_EXIT); without a running game the activity closes now.
+     * `game.exit` (FRAME_EXIT); without a running game the activity closes now. In editor
+     * runs the engine also answers `false` when the game has no `func back()`.
      */
     fun backPressed() {
         queueEvent {

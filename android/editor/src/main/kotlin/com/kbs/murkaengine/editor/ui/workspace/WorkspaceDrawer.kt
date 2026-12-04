@@ -15,11 +15,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -52,6 +54,7 @@ import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.editor.project.FileEntry
 import com.kbs.murkaengine.editor.project.ProjectFiles
 import com.kbs.murkaengine.editor.project.TreeItem
+import com.kbs.murkaengine.editor.workspace.SceneEntry
 import com.kbs.murkaengine.editor.ui.components.TooltipIconButton
 import com.kbs.murkaengine.editor.ui.components.icon
 
@@ -65,6 +68,11 @@ interface DrawerActions {
     fun delete(entry: FileEntry)
     fun importResource()
     fun comingLater()
+    fun openScene(name: String)
+    /** The drawer item "Visual scene editor": the last edited scene, else the main one. */
+    fun sceneEditor()
+    fun newScene()
+    fun setMainScene(name: String)
     fun projectSettings()
     fun appSettings()
     fun leave()
@@ -75,6 +83,7 @@ interface DrawerActions {
 fun WorkspaceDrawerContent(
     projectName: String,
     tree: List<TreeItem>,
+    scenes: List<SceneEntry>,
     expanded: Set<String>,
     currentPath: String?,
     modifiedPaths: Set<String>,
@@ -92,6 +101,32 @@ fun WorkspaceDrawerContent(
                     .semantics { heading() },
             )
         }
+        // Scenes (docs/scene-editor.md §9), above the files.
+        item {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.workspace_scenes),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                TooltipIconButton(stringResource(R.string.workspace_new_scene), onClick = actions::newScene) {
+                    Icon(Icons.Filled.Add, null)
+                }
+            }
+        }
+        if (scenes.isEmpty()) {
+            item {
+                Text(
+                    stringResource(R.string.workspace_scenes_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+        }
+        items(scenes, key = { "scene:" + it.name }) { scene -> SceneRow(scene, actions) }
+        item { HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp)) }
         item {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -129,7 +164,7 @@ fun WorkspaceDrawerContent(
         }
         item { HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp)) }
         item { DrawerAction(stringResource(R.string.workspace_import_resource), icon(R.drawable.ic_download), actions::importResource) }
-        item { DrawerAction(stringResource(R.string.workspace_scene_editor), icon(R.drawable.ic_dashboard), actions::comingLater) }
+        item { DrawerAction(stringResource(R.string.workspace_scene_editor), icon(R.drawable.ic_dashboard), actions::sceneEditor) }
         item { DrawerAction(stringResource(R.string.workspace_collision_editor), icon(R.drawable.ic_shapes), actions::comingLater) }
         item { HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp)) }
         item { DrawerAction(stringResource(R.string.project_settings_title), icon(R.drawable.ic_tag), actions::projectSettings) }
@@ -241,6 +276,58 @@ private fun TreeRow(item: TreeItem, isExpanded: Boolean, selected: Boolean, modi
                             actions.delete(e)
                         },
                     )
+                }
+            }
+        }
+    }
+}
+
+/** A scene of project.mproj: tap opens it in the scene editor; the menu sets it as main. */
+@Composable
+private fun SceneRow(scene: SceneEntry, actions: DrawerActions) {
+    var menu by remember { mutableStateOf(false) }
+    Surface(
+        color = Color.Transparent,
+        shape = CircleShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .combinedClickable(onClick = { actions.openScene(scene.name) }, onLongClick = { menu = true }),
+    ) {
+        Row(Modifier.padding(start = 16.dp, end = 4.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon(R.drawable.ic_dashboard), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(12.dp))
+            Text(scene.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            if (scene.main) {
+                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Filled.Star, stringResource(R.string.scene_main_mark), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+            }
+            Spacer(Modifier.weight(1f))
+            Box {
+                val more = stringResource(R.string.scene_menu, scene.name)
+                IconButton(onClick = { menu = true }, modifier = Modifier.semantics { contentDescription = more }) {
+                    Icon(Icons.Filled.MoreVert, null)
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.scene_set_main)) },
+                        leadingIcon = { Icon(Icons.Filled.Star, null) },
+                        enabled = !scene.main,
+                        onClick = {
+                            menu = false
+                            actions.setMainScene(scene.name)
+                        },
+                    )
+                    scene.script?.let { script ->
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.scene_open_script)) },
+                            leadingIcon = { Icon(icon(R.drawable.ic_code), null) },
+                            onClick = {
+                                menu = false
+                                actions.openFile(script)
+                            },
+                        )
+                    }
                 }
             }
         }

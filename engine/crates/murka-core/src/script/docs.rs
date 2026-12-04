@@ -121,7 +121,7 @@ pub(crate) static DOCS: &[Doc] = &[
         "create",
         "makes objects",
         "create.Square(\"Wall\", 0, -300, 600, 40)",
-        &["create.Square", "create.Circle", "create.Text"],
+        &["create.Square", "create.Circle", "create.Text", "create.Picture"],
     ),
     Doc::function(
         "create.Square",
@@ -144,6 +144,15 @@ pub(crate) static DOCS: &[Doc] = &[
         "create.Text(\"Score\", 0, 300, 1, RGB(255, 255, 255), \"Score: 0\")",
     )
     .aliases(&["text", "Label"]),
+    Doc::function(
+        "create.Picture",
+        "create.Picture(name, x, y, path)",
+        "an object showing a picture (its own size, or width x height)",
+        "create.Picture(\"Cat\", 0, 0, \"pictures/cat.png\")",
+    )
+    .more_usage(&["create.Picture(name, x, y, path, width, height)"])
+    .notes(&["give both width and height, or neither (then the picture's own size is used)"])
+    .aliases(&["Image", "Sprite", "Texture", "picture", "image", "sprite"]),
     Doc::function(
         "create.Animation",
         "create.Animation(name, picture, ...)",

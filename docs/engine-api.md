@@ -404,6 +404,7 @@ Objects are drawn in creation order (newer on top), objects with `fixed = true` 
 | `create.Square(name, x, y, width, height)` | same | a rectangle object; returns the object |
 | `create.Circle(name, x, y, radius)` | same | |
 | `create.Text(name, x, y, scale, color, "text")` | same | `color`: list, `"#hex"`, `RGB(...)` |
+| — (new, M14, user decision 52a) | `create.Picture(name, x, y, path)`, `create.Picture(name, x, y, path, width, height)` | an object showing a picture: `create.Picture("Cat", 0, 0, "pictures/cat.png")`; size = the picture's size unless width, height are given; §22.10 |
 | `create.class.Player("Player", 300, 300)` | same | §3.4 |
 | `create.shape.Square(...)` | same | |
 | `create.Animation("CatAnimation", cat1.png, ...)` | `create.Animation("CatAnimation", "cat1.png", "cat2.jpeg", ...)` | file names in quotes; §12 |
@@ -589,7 +590,7 @@ func collision.class("Player", "Enemy")   # an object of class Player touched on
 | `hold` | **once per physics step (60 times a second on every phone)** while a finger is on the object; so `x -= 5` in `hold` moves 300 pixels per second on any screen |
 | `released` | the finger that was on the object lifts or slides off it |
 | `collision` | two objects start touching (physics objects only, §10) |
-| `back` | the Android Back button (desktop: Backspace). **No name and no `event`:** `func back()`, top level of the scene script or of an imported file only (not in classes). Back never closes the game by itself: write `func back() game.exit end` to quit (§22.3) |
+| `back` | the Android Back button (desktop: Backspace). **No name and no `event`:** `func back()`, top level of the scene script or of an imported file only (not in classes). Back never closes the game by itself: write `func back() game.exit end` to quit (§22.3). **Editor runs only:** without a top-level `func back()` Back leaves the game and returns to the editor (checked at each press; reading key "back" in `input(event)` does not count) |
 
 Where handlers can be written and what they mean:
 
@@ -635,7 +636,7 @@ prelude `input()`. [M5, draw M6, input M8]
 
 [M8] `input(event)` also has `event.touch` (the finger) and `event.object` is `nil`. It may not
 `wait`. Keys are only key presses (no key-up events, no repeats). **Back:** the game
-never closes on Back by itself; it runs `func back()` if the game defines one (see §22.3).
+never closes on Back by itself; it runs `func back()` if the game defines one (see §22.3). Exception: a game started from the editor's Run and having no `func back()` returns to the editor on Back; exported games never do.
 
 ### 7.3 Grammar (for the coder)
 
@@ -1274,7 +1275,10 @@ Choices made for drawing, the camera and the screen, where this document left a 
   as long as no size is set; `obj.size = nil` goes back to it); without a texture 100×100.
   `create.Square(...)` sets an explicit size, so a square that gets a texture keeps its size.
 - **Pictures are decoded by `load.texture`**: a file that is not a PNG/JPEG, is broken, or is
-  larger than 2048×2048 is an error of that line (`cannot read the picture 'x.png': ...`). A
+  larger than 16384 px on a side or 50 million pixels in all is an error of that line
+  (`cannot read the picture 'x.png': ...`). Bigger than 2048 px is fine: a picture keeps its own size
+  in the game; if the device's GPU cannot hold it, it is shrunk automatically when it goes to the GPU
+  (the object keeps the same size on screen, only less sharp). A
   broken picture of an object placed in a scene stops the scene like a missing file.
 - **Rounding** (`rounding`, `texture.rounding`) is in the object's own pixels, so it grows with
   `scale`; a value of half the smaller side or more gives a circle (or an oval).
@@ -1711,6 +1715,47 @@ confirmed by the user):
   not true/false (`visible = 0`) shows the usage `obj.visible = true / false`.
 - `engine/examples/catgame` now has one picture per pose (looking right) and turns the cat with
   `flipX`.
+
+## 22.10 Decisions for M14: `create.Picture` (user decision 52a, 2026-12-03)
+
+Added for the visual scene editor (`docs/scene-editor.md`), so a picture is one line of code:
+
+```
+create.Picture("Cat", 0, 0, "pictures/cat.png")            # size = the picture's size
+create.Picture("Cat", 0, 0, "pictures/cat.png", 128, 96)   # width, height
+```
+
+- Makes a `GameObject` with the picture as its `texture` and **no shape** (`shape` is `nil`, so
+  `destroy.shape("Square")` does not touch it). Without width/height, `size` is unset, so the
+  object has the picture's size (§22.2); with them `size = width, height`. Returns the object,
+  like the other `create` calls. Physics `"auto"` shape: the rectangle of its size (E10).
+- The 4th argument is a path in quotes (decoded at once, like `load.texture`); a texture value
+  (`load.texture("cat.png")`) is accepted too.
+- The name is a known name for the compiler (§2.1, project index).
+- A project class named `Picture`: the same rule and message as for `Square`/`Circle`/`Text`
+  (§22.1; `create.class.Picture(...)` for the class).
+
+**Error hints** (every error shows the usage and its variants; docs entry in
+`murka-core/src/script/docs.rs`, covered by the doc coverage test):
+
+```
+usage: create.Picture(name, x, y, path)
+       create.Picture(name, x, y, path, width, height)
+example: create.Picture("Cat", 0, 0, "pictures/cat.png")
+```
+
+| Mistake | Message (+ usage/example lines) | Compile time (`murka check`) |
+|---------|--------------------------------|------------------------------|
+| 3, 5 or 7+ arguments | `create.Picture() takes 4 or 6 arguments but 5 were given` + note `give both width and height, or neither (then the picture's own size is used)` | yes (arity) |
+| path not a text | `argument 4 (path) of create.Picture() must be the picture's file in quotes, got int` | literal only |
+| file missing | `there is no picture 'cat.png' in the project` + `did you mean 'pictures/cat.png'?` (same file name in another folder, or another case) + note `paths start at the project folder` | yes for a literal path (as `load.texture`, §22.5) |
+| not PNG/JPEG, broken, larger than 16384 px on a side or 50 Mpx | the `load.texture` messages (`cannot read the picture 'x.gif': ...`, the formats) | extension only |
+| width/height not numbers, or 0 or less | `argument 5 (width) of create.Picture() must be a number above 0, got -10` | literal only |
+| `create.Image`, `create.Sprite`, `create.Texture`, `create.picture` | `create has no method 'Image' (did you mean create.Picture?)` (docs aliases) | yes |
+
+Editor-side behaviour around `create.Picture` (a missing picture is drawn as a grey box in the
+scene editor's preview; the game itself reports the error above) is in `docs/scene-editor.md`
+§15.
 
 ## 23. Rejected alternatives
 

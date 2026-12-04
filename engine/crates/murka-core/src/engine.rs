@@ -202,6 +202,14 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// Why [`World::create_picture`] failed.
+#[derive(Debug)]
+pub enum PictureError {
+    Engine(EngineError),
+    /// The picture cannot be read (rendered message).
+    Picture(String),
+}
+
 impl From<TreeError> for EngineError {
     fn from(e: TreeError) -> Self {
         EngineError::Tree(e)
@@ -719,6 +727,37 @@ impl World {
         // cannot fail with an error (a missing one is a warning).
         let _ = self.resolve_text(id);
         Ok(id)
+    }
+
+    /// `create.Picture(name, x, y, path [, width, height])` (`engine-api.md` §22.10): an
+    /// object showing the picture, without a shape; `size` `None` = the picture's size. The
+    /// picture is decoded now (a broken one is an error of this call).
+    pub fn create_picture(
+        &mut self,
+        name: &str,
+        x: f64,
+        y: f64,
+        path: &ResPath,
+        size: Option<[f64; 2]>,
+    ) -> Result<NodeId, PictureError> {
+        if self.current.is_none() {
+            return Err(PictureError::Engine(EngineError::NoScene));
+        }
+        let info = self
+            .textures
+            .load(self.vfs.as_ref(), path)
+            .map_err(PictureError::Picture)?;
+        let o = ObjectData {
+            x: finite_or_zero(x),
+            y: finite_or_zero(y),
+            size: size.map(|[w, h]| [finite_or_zero(w).max(0.0), finite_or_zero(h).max(0.0)]),
+            texture: Some(path.clone()),
+            texture_id: Some(info.id),
+            texture_size: Some([f64::from(info.width), f64::from(info.height)]),
+            ..ObjectData::default()
+        };
+        self.create_object(name, NodeKind::GameObject(o))
+            .map_err(PictureError::Engine)
     }
 
     /// `destroy.all()`: every object of the current scene (at the end of the frame).

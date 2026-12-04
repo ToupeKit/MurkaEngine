@@ -53,6 +53,9 @@ class PlayerOptions(
  *   whose manifest cannot know it (the editor's game process).
  * - Back: a running game gets it (`input(event)` key "back" and `func back()`) and never closes
  *   by itself, only through `game.exit`; without a running game the activity finishes at once.
+ *   Editor runs ([EXTRA_EDITOR_RUN], set only by the editor's Run) are the one exception: when
+ *   the game defines no `func back()` (checked per press by the engine, `Host::back`), Back
+ *   finishes the activity and returns to the editor. Exported games never get that extra.
  *   The app stays leavable through Home and recents.
  *
  * Apps declare it in their manifest with the fully qualified name

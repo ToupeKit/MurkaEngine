@@ -4,8 +4,9 @@
 //! `com.kbs.murkaengine.player.core.NativeBridge`, registered in `JNI_OnLoad` with
 //! `RegisterNatives` (no `Java_...` symbol names, so an exported game's package name never
 //! matters). A player is a `jlong` handle to a boxed [`NativePlayer`]. Every player call
-//! comes from `GLSurfaceView`'s GL thread; the editor function `checkProject` is stateless
-//! and runs on any thread.
+//! comes from `GLSurfaceView`'s GL thread; the editor functions `checkProject`, `sceneEdit`
+//! and `sceneUses` are stateless and run on any thread. The scene editor's preview (M14) is
+//! a `jlong` handle to a boxed [`ScenePreview`], used on its own `GLSurfaceView`'s GL thread.
 //!
 //! Each entry point catches panics and turns them, like `Err` results, into a Java
 //! `RuntimeException` (release builds keep `panic = "unwind"` for this).
@@ -17,11 +18,12 @@ use std::ptr::NonNull;
 use std::time::Instant;
 
 use jni_sys::{
-    JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jclass, jfloat,
-    jint, jlong, jobject, jobjectArray, jsize, jstring,
+    JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jclass, jdouble,
+    jfloat, jint, jlong, jobject, jobjectArray, jsize, jstring,
 };
 use murka_core::manifest::Orientation;
 use murka_core::{DefaultFont, DeviceInfo, DirVfs, Vfs};
+use murka_runtime::{EditorGrid, Override, ScenePreview};
 
 use super::aaudio::AudioOutput;
 use super::asset_manager::ApkAssets;
@@ -469,6 +471,305 @@ extern "system" fn check_project(
     }
 }
 
+// ---- scene editor (M14, docs/scene-editor.md §5.3) -------------------------------------------
+
+/// `sceneEdit(projectDir, paths, texts, scene, op): String`: an edit operation of the scene
+/// editor with the unsaved texts over the project's files; the new texts or an error as
+/// JSON. Stateless; any thread.
+extern "system" fn scene_edit(
+    env: *mut JNIEnv,
+    _class: jclass,
+    project_dir: jstring,
+    paths: jobjectArray,
+    texts: jobjectArray,
+    scene: jstring,
+    op: jstring,
+) -> jstring {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        let json = guard(env, "sceneEdit", || {
+            let dir = string(env, project_dir);
+            let overlays = crate::editor::pair_texts(strings(env, paths), strings(env, texts));
+            Ok(crate::editor::scene_edit_json(
+                std::path::Path::new(&dir),
+                &overlays,
+                &string(env, scene),
+                &string(env, op),
+            ))
+        });
+        new_string(env, &json)
+    }
+}
+
+/// `sceneUses(projectDir, paths, texts, scene, name): String`: where the project uses an
+/// object name. Stateless; any thread.
+extern "system" fn scene_uses(
+    env: *mut JNIEnv,
+    _class: jclass,
+    project_dir: jstring,
+    paths: jobjectArray,
+    texts: jobjectArray,
+    scene: jstring,
+    name: jstring,
+) -> jstring {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        let json = guard(env, "sceneUses", || {
+            let dir = string(env, project_dir);
+            let overlays = crate::editor::pair_texts(strings(env, paths), strings(env, texts));
+            Ok(crate::editor::scene_uses_json(
+                std::path::Path::new(&dir),
+                &overlays,
+                &string(env, scene),
+                &string(env, name),
+            ))
+        });
+        new_string(env, &json)
+    }
+}
+
+/// The scene preview behind a handle.
+///
+/// # Safety
+/// `handle` is 0 or a value returned by `previewCreate` and not yet passed to
+/// `previewDestroy`, and the call comes from the preview's GL thread.
+unsafe fn preview<'a>(handle: jlong) -> Result<&'a mut ScenePreview, String> {
+    let ptr = handle as usize as *mut ScenePreview;
+    // SAFETY: see the function contract.
+    unsafe { ptr.as_mut() }.ok_or_else(|| "the scene preview is not open".to_owned())
+}
+
+/// Writes the preview's warnings to logcat.
+fn flush_preview_log(p: &mut ScenePreview) {
+    for line in p.take_log() {
+        logcat::write_engine_message(&line);
+    }
+}
+
+/// `previewCreate(assets, projectDir): Long` on the preview's GL thread; `assets` gives the
+/// default font (read once, so the AssetManager is not kept).
+extern "system" fn preview_create(
+    env: *mut JNIEnv,
+    _class: jclass,
+    asset_manager: jobject,
+    project_dir: jstring,
+) -> jlong {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        guard(env, "previewCreate", || {
+            if asset_manager.is_null() {
+                return Err("previewCreate: no AssetManager".to_owned());
+            }
+            let manager = NonNull::new(AAssetManager_fromJava(env, asset_manager))
+                .ok_or("previewCreate: AAssetManager_fromJava failed")?;
+            let assets = ApkAssets::new(manager);
+            let font = match read_default_font(&assets) {
+                Ok(font) => DefaultFont::Data(font),
+                Err(e) => {
+                    logcat::write_engine_message(&format!(
+                        "warning: {e}; the preview draws no texts"
+                    ));
+                    DefaultFont::None
+                }
+            };
+            let dir = string(env, project_dir);
+            let p = crate::editor::open_preview(std::path::Path::new(&dir), font)?;
+            Ok(Box::into_raw(Box::new(p)) as usize as jlong)
+        })
+    }
+}
+
+/// `previewSurfaceCreated(h)`: a new EGL context is current (a second call means the old one
+/// was lost).
+extern "system" fn preview_surface_created(env: *mut JNIEnv, _class: jclass, handle: jlong) {
+    // SAFETY: valid env; handle contract of `preview`.
+    unsafe {
+        guard(env, "previewSurfaceCreated", || {
+            let p = preview(handle)?;
+            let gl = super::gl::load()?;
+            p.surface_created(gl).map_err(|e| e.to_string())?;
+            flush_preview_log(p);
+            Ok(())
+        })
+    }
+}
+
+/// `previewSurfaceChanged(h, width, height)` in pixels.
+extern "system" fn preview_surface_changed(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    width: jint,
+    height: jint,
+) {
+    // SAFETY: valid env; handle contract of `preview`.
+    unsafe {
+        guard(env, "previewSurfaceChanged", || {
+            let size = |v: jint| u32::try_from(v).unwrap_or(1).max(1);
+            preview(handle)?.surface_changed(size(width), size(height));
+            Ok(())
+        })
+    }
+}
+
+/// `previewLoad(h, paths, texts, scene): String`: reads the scene with the unsaved texts,
+/// rebuilds the preview and returns the scene document JSON.
+extern "system" fn preview_load(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    paths: jobjectArray,
+    texts: jobjectArray,
+    scene: jstring,
+) -> jstring {
+    // SAFETY: valid env and live references; handle contract of `preview`.
+    unsafe {
+        let json = guard(env, "previewLoad", || {
+            let p = preview(handle)?;
+            let overlays = crate::editor::pair_texts(strings(env, paths), strings(env, texts));
+            let json = p.load(&overlays, &string(env, scene));
+            flush_preview_log(p);
+            Ok(json)
+        });
+        new_string(env, &json)
+    }
+}
+
+/// `previewOverride(h, index, x, y, w, h, rotation)`: draws one object at a temporary box.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn preview_override(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    index: jint,
+    x: jdouble,
+    y: jdouble,
+    w: jdouble,
+    h: jdouble,
+    rotation: jdouble,
+) {
+    // SAFETY: valid env; handle contract of `preview`.
+    unsafe {
+        guard(env, "previewOverride", || {
+            let p = preview(handle)?;
+            let Ok(index) = usize::try_from(index) else {
+                p.clear_override();
+                return Ok(());
+            };
+            p.set_override(Override {
+                index,
+                x,
+                y,
+                w,
+                h,
+                rotation,
+            });
+            Ok(())
+        })
+    }
+}
+
+extern "system" fn preview_clear_override(env: *mut JNIEnv, _class: jclass, handle: jlong) {
+    // SAFETY: valid env; handle contract of `preview`.
+    unsafe {
+        guard(env, "previewClearOverride", || {
+            preview(handle)?.clear_override();
+            Ok(())
+        })
+    }
+}
+
+/// `previewReloadFiles(h)`: forgets decoded pictures and fonts; the renderer is made again
+/// on the current context, and the next `previewLoad` decodes the files again.
+extern "system" fn preview_reload_files(env: *mut JNIEnv, _class: jclass, handle: jlong) {
+    // SAFETY: valid env; handle contract of `preview`.
+    unsafe {
+        guard(env, "previewReloadFiles", || {
+            let p = preview(handle)?;
+            p.reload_files();
+            let gl = super::gl::load()?;
+            p.surface_created(gl).map_err(|e| e.to_string())?;
+            flush_preview_log(p);
+            Ok(())
+        })
+    }
+}
+
+/// `previewDraw(h, cx, cy, s)`: draws with the editor view (center in game pixels, screen
+/// pixels per game pixel).
+extern "system" fn preview_draw(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    cx: jdouble,
+    cy: jdouble,
+    s: jdouble,
+) {
+    // SAFETY: valid env; handle contract of `preview`.
+    unsafe {
+        guard(env, "previewDraw", || {
+            let p = preview(handle)?;
+            p.draw(cx, cy, s);
+            flush_preview_log(p);
+            Ok(())
+        })
+    }
+}
+
+/// `previewSetGrid(h, step, base, weak, strong, axis, linePx, axisPx)`: the grid drawn under
+/// the scene from the next draw; `step` 0 turns it off. Colors are ARGB ints.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn preview_set_grid(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    step: jdouble,
+    base: jdouble,
+    weak: jint,
+    strong: jint,
+    axis: jint,
+    line_px: jdouble,
+    axis_px: jdouble,
+) {
+    // SAFETY: valid env; handle contract of `preview`.
+    unsafe {
+        guard(env, "previewSetGrid", || {
+            let p = preview(handle)?;
+            // ARGB ints from Kotlin: the bits are the color, the sign means nothing.
+            let grid = (step > 0.0).then_some(EditorGrid {
+                step,
+                base,
+                weak: weak as u32,
+                strong: strong as u32,
+                axis: axis as u32,
+                line_px,
+                axis_px,
+            });
+            p.set_grid(grid);
+            Ok(())
+        })
+    }
+}
+
+/// `previewDestroy(h)`: frees the preview (its GL objects too, while the context is
+/// current); the handle is invalid afterwards.
+extern "system" fn preview_destroy(env: *mut JNIEnv, _class: jclass, handle: jlong) {
+    // SAFETY: valid env; `handle` came from `previewCreate` and the Kotlin side zeroes its
+    // copy, so it is freed once.
+    unsafe {
+        guard(env, "previewDestroy", || {
+            let ptr = handle as usize as *mut ScenePreview;
+            if ptr.is_null() {
+                return Ok(());
+            }
+            let mut p = Box::from_raw(ptr);
+            p.destroy();
+            flush_preview_log(&mut p);
+            Ok(())
+        })
+    }
+}
+
 /// `orientation(h): Int`: 0 portrait, 1 landscape.
 extern "system" fn orientation(env: *mut JNIEnv, _class: jclass, handle: jlong) -> jint {
     // SAFETY: valid env; handle contract of `player`.
@@ -624,7 +925,7 @@ extern "system" fn key(env: *mut JNIEnv, _class: jclass, handle: jlong, key_code
 
 /// `back(h): Boolean`: `true` while a game runs (it gets Back as a key event and
 /// `func back()`; it quits only through `game.exit`); `false` when no game runs, and the
-/// activity should close now.
+/// activity should close now (editor runs: also when the game has no `func back()`).
 extern "system" fn back(env: *mut JNIEnv, _class: jclass, handle: jlong) -> jboolean {
     // SAFETY: valid env; handle contract of `player`.
     unsafe { guard(env, "back", || Ok(player(handle)?.host.back())) }
@@ -718,6 +1019,54 @@ fn natives() -> Vec<JNINativeMethod> {
             c"(Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/String;",
             check_project as *mut c_void,
         ),
+        method(
+            c"sceneEdit",
+            c"(Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            scene_edit as *mut c_void,
+        ),
+        method(
+            c"sceneUses",
+            c"(Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            scene_uses as *mut c_void,
+        ),
+        method(
+            c"previewCreate",
+            c"(Landroid/content/res/AssetManager;Ljava/lang/String;)J",
+            preview_create as *mut c_void,
+        ),
+        method(
+            c"previewSurfaceCreated",
+            c"(J)V",
+            preview_surface_created as *mut c_void,
+        ),
+        method(
+            c"previewSurfaceChanged",
+            c"(JII)V",
+            preview_surface_changed as *mut c_void,
+        ),
+        method(
+            c"previewLoad",
+            c"(J[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            preview_load as *mut c_void,
+        ),
+        method(
+            c"previewOverride",
+            c"(JIDDDDD)V",
+            preview_override as *mut c_void,
+        ),
+        method(
+            c"previewClearOverride",
+            c"(J)V",
+            preview_clear_override as *mut c_void,
+        ),
+        method(
+            c"previewReloadFiles",
+            c"(J)V",
+            preview_reload_files as *mut c_void,
+        ),
+        method(c"previewDraw", c"(JDDD)V", preview_draw as *mut c_void),
+        method(c"previewSetGrid", c"(JDDIIIDD)V", preview_set_grid as *mut c_void),
+        method(c"previewDestroy", c"(J)V", preview_destroy as *mut c_void),
     ]
 }
 

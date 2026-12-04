@@ -17,6 +17,7 @@ import com.kbs.murkaengine.editor.engine.EngineBridge
 import com.kbs.murkaengine.editor.engine.ErrorReport
 import com.kbs.murkaengine.editor.engine.RunLogReader
 import com.kbs.murkaengine.editor.engine.RunOutput
+import com.kbs.murkaengine.editor.engine.readRunLogSettled
 import com.kbs.murkaengine.editor.project.DataValue
 import com.kbs.murkaengine.editor.project.MprojDocument
 import com.kbs.murkaengine.editor.project.Orientation
@@ -28,6 +29,11 @@ import com.kbs.murkaengine.editor.project.RunMirror
 import com.kbs.murkaengine.editor.project.TreeItem
 import com.kbs.murkaengine.editor.project.readText
 import com.kbs.murkaengine.editor.project.writeText
+import com.kbs.murkaengine.editor.scene.CopiedObject
+import com.kbs.murkaengine.editor.scene.EditVersions
+import com.kbs.murkaengine.editor.scene.FileChange
+import com.kbs.murkaengine.editor.scene.SceneEditorState
+import com.kbs.murkaengine.editor.scene.TextDiff
 import com.kbs.murkaengine.player.core.PlayerActivity
 import io.github.rosemoe.sora.text.Content
 import java.io.File
@@ -73,7 +79,13 @@ data class UiMessage(val text: Message, val arg: String = "", val console: Boole
 enum class Message {
     SaveFailed, NotText, FileOpenFailed, FileExists, InvalidName, OpFailed, Saved, Imported,
     RunError, RunCrashed, RunFailed, Recovered,
+    /** Scene management needs project.mproj without unsaved changes (scene-editor.md §9). */
+    MprojModified,
+    SceneExists, SceneInvalidName,
 }
+
+/** A scene of `project.mproj` (`scenes` map): its script, and whether it is the main one. */
+data class SceneEntry(val name: String, val script: String?, val main: Boolean)
 
 /**
  * Everything about one open project in the editor (docs/editor-ui.md "Code editor"): open
@@ -123,6 +135,26 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
     var saving by mutableStateOf(false)
         private set
 
+    /** The scenes of project.mproj (drawer, scene picker). */
+    var scenes by mutableStateOf<List<SceneEntry>>(emptyList())
+        private set
+
+    /** The scene last shown in the scene editor (the drawer item opens it again). */
+    var lastScene: String? = null
+
+    /** Grows with every edit of any open document (the scene editor reloads after them). */
+    var editCount by mutableStateOf(0L)
+        private set
+
+    /** The scene editor's state per scene; it keeps selection and undo while the screen is away. */
+    val sceneEditors = HashMap<String, SceneEditorState>()
+
+    /** The scene editor's clipboard (works across scenes). */
+    var sceneClipboard by mutableStateOf<CopiedObject?>(null)
+
+    /** True while [applyEdits] changes documents (they are marked edited once, by it). */
+    private var applyingEdit = false
+
     /** The extension of new scripts (`.murka` or `.mpl`, project.mproj). */
     var scriptExtension = ".murka"
         private set
@@ -169,6 +201,7 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
             scriptExtension = doc.scriptExtension?.takeIf { it == ".murka" || it == ".mpl" } ?: ".murka"
             orientation = doc.orientation
             mainScript = mainScriptOf(doc)
+            scenes = scenesOf(doc)
             syncMirror()
             refreshTree()
             checkAutosave()
@@ -188,6 +221,14 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
         val main = doc.string("mainScene") ?: return null
         val scene = doc.map("scenes")?.get(main) as? DataValue.MapValue ?: return null
         return (scene["script"] as? DataValue.Res)?.path
+    }
+
+    /** The scenes of the manifest, main scene first, then by name. */
+    private fun scenesOf(doc: MprojDocument): List<SceneEntry> {
+        val main = doc.string("mainScene")
+        return doc.map("scenes")?.entries.orEmpty().map { (name, v) ->
+            SceneEntry(name, ((v as? DataValue.MapValue)?.get("script") as? DataValue.Res)?.path, name == main)
+        }.sortedWith(compareBy({ !it.main }, { it.name.lowercase() }))
     }
 
     // ---- files -----------------------------------------------------------------------------
@@ -213,9 +254,13 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
         null
     }
 
-    suspend fun openFile(path: String) {
+    /**
+     * Opens [path] as a document; [show] makes it the code editor's current file (the scene
+     * editor opens scripts without showing them).
+     */
+    suspend fun openFile(path: String, show: Boolean = true) {
         docs[path]?.let {
-            currentPath = path
+            if (show) currentPath = path
             return
         }
         val s = storage ?: return
@@ -234,17 +279,212 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
             message(Message.NotText, ProjectPaths.name(path))
             return
         }
-        docs[path] = OpenDoc(path, text, Content(text))
-        currentPath = path
+        // Opened meanwhile (two callers): keep the first document, it may have edits.
+        if (docs[path] == null) docs[path] = OpenDoc(path, text, Content(text))
+        if (show) currentPath = path
         scheduleCheck(0)
     }
 
     /** Called by the editor view for every edit of the shown file. */
     fun onEdited(doc: OpenDoc) {
+        // A scene edit marks its documents itself (once per file).
+        if (applyingEdit) return
+        markEdited(doc)
+    }
+
+    private fun markEdited(doc: OpenDoc) {
         doc.version++
         doc.modified = true
+        editCount++
         if (runError?.file == doc.path) runError = null
         scheduleCheck()
+    }
+
+    // ---- scene editor edits (docs/scene-editor.md §7) ---------------------------------------
+
+    /** The texts of every open document (the scene editor's calls lay them over the files). */
+    fun openTexts(): Map<String, String> = docs.values.associate { it.path to it.text() }
+
+    /** The version of every open document. */
+    fun versions(): Map<String, Long> = docs.values.associate { it.path to it.version }
+
+    /**
+     * Applies the new texts of a scene edit: if every changed document still has the version
+     * in [versions] (the texts the edit was computed from), each gets one minimal replace in
+     * its Sora text, so the code editor, autosave and checks see it like a typed change.
+     * Files that were not open are opened first. All or nothing: null when any document
+     * changed meanwhile.
+     */
+    suspend fun applyEdits(versions: Map<String, Long>, files: Map<String, String>): List<FileChange>? {
+        for (path in files.keys) {
+            if (docs[path] == null) {
+                if (path in versions) return null // closed or deleted meanwhile
+                openFile(path, show = false)
+                if (docs[path] == null) return null
+            }
+        }
+        // No suspension from here on: the check and the changes are one main-thread step.
+        if (!EditVersions.applicable(versions, files.keys) { docs[it]?.version }) return null
+        val changes = files.mapNotNull { (path, text) -> TextDiff.replace(path, docs.getValue(path).text(), text) }
+        for (c in changes) applyChange(c)
+        return changes
+    }
+
+    /** Applies one replace to its open document (scene edits, scene undo); the new version. */
+    fun applyChange(change: FileChange): Long {
+        val d = docs[change.path] ?: throw IOException("${change.path} is not open")
+        val content = d.content
+        val start = change.offset
+        val end = change.offset + change.removed.length
+        applyingEdit = true
+        try {
+            when {
+                change.removed.isEmpty() -> {
+                    val pos = content.indexer.getCharPosition(start)
+                    content.insert(pos.line, pos.column, change.inserted)
+                }
+                change.inserted.isEmpty() -> {
+                    val a = content.indexer.getCharPosition(start)
+                    val b = content.indexer.getCharPosition(end)
+                    content.delete(a.line, a.column, b.line, b.column)
+                }
+                else -> content.replace(start, end, change.inserted)
+            }
+        } finally {
+            applyingEdit = false
+        }
+        markEdited(d)
+        return d.version
+    }
+
+    /** The folder Rust reads (the project, or the synced run mirror of a folder project). */
+    suspend fun rustProjectDir(): File {
+        try {
+            syncMirror()
+        } catch (_: Exception) {
+            // Rust then reads the mirror as it was.
+        }
+        return projectDir
+    }
+
+    /** After an import or a change on disk: the run mirror is synced again before reads. */
+    fun filesChanged() {
+        mirrorStale = true
+    }
+
+    // ---- scenes (docs/scene-editor.md §9) ---------------------------------------------------
+
+    /** Reads the scenes of project.mproj again (its unsaved text when it is open). */
+    suspend fun refreshScenes() {
+        val s = storage ?: return
+        val text = docs[MprojDocument.FILE_NAME]?.text() ?: try {
+            s.readText(MprojDocument.FILE_NAME)
+        } catch (_: IOException) {
+            return
+        }
+        runCatching { MprojDocument.parse(text) }.getOrNull()?.let {
+            scenes = scenesOf(it)
+            mainScript = mainScriptOf(it)
+        }
+    }
+
+    /**
+     * Changes project.mproj with [change] and writes it (like the project settings screen).
+     * Refused while project.mproj has unsaved changes in the code editor.
+     */
+    private suspend fun editMproj(change: (MprojDocument) -> Unit): Boolean {
+        val s = storage ?: return false
+        val open = docs[MprojDocument.FILE_NAME]
+        if (open?.modified == true) {
+            message(Message.MprojModified)
+            return false
+        }
+        return try {
+            val doc = MprojDocument.parse(s.readText(MprojDocument.FILE_NAME))
+            change(doc)
+            val bytes = doc.text.toByteArray(Charsets.UTF_8)
+            s.write(MprojDocument.FILE_NAME, bytes)
+            mirror?.put(MprojDocument.FILE_NAME, bytes, s.stat(MprojDocument.FILE_NAME)?.lastModified ?: 0L)
+            open?.let {
+                it.content = Content(doc.text)
+                it.savedText = doc.text
+                it.modified = false
+                it.version++
+            }
+            scenes = scenesOf(doc)
+            mainScript = mainScriptOf(doc)
+            scheduleCheck(0)
+            true
+        } catch (e: Exception) {
+            message(Message.OpFailed, e.message ?: e.javaClass.simpleName)
+            false
+        }
+    }
+
+    suspend fun setMainScene(name: String): Boolean = editMproj { it["mainScene"] = DataValue.Str(name) }
+
+    /**
+     * Creates a scene: `<name><ext>` with an empty text and `name: {script: res(...)}` in
+     * `scenes`. Returns the scene name, or null (the reason went to the snackbar).
+     */
+    suspend fun newScene(rawName: String): String? {
+        val s = storage ?: return null
+        val name = rawName.trim()
+        if (!SCENE_NAME.matches(name)) {
+            message(Message.SceneInvalidName, name)
+            return null
+        }
+        refreshScenes()
+        if (scenes.any { it.name.equals(name, ignoreCase = true) }) {
+            message(Message.SceneExists, name)
+            return null
+        }
+        val file = name + scriptExtension
+        return try {
+            if (exists("", file)) {
+                message(Message.FileExists, file)
+                return null
+            }
+            if (docs[MprojDocument.FILE_NAME]?.modified == true) {
+                message(Message.MprojModified)
+                return null
+            }
+            s.writeText(file, "")
+            val ok = editMproj { doc ->
+                val scenesMap = doc.map("scenes") ?: DataValue.MapValue(emptyList())
+                doc["scenes"] = scenesMap.with(name, DataValue.MapValue(listOf("script" to DataValue.Res(file))))
+            }
+            afterTreeChange()
+            if (ok) name else null
+        } catch (e: Exception) {
+            message(Message.OpFailed, e.message ?: e.javaClass.simpleName)
+            null
+        }
+    }
+
+    /** "Create script" for a scene without one: `<scene><ext>`, registered in project.mproj. */
+    suspend fun createSceneScript(scene: String): Boolean {
+        val s = storage ?: return false
+        var file = scene + scriptExtension
+        return try {
+            var n = 2
+            while (exists("", file)) file = "$scene${n++}$scriptExtension"
+            if (docs[MprojDocument.FILE_NAME]?.modified == true) {
+                message(Message.MprojModified)
+                return false
+            }
+            s.writeText(file, "")
+            val ok = editMproj { doc ->
+                val scenesMap = doc.map("scenes") ?: DataValue.MapValue(emptyList())
+                val entry = (scenesMap[scene] as? DataValue.MapValue) ?: DataValue.MapValue(emptyList())
+                doc["scenes"] = scenesMap.with(scene, entry.with("script", DataValue.Res(file)))
+            }
+            afterTreeChange()
+            ok
+        } catch (e: Exception) {
+            message(Message.OpFailed, e.message ?: e.javaClass.simpleName)
+            false
+        }
     }
 
     fun createFile(dir: String, name: String) = fileOp {
@@ -352,26 +592,41 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
     }
 
     fun import(request: ImportRequest, folder: String, name: String, replace: Boolean) = fileOp {
-        val s = storage ?: return@fileOp
+        importFile(request, folder, name, replace)
+    }
+
+    /** Imports a picked file; its project path, or null (the reason went to the snackbar). */
+    suspend fun importFile(request: ImportRequest, folder: String, name: String, replace: Boolean): String? {
+        val s = storage ?: return null
         val cleanFolder = ProjectPaths.normalize(folder.trim().trim('/'))
         val cleanName = ProjectFiles.cleanImportName(name)
-        if (!ProjectPaths.isValidName(cleanName)) return@fileOp message(Message.InvalidName, cleanName)
-        val data = withContext(Dispatchers.IO) {
-            app.contentResolver.openInputStream(request.uri)?.use { it.readBytes() }
-                ?: throw IOException("cannot read the file")
+        if (!ProjectPaths.isValidName(cleanName)) {
+            message(Message.InvalidName, cleanName)
+            return null
         }
-        val path = if (replace) {
-            if (cleanFolder.isNotEmpty()) s.createDirectory(cleanFolder)
-            val existing = s.list(cleanFolder).firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
-            val target = ProjectPaths.join(cleanFolder, existing?.name ?: cleanName)
-            s.write(target, data)
-            target
-        } else {
-            ProjectFiles.importFile(s, cleanFolder, cleanName, data)
+        return try {
+            val data = withContext(Dispatchers.IO) {
+                app.contentResolver.openInputStream(request.uri)?.use { it.readBytes() }
+                    ?: throw IOException("cannot read the file")
+            }
+            val path = if (replace) {
+                if (cleanFolder.isNotEmpty()) s.createDirectory(cleanFolder)
+                val existing = s.list(cleanFolder).firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+                val target = ProjectPaths.join(cleanFolder, existing?.name ?: cleanName)
+                s.write(target, data)
+                target
+            } else {
+                ProjectFiles.importFile(s, cleanFolder, cleanName, data)
+            }
+            if (cleanFolder.isNotEmpty()) expanded = expanded + cleanFolder
+            afterTreeChange()
+            message(Message.Imported, path)
+            path
+        } catch (e: Exception) {
+            message(Message.OpFailed, e.message ?: e.javaClass.simpleName)
+            runCatching { refreshTree() }
+            null
         }
-        if (cleanFolder.isNotEmpty()) expanded = expanded + cleanFolder
-        afterTreeChange()
-        message(Message.Imported, path)
     }
 
     // ---- checks ----------------------------------------------------------------------------
@@ -585,8 +840,21 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
         }
     }
 
+    /** Whether the editor's `:game` process (the game runs there) is still alive. */
+    private fun gameProcessAlive(): Boolean {
+        val am = app.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val name = app.packageName + ":game"
+        return am.runningAppProcesses?.any { it.processName == name } ?: false
+    }
+
     private suspend fun loadRunLog(jump: Boolean) {
-        val text = withContext(Dispatchers.IO) { if (runLog.isFile) runLog.readText() else null } ?: return
+        // The editor resumes before the game activity's onDestroy writes "end": settle first.
+        val text = withContext(Dispatchers.IO) {
+            readRunLogSettled(
+                read = { if (runLog.isFile) runLog.readText() else null },
+                processAlive = if (jump) ::gameProcessAlive else ({ false }),
+            )
+        } ?: return
         var out = RunLogReader.parse(text)
         if (out.started && !out.ended && out.error == null && jump) {
             out = out.copy(lines = out.lines + ConsoleLine(ConsoleKind.Error, app.getString(R.string.console_crash)))
@@ -616,7 +884,11 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
         }
     }
 
+    /** Shows a scene editor message (its text comes from the scene editor). */
+    fun notify(m: Message, arg: String = "") = message(m, arg)
+
     companion object {
         const val CHECK_DELAY_MS = 700L
+        private val SCENE_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
     }
 }

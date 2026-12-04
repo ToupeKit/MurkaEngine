@@ -277,4 +277,175 @@
     <string name="diag_location">%1$s, line %2$d</string>
     <string name="diag_location_col">%1$s, line %2$d, column %3$d</string>
     <string name="diag_project">Project</string>
+
+    <!-- Session messages of scene management (docs/scene-editor.md §9) -->
+    <string name="msg_mproj_modified">Save or undo the changes of project.mproj first</string>
+    <string name="msg_scene_exists">A scene named “%1$s” already exists</string>
+    <string name="msg_scene_invalid_name">“%1$s” cannot be a scene name: use letters, digits and _, starting with a letter or _</string>
+
+    <!-- Drawer: scenes -->
+    <string name="workspace_scenes">Scenes</string>
+    <string name="workspace_new_scene">New scene</string>
+    <string name="workspace_scenes_empty">No scenes in project.mproj yet</string>
+    <string name="scene_main_mark">Main scene</string>
+    <string name="scene_menu">More options for %1$s</string>
+    <string name="scene_set_main">Set as main scene</string>
+    <string name="scene_open_script">Open script</string>
+    <string name="scene_new_title">New scene</string>
+    <string name="scene_new_hint">Letters, digits and _. Creates %1$s with an empty script.</string>
+    <string name="scene_new_invalid">Use letters, digits and _, starting with a letter or _</string>
+
+    <!-- Scene editor (docs/scene-editor.md §8) -->
+    <string name="scene_pick">Choose a scene</string>
+    <string name="scene_layers">Layers</string>
+    <string name="scene_snap">Snap to grid</string>
+    <string name="scene_grid">Grid</string>
+    <string name="scene_grid_show">Show grid</string>
+    <string name="scene_grid_size">%1$d px</string>
+    <string name="scene_errors">Errors: %1$d</string>
+    <string name="scene_no_errors">No errors</string>
+    <string name="scene_code">Open the script in the code editor</string>
+    <string name="scene_frame_label">Visible on every screen</string>
+    <string name="scene_zoom_in">Zoom in</string>
+    <string name="scene_zoom_out">Zoom out</string>
+    <string name="scene_zoom_fit">Zoom %1$d%%. Tap to fit the frame</string>
+    <string name="scene_zoom_label">%1$d%%</string>
+
+    <string name="scene_add">Add</string>
+    <string name="scene_add_square">Square</string>
+    <string name="scene_add_circle">Circle</string>
+    <string name="scene_add_text">Text</string>
+    <string name="scene_add_picture">Picture…</string>
+    <string name="scene_add_camera">Camera</string>
+    <string name="scene_add_camera_exists">This scene already has a camera</string>
+    <string name="scene_add_classes">Your classes</string>
+    <string name="scene_no_classes">No classes yet</string>
+    <string name="scene_add_scroll">Scroll</string>
+    <string name="scene_scroll_unavailable">Scroll is not available yet</string>
+
+    <string name="scene_copy">Copy</string>
+    <string name="scene_paste">Paste</string>
+    <string name="scene_delete">Delete</string>
+    <string name="scene_forward">Bring forward</string>
+    <string name="scene_more">More actions</string>
+    <string name="scene_backward">Send backward</string>
+    <string name="scene_open_in_code">Open in code</string>
+    <string name="scene_copied">Copied %1$s</string>
+
+    <plurals name="scene_hidden_count">
+        <item quantity="one">%1$d object made in code isn\'t shown</item>
+        <item quantity="other">%1$d objects made in code aren\'t shown</item>
+    </plurals>
+    <plurals name="scene_mscn_count">
+        <item quantity="one">%1$d object of the scene file can\'t be edited here</item>
+        <item quantity="other">%1$d objects of the scene file can\'t be edited here</item>
+    </plurals>
+    <string name="scene_hidden_title">Not shown in the editor</string>
+    <string name="scene_hidden_text">The editor shows the objects that the scene script\'s top-level create lines make. Code that runs later can change them or make more.</string>
+    <string name="scene_hidden_line">Line %1$d: %2$s</string>
+    <string name="scene_mscn_row">%1$s (scene file)</string>
+
+    <string name="scene_parse_error_title">The script has a syntax error</string>
+    <string name="scene_parse_error_where">%1$s, line %2$d: %3$s</string>
+    <string name="scene_no_script_title">This scene has no script</string>
+    <string name="scene_no_script_text">The scene editor writes the scene into its script. Create one to start.</string>
+    <string name="scene_create_script">Create script</string>
+    <string name="scene_failed_title">The scene can\'t be shown</string>
+    <string name="scene_no_scenes_title">No scene to show</string>
+    <string name="scene_no_scenes_text">project.mproj has no scenes. Make one in the menu: Scenes, New scene.</string>
+
+    <string name="scene_stale">The code changed; try again</string>
+    <string name="scene_undo_reset">The code changed; scene undo starts again</string>
+    <string name="scene_locked_msg">%1$s is set in code (line %2$d)</string>
+    <string name="scene_locked_group">Several objects share this name, so this value can\'t be set here</string>
+    <string name="scene_undo_action">Undo</string>
+    <string name="scene_deleted">Deleted %1$s</string>
+
+    <!-- Properties panel (§8.1) -->
+    <string name="scene_props">Properties</string>
+    <string name="scene_props_hide">Hide properties</string>
+    <string name="scene_props_show">Show properties</string>
+    <string name="scene_prop_name">Name</string>
+    <string name="scene_prop_x">X</string>
+    <string name="scene_prop_y">Y</string>
+    <string name="scene_prop_width">Width</string>
+    <string name="scene_prop_height">Height</string>
+    <string name="scene_prop_radius">Radius</string>
+    <string name="scene_prop_size">Size</string>
+    <string name="scene_prop_text">Text</string>
+    <string name="scene_prop_color">Color</string>
+    <string name="scene_prop_picture">Picture</string>
+    <string name="scene_prop_rotation">Rotation</string>
+    <string name="scene_prop_alpha">Alpha</string>
+    <string name="scene_prop_visible">Visible</string>
+    <string name="scene_prop_flip">Flip X</string>
+    <string name="scene_prop_physics">Physics</string>
+    <string name="scene_prop_zoom">Zoom</string>
+    <string name="scene_physics_none">None</string>
+    <string name="scene_physics_dynamic">Dynamic</string>
+    <string name="scene_physics_static">Static</string>
+    <string name="scene_physics_kinematic">Kinematic</string>
+    <string name="scene_picture_none">None</string>
+    <string name="scene_picture_import">Import…</string>
+    <string name="scene_picture_own_size">Picture size</string>
+    <string name="scene_rotate_left">Turn 15° left</string>
+    <string name="scene_rotate_right">Turn 15° right</string>
+    <string name="scene_locked_value">Set in code, line %1$d</string>
+    <string name="scene_locked_name">Rename it to a name without spaces to set this here</string>
+    <string name="scene_open_code_action">Open code</string>
+    <string name="scene_group_banner">Several objects are named %1$s. A line like %1$s.alpha = 50 changes the first %1$s only, so rotation, alpha, color, visibility and physics of this one can\'t be set here. Position, size and the values in its create line work for each %1$s. Tip: for a group, make a class (its body sets these values for every object) or use a Picture.</string>
+    <string name="scene_camera">Camera</string>
+    <string name="scene_camera_delete">Delete camera</string>
+    <string name="scene_camera_locked">The camera is set in code (a line written twice or a computed value); change it in the code.</string>
+    <string name="scene_kind_class">%1$s (class)</string>
+    <string name="scene_fixed_note">Fixed: drawn on top, relative to the screen</string>
+
+    <!-- Color dialog -->
+    <string name="scene_color_title">Color</string>
+    <string name="scene_color_hex">Hex</string>
+    <string name="scene_color_red">Red</string>
+    <string name="scene_color_green">Green</string>
+    <string name="scene_color_blue">Blue</string>
+    <string name="scene_color_preset">Color %1$s</string>
+    <string name="scene_apply">Apply</string>
+
+    <!-- Picture picker -->
+    <string name="scene_pick_picture">Choose a picture</string>
+    <string name="scene_no_pictures">No pictures in the project yet. Import one.</string>
+
+    <!-- Rename (§4.7) -->
+    <string name="scene_rename_title">Rename %1$s</string>
+    <string name="scene_rename_this">Only this object</string>
+    <plurals name="scene_rename_all">
+        <item quantity="one">The %1$d object named %2$s</item>
+        <item quantity="other">All %1$d objects named %2$s</item>
+    </plurals>
+    <string name="scene_rename_join">There is already an object named %1$s; both will be a group named %1$s.</string>
+    <string name="scene_rename_group_note">The other objects named %1$s keep the name, and the code that uses %1$s is not changed.</string>
+    <string name="scene_rename_next">Next</string>
+    <string name="scene_rename_confirm_title">Rename %1$s to %2$s?</string>
+    <plurals name="scene_rename_summary">
+        <item quantity="one">%1$d place will change.</item>
+        <item quantity="other">%1$d places will change.</item>
+    </plurals>
+    <string name="scene_rename_changed">Will change</string>
+    <string name="scene_rename_unchanged">Not changed (check them yourself)</string>
+    <string name="scene_place">%1$s, line %2$d</string>
+    <string name="scene_name_invalid">Use letters, digits and _, starting with a letter or _ (no keywords)</string>
+
+    <!-- Delete (§4.4) -->
+    <string name="scene_delete_title">Delete %1$s?</string>
+    <string name="scene_delete_uses">The code still uses “%1$s” in these places; they will show errors.</string>
+    <string name="scene_delete_group_first">%1$s\'s other lines will then change the next %1$s.</string>
+
+    <!-- Layers panel (§4.6) -->
+    <string name="scene_layers_fixed">Fixed (always on top)</string>
+    <string name="scene_layers_objects">Objects</string>
+    <string name="scene_layers_scene_file">Scene file</string>
+    <string name="scene_layers_note">Objects made in code are drawn in the order the code creates them.</string>
+    <string name="scene_layers_empty">No objects yet. Add one with the Add button.</string>
+    <string name="scene_group_badge">×%1$d</string>
+    <string name="scene_toggle_visible">Show or hide %1$s</string>
+    <string name="scene_layers_fixed_code">fixed is set in code</string>
+    <string name="scene_layers_drag">Long-press and drag to change the drawing order</string>
 </resources>

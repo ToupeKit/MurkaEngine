@@ -82,6 +82,7 @@ import com.kbs.murkaengine.editor.ui.Route
 import com.kbs.murkaengine.editor.ui.components.Placeholder
 import com.kbs.murkaengine.editor.ui.components.TooltipIconButton
 import com.kbs.murkaengine.editor.ui.components.icon
+import com.kbs.murkaengine.editor.ui.scene.NewSceneDialog
 import com.kbs.murkaengine.editor.workspace.Message
 import com.kbs.murkaengine.editor.workspace.UiMessage
 import com.kbs.murkaengine.editor.workspace.WorkspaceSession
@@ -96,12 +97,13 @@ private sealed interface WsDialog {
     data class Delete(val entry: FileEntry) : WsDialog
     data object Leave : WsDialog
     data class Import(val request: WorkspaceSession.ImportRequest) : WsDialog
+    data object NewScene : WsDialog
 }
 
 private enum class Sheet { Console, Problems }
 
 @Composable
-private fun messageText(m: UiMessage): String = when (m.text) {
+internal fun messageText(m: UiMessage): String = when (m.text) {
     Message.Saved -> stringResource(R.string.msg_saved)
     Message.SaveFailed -> stringResource(R.string.msg_save_failed, m.arg)
     Message.NotText -> stringResource(R.string.msg_not_text, m.arg)
@@ -114,6 +116,9 @@ private fun messageText(m: UiMessage): String = when (m.text) {
     Message.RunCrashed -> stringResource(R.string.msg_run_crashed)
     Message.RunFailed -> stringResource(R.string.msg_run_failed, m.arg)
     Message.Recovered -> stringResource(R.string.msg_recovered)
+    Message.MprojModified -> stringResource(R.string.msg_mproj_modified)
+    Message.SceneExists -> stringResource(R.string.msg_scene_exists, m.arg)
+    Message.SceneInvalidName -> stringResource(R.string.msg_scene_invalid_name, m.arg)
 }
 
 /**
@@ -229,6 +234,30 @@ fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
             }
 
             override fun comingLater() = snack(laterText)
+
+            override fun openScene(name: String) {
+                closeDrawer()
+                nav.push(Route.SceneEditor(projectId, name))
+            }
+
+            override fun sceneEditor() {
+                val name = session.lastScene?.takeIf { n -> session.scenes.any { it.name == n } }
+                    ?: session.scenes.firstOrNull { it.main }?.name
+                    ?: session.scenes.firstOrNull()?.name
+                if (name == null) {
+                    dialog = WsDialog.NewScene
+                } else {
+                    openScene(name)
+                }
+            }
+
+            override fun newScene() {
+                dialog = WsDialog.NewScene
+            }
+
+            override fun setMainScene(name: String) {
+                scope.launch { session.setMainScene(name) }
+            }
             override fun projectSettings() {
                 closeDrawer()
                 nav.push(Route.ProjectSettings(projectId))
@@ -249,6 +278,7 @@ fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
             WorkspaceDrawerContent(
                 projectName = session.projectName,
                 tree = session.tree,
+                scenes = session.scenes,
                 expanded = session.expanded,
                 currentPath = session.currentPath,
                 modifiedPaths = session.docs.values.filter { it.modified }.map { it.path }.toSet(),
@@ -496,6 +526,20 @@ fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
             onImport = { folder, name, replace ->
                 dialog = null
                 session.import(d.request, folder, name, replace)
+            },
+            onDismiss = { dialog = null },
+        )
+        WsDialog.NewScene -> NewSceneDialog(
+            extension = session.scriptExtension,
+            existing = session.scenes.map { it.name },
+            onCreate = { name ->
+                dialog = null
+                scope.launch {
+                    session.newScene(name)?.let {
+                        closeDrawer()
+                        nav.push(Route.SceneEditor(projectId, it))
+                    }
+                }
             },
             onDismiss = { dialog = null },
         )

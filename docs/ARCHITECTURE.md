@@ -12,6 +12,9 @@ architecture. Focused designs live next to it:
   `input.touching()`, `Node2D`/`Sprite`/`PhysicsBody` as user-facing types, y-down coordinates,
   radians, ...), **`engine-api.md` wins**. The architecture depends only on the *mechanisms* (class
   registry, native modules, callback dispatch), never on specific API names.
+- `docs/editor-ui.md` — the editor app's UI decisions; `docs/scene-editor.md` — design of the
+  visual scene editor (M14): scene-script round trip in `murka-core::scenecode`, preview by the
+  Rust renderer (`murka-runtime::ScenePreview`) in a `GLSurfaceView` in the editor.
 
 ---
 
@@ -362,8 +365,14 @@ and turned into a Java exception; the player process then shows a crash message.
   (`#version 300 es` + precision vs `#version 330 core`) at load time.
 - The renderer uses only features available in both GL ES 3.0 and GL 3.3 core: VAOs, sampler
   objects, `GL_TEXTURE_SWIZZLE_*`, `u16` indices, `glBufferData` orphaning. No compute, no
-  extensions required. Max texture size assumed: 2048 (GL ES 3.0 minimum); larger images are
-  rejected with a clear error at load time.
+  extensions required. The renderer asks `GL_MAX_TEXTURE_SIZE` after
+  creating its context (GL ES 3.0, GL 3.3, and the scene-editor preview's context alike) and
+  `Renderer::upload_pending` hands it to `TextureStore::set_gpu_max_size` before taking
+  uploads; a picture larger than the GPU's limit is shrunk (area averaging on premultiplied
+  pixels, aspect ratio kept) only in the upload, while the store's `TextureInfo` size, which sizes
+  objects, stays the file's own, so a game looks the same on every device (less sharp on a small GPU).
+  Without a GL context (headless, `murka check`, tests) nothing is shrunk. Decoding has hard caps
+  against decompression bombs: 16384 px per side and 50 million pixels.
 
 ### 7.2 Context creation
 
@@ -412,7 +421,7 @@ so on GNOME/Wayland the window has no title bar.
   generated textures such as the glyph atlas, which keep it).
 - **Implemented (M6):**
   - `murka-core::texture`: `decode_image` (PNG via `png`, JPEG via `zune-jpeg`, chosen by the
-    file's magic bytes; premultiplied RGBA8; larger than 2048 px or broken files are errors with
+    file's magic bytes; premultiplied RGBA8; above the hard caps (16384 px per side, 50 Mpx) or broken files are errors with
     the file name) and `TextureStore` (one `TextureId` per path, size, pending uploads,
     `requeue_all` for a lost context). `World::textures` holds it. `load.texture` decodes at
     once (a broken picture is an error of that line); objects placed in a `.mscn` are decoded
@@ -1019,7 +1028,9 @@ layout direction. Native libraries are stored uncompressed and 16 KB-aligned
   `NewString` (UTF-16), never `NewStringUTF`. Syntax highlighting is done in Kotlin (a
   per-line tokenizer for the code editor) instead of `tokenize` over JNI: it runs for each
   changed line while typing, where a JNI round trip per line would cost more than the lexing.
-  `parseScene`/`writeScene`/`classRegistry` come with the scene editor (M14).
+  The planned `parseScene`/`writeScene`/`classRegistry` are **replaced** by the M14 design
+  (`docs/scene-editor.md` §5.3): the scene editor writes the scene script, not `.mscn`
+  (`sceneEdit`, `sceneUses` on any thread; `preview*` functions on the preview's GL thread).
 - Every JNI entry point wraps its body in `catch_unwind` and converts panics into a Java
   `RuntimeException`. Release builds keep `panic = "unwind"` for this reason.
 - No global mutable state in Rust except the panic hook (logs panics to logcat, set in
@@ -1367,11 +1378,11 @@ has a concrete demo or test.
 | M11 | **Audio** (built; device checks pending): decoders, mixer, music streaming, cpal and AAudio backends, `load.audio`, `audio` module, named sounds. | WAV/OGG/MP3 play on desktop and device; mixer tests; audio survives pause/resume and headphone unplug. |
 | M12 | **Animation** (built; device checks pending) **(v1 scope: frame animations via `create.Animation`/`obj.animation`, `.smooth` tweens; no keyframe tracks), saves (`save`/`load.data`), scene switching and preloading, `game.restart`.** Example `examples/catgame`; details in `engine-api.md` §22.8. | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |
 | M13 | **Editor skeleton** (Compose M3): project registry and new-project dialog (name, extension, orientation, storage backend), `ProjectStorage` with internal and shared-folder (SAF) backends + run-mirror sync, project zip import/export, file browser, asset import, code editor with diagnostics from Rust, run in `:game` process with error screen, log console. **M13.1 done** (app shell); **M13.2 built** (code editor, file tree, import, save/autosave, runs, console; `docs/editor-ui.md`); project zip import/export moves to M15 with export. | Create one internal and one shared-folder project on the phone, write a script, run it, see errors with line numbers; export a project to zip and import it back. |
-| M14 | **Scene editor**: node tree view, add/remove/reorder nodes, inspector from the class registry (incl. locked script fields), Rust-owned scene document with undo/redo, `.mscn` save. | Build the example game's scene entirely on the phone. |
+| M14 | **Visual scene editor** (redesigned, `docs/scene-editor.md`; user decision 31б: changes are written into the scene script's top-level `create.*` lines, not `.mscn`): `create.Picture`, scene-code reader/editor in Rust with verified minimal text edits, preview by `murka-render` in a `GLSurfaceView`, move/resize/rotate handles, grid and snapping, properties panel, add/copy/paste/delete/draw order, camera frame, undo/redo, scenes in the drawer. | Build the example game's scene entirely on the phone. |
 | M15 | **Export**: player template in editor assets, asset injection, manifest/icon patch, alignment (incl. 16 KB `.so`), v2/v3 signing, keystore management, license notices. | An exported APK installs and runs on a device without the editor. **Version 1.** |
 
-Right after v1: the **visual drag-and-drop scene viewport** (the Rust renderer in a GL view inside
-the editor, with selection and move/rotate/scale gizmos).
+The visual drag-and-drop scene viewport (the Rust renderer in a GL view inside the editor, with
+selection and move/rotate/scale handles), planned for right after v1, moved into M14.
 
 Later (unordered): exact collision outlines from textures (first after v1, E10), keyframe property
 animation tracks, Unicode identifiers, syntax highlighting, hot reload, `.mbc` bytecode, physics
@@ -1405,7 +1416,7 @@ follow them. Ids `D2`–`D17` are used for references from other sections and do
 | D12 | Application IDs | Editor: **`com.kbs.murkaengine`**. Player template: **`com.kbs.murkaengine.player`** (placeholder replaced by export with the game's package name). | §13.1, §13.4 |
 | D13 | Default font | **Noto Sans (SIL OFL 1.1)**, shipped as a separate file. | §7.4, §17 |
 | D14 | Animations in v1 | **`AnimatedSprite` + tweens + timers.** Keyframe tracks after v1. Implemented (M12) as the `animation` part of every object (no separate node type: `create.Animation` + `obj.animation.play`), `.smooth` and `wait`. | §19 (M12), `engine-api.md` §12, §22.8 |
-| D15 | Editor scope in v1 | **Tree, inspector, code editor, run, export.** Visual drag-and-drop viewport right after v1. | §19 |
+| D15 | Editor scope in v1 | Originally: tree, inspector, code editor, run, export; visual viewport right after v1. **Superseded (2026-12-03):** code editor, run and export as before, and the **visual scene editor with a drag-and-drop viewport is in v1 (M14)**; it writes the scene script's `create.*` lines instead of `.mscn` (decision 31б, `docs/editor-ui.md`), design and decisions 50–60 in `docs/scene-editor.md`. | §19, `scene-editor.md` |
 | D16 | New project screen setup | The **new-project dialog asks for the orientation**: portrait → 720×1280, landscape → 1280×720; stretch mode **`expand`**. | §11.3, `mscn.md` §8.1 |
 | D17 | Script distribution | Exported games ship **script source in v1**; `.mbc` bytecode later. | §13.4, `murkapl.md` §27 |
 | D1 | Engine scripting API | Based on the user's examples (`docs/примеры + ответы.txt`) and answers (position `x`/`y`/`xy`, degrees, optional `self.`, engine modules always available, then E1–E11): **`docs/engine-api.md`** (draft v0.2). Highlights: center origin, y-up, clockwise degrees; tag-like object names; every class is a game object; argument-less actions without `()`; camelCase everywhere; `Player.move(dx, dy)` with collisions; scenes made in the editor; per-frame `draw()`; percentages for gravity/alpha/volume. | `engine-api.md` §22 |

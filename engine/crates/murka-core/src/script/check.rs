@@ -24,6 +24,7 @@ const CREATE_MEMBERS: &[&str] = &[
     "Square",
     "Circle",
     "Text",
+    "Picture",
     "Animation",
     "Scene",
     "class",
@@ -135,6 +136,7 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
         ("create.Square", NameKind::Object),
         ("create.Circle", NameKind::Object),
         ("create.Text", NameKind::Object),
+        ("create.Picture", NameKind::Object),
         ("create.shape.Square", NameKind::Object),
         ("create.shape.Circle", NameKind::Object),
         ("create.class.*", NameKind::Object),
@@ -175,6 +177,18 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
         if modules::CREATE_KINDS.contains(&class.as_str()) {
             info.call_errors
                 .insert(format!("create.{class}"), modules::shape_clash(class));
+        }
+    }
+    // Words beginners write for `create.Picture` (`create.Image(...)`), unless a class
+    // has that name: a compile error that names the right call.
+    if let Some(doc) = info.docs.get("create.Picture") {
+        for alias in doc.aliases {
+            if !classes.iter().any(|c| c == alias) {
+                info.call_errors.insert(
+                    format!("create.{alias}"),
+                    format!("create has no method '{alias}' (did you mean create.Picture?)"),
+                );
+            }
         }
     }
     let classes: Vec<String> = classes
@@ -548,6 +562,41 @@ pub fn check_project(vfs: Box<dyn Vfs>) -> CheckReport {
         report.problem(p);
     }
     report
+}
+
+/// Where the scripts of a project use some names, as the compiler resolves them (the scene
+/// editor's rename and `sceneUses`, `docs/scene-editor.md` §4.7).
+pub struct NameUses {
+    /// Per use: the script's path and the use.
+    pub uses: Vec<(String, murka_lang::NameUse)>,
+    /// Compile errors of the scripts (as text), besides the uses.
+    pub errors: usize,
+    /// The names every script sees without defining them (modules, engine classes, built-in
+    /// functions).
+    pub builtins: Vec<String>,
+}
+
+/// Compiles every script of the project with the compiler recording what each bare name of
+/// `names` means. Nothing runs.
+pub fn project_name_uses(vfs: Box<dyn Vfs>, names: &HashSet<String>) -> Result<NameUses, String> {
+    let (mut engine, _) = Engine::open(vfs).map_err(|e| e.to_string())?;
+    let world = &mut engine.world;
+    let mut hooks = ScriptHooks::new(world, &GameConfig::default());
+    hooks.vm.watch_names(Some(names.clone()));
+    let compiled = compile_scripts(&mut hooks.vm, world);
+    let found = hooks.vm.take_name_uses();
+    hooks.vm.watch_names(None);
+    let sources = hooks.vm.sources();
+    let uses = found
+        .into_iter()
+        .map(|(id, u)| (sources.name(id).to_owned(), u))
+        .collect();
+    let builtins = hooks.vm.compile_env().prelude_names().to_vec();
+    Ok(NameUses {
+        uses,
+        errors: compiled.errors.len(),
+        builtins,
+    })
 }
 
 #[cfg(test)]

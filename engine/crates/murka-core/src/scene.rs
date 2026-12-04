@@ -11,7 +11,8 @@ use std::fmt;
 use std::io;
 use std::rc::Rc;
 
-use murka_lang::{Diagnostic, Severity, SourceId, SourceMap, render_diagnostics};
+pub use murka_lang::Severity;
+use murka_lang::{Diagnostic, SourceId, SourceMap, render_diagnostics};
 
 use crate::classdb::{ClassKind, ClassRegistry, PropType};
 use crate::format::{NodeDesc, NodeSource, PropertyDesc, SceneDesc, parse_scene};

@@ -308,8 +308,6 @@ fn texture_default_size_is_the_picture_size() {
 #[test]
 fn texture_errors_name_the_file_and_fail_the_run() {
     for (file, needle) in [
-        ("huge.png", "2048"),
-        ("over.png", "2048"),
         ("corrupt.png", "corrupt.png"),
         ("trunc.png", "trunc.png"),
         ("empty.png", "empty.png"),

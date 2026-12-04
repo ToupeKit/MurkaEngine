@@ -11,7 +11,7 @@ use murka_core::draw::DrawList;
 use murka_core::manifest::TextureFilter;
 use murka_core::text::{CoverageUpload, TextSystem};
 use murka_core::texture::{Image, TextureId, TextureStore};
-use murka_core::view::fit;
+use murka_core::view::{ViewFit, fit};
 
 use crate::batch::{Geometry, MAX_QUADS_PER_BATCH, Projection, TextureKey, VERTEX_SIZE};
 
@@ -115,6 +115,8 @@ pub struct Renderer {
     linear: glow::Sampler,
     nearest: glow::Sampler,
     textures: HashMap<TextureId, GlTexture>,
+    /// `GL_MAX_TEXTURE_SIZE` of this context.
+    max_texture_size: u32,
 }
 
 /// Which shading language the context speaks.
@@ -156,7 +158,13 @@ impl Renderer {
             let white = create_texture(&gl, 1, 1, &[255, 255, 255, 255])?;
             let linear = create_sampler(&gl, glow::LINEAR)?;
             let nearest = create_sampler(&gl, glow::NEAREST)?;
+            // The GL ES 3.0 minimum is 2048; a driver that answers nothing sensible gets that.
+            let max_texture_size = match gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) {
+                n if n >= 64 => n as u32,
+                _ => 2048,
+            };
             Ok(Renderer {
+                max_texture_size,
                 gl,
                 program,
                 u_view,
@@ -169,6 +177,11 @@ impl Renderer {
                 textures: HashMap::new(),
             })
         }
+    }
+
+    /// The largest texture side this GPU accepts (`GL_MAX_TEXTURE_SIZE`).
+    pub fn max_texture_size(&self) -> u32 {
+        self.max_texture_size
     }
 
     pub fn gl(&self) -> &glow::Context {
@@ -214,6 +227,12 @@ impl Renderer {
                 image.height
             )));
         }
+        if image.width > self.max_texture_size || image.height > self.max_texture_size {
+            return Err(RenderError(format!(
+                "texture {} is {}×{} pixels; this GPU takes at most {}×{}",
+                id.0, image.width, image.height, self.max_texture_size, self.max_texture_size
+            )));
+        }
         // SAFETY: the context is current (module contract); the pixel slice has exactly
         // width × height × 4 bytes (checked above), as tex_image_2d reads.
         let texture =
@@ -232,8 +251,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// Uploads every texture the store has decoded since the last call.
+    /// Uploads every texture the store has decoded since the last call. The store learns this
+    /// context's texture size limit first and shrinks pictures that do not fit.
     pub fn upload_pending(&mut self, store: &mut TextureStore) -> Result<(), RenderError> {
+        store.set_gpu_max_size(self.max_texture_size);
         for up in store.take_uploads() {
             self.upload_texture(up.id, &up.image)?;
         }
@@ -335,6 +356,15 @@ impl Renderer {
     /// outside the game area (stretch mode `keep`), the clear color inside, then the items.
     pub fn render(&mut self, list: &DrawList, surface: [u32; 2]) {
         let view = fit(list.design_size, surface, list.stretch);
+        self.render_with_fit(list, surface, &view);
+    }
+
+    /// Draws `list` into the part `view.viewport` of the surface, showing `view.visible`
+    /// game pixels around the list's camera. The game uses the stretch mode's fit
+    /// ([`Renderer::render`]); the scene editor passes the whole surface and its own zoom
+    /// (`docs/scene-editor.md` §5.2).
+    pub fn render_with_fit(&mut self, list: &DrawList, surface: [u32; 2], view: &ViewFit) {
+        let view = *view;
         let geometry = Geometry::build(list, &view, |id| self.textures.contains_key(&id));
         let bytes = geometry.vertex_bytes();
         let sampler = match list.filter {

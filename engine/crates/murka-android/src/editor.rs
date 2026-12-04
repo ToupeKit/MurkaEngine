@@ -1,29 +1,90 @@
 //! Editor functions of `libmurka.so` (`docs/ARCHITECTURE.md` §13.2): stateless calls the
-//! editor makes from a background thread. Platform-independent, so they are tested on the
-//! desktop; `android::jni` only converts the arguments.
+//! editor makes from a background thread, and the scene editor's preview handle (M14,
+//! `docs/scene-editor.md` §5.3). Platform-independent, so they are tested on the desktop;
+//! `android::jni` only converts the arguments.
 
 use std::path::Path;
+use std::rc::Rc;
 
-use murka_core::{CheckReport, DirVfs, OverlayVfs, ResPath, check_project};
+use murka_core::{
+    CheckReport, DefaultFont, DirVfs, OverlayVfs, ResPath, Vfs, check_project, scenecode,
+};
+use murka_runtime::ScenePreview;
+
+/// The project folder `dir` with `overlays` (path, text) standing in for its files (the
+/// editor's unsaved texts). Paths that are not project paths cannot be scripts of this
+/// project and are ignored.
+fn project_vfs(dir: &Path, overlays: &[(String, String)]) -> Result<OverlayVfs, String> {
+    let base = DirVfs::new(dir).map_err(|e| format!("cannot open the project folder: {e}"))?;
+    let mut vfs = OverlayVfs::new(Box::new(base));
+    for (path, text) in overlays {
+        if let Ok(path) = ResPath::new(path) {
+            vfs.insert(path, text.as_bytes());
+        }
+    }
+    Ok(vfs)
+}
+
+/// The `{"ok":false,...}` answer of the scene editor's calls.
+fn scene_error(message: &str) -> String {
+    murka_core::json::Object::new()
+        .bool("ok", false)
+        .str("message", message)
+        .raw("hints", "[]".to_owned())
+        .build()
+}
 
 /// `murka check` for the editor: checks the project in `dir` (a real folder: the project
 /// itself, or the run mirror of a folder project), with `overlays` (path, text) standing in
 /// for the files on disk (the editor's unsaved texts). Returns [`CheckReport::to_json`].
 pub fn check_project_json(dir: &Path, overlays: &[(String, String)]) -> String {
-    let base = match DirVfs::new(dir) {
-        Ok(vfs) => vfs,
-        Err(e) => {
-            return CheckReport::failed(format!("cannot open the project folder: {e}")).to_json();
-        }
-    };
-    let mut vfs = OverlayVfs::new(Box::new(base));
-    for (path, text) in overlays {
-        // A path that is not a project path cannot be a script of this project.
-        if let Ok(path) = ResPath::new(path) {
-            vfs.insert(path, text.as_bytes());
-        }
+    match project_vfs(dir, overlays) {
+        Ok(vfs) => check_project(Box::new(vfs)).to_json(),
+        Err(e) => CheckReport::failed(e).to_json(),
     }
-    check_project(Box::new(vfs)).to_json()
+}
+
+/// `sceneEdit`: runs the scene editor's edit operation `op` (data syntax, §4.4) on the scene
+/// `scene` (its name, or its script's path) of the project in `dir` with the unsaved
+/// `overlays`; returns [`scenecode::edit_json`]'s answer (new texts, or an error).
+pub fn scene_edit_json(dir: &Path, overlays: &[(String, String)], scene: &str, op: &str) -> String {
+    match project_vfs(dir, overlays) {
+        Ok(vfs) => scenecode::edit_json(Rc::new(vfs), scene, op),
+        Err(e) => scene_error(&e),
+    }
+}
+
+/// `sceneUses`: where the project uses the object name `name` outside its blocks
+/// ([`scenecode::uses_json`]).
+pub fn scene_uses_json(
+    dir: &Path,
+    overlays: &[(String, String)],
+    scene: &str,
+    name: &str,
+) -> String {
+    match project_vfs(dir, overlays) {
+        Ok(vfs) => scenecode::uses_json(Rc::new(vfs), scene, name),
+        Err(e) => scene_error(&e),
+    }
+}
+
+/// `previewCreate`: the scene preview of the project in `dir` (the project itself, or the
+/// run mirror of a folder project); `font` is the engine's default font.
+pub fn open_preview(dir: &Path, font: DefaultFont) -> Result<ScenePreview, String> {
+    let base: Rc<dyn Vfs> =
+        Rc::new(DirVfs::new(dir).map_err(|e| format!("cannot open the project folder: {e}"))?);
+    let mut preview = ScenePreview::new(base);
+    preview.set_default_font(font);
+    Ok(preview)
+}
+
+/// Pairs the `paths` and `texts` arrays of a JNI call (a missing text is empty).
+pub fn pair_texts(paths: Vec<String>, texts: Vec<String>) -> Vec<(String, String)> {
+    let mut texts = texts.into_iter();
+    paths
+        .into_iter()
+        .map(|p| (p, texts.next().unwrap_or_default()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -169,5 +230,99 @@ mod tests {
         assert!(!r.contains('\n'), "{r:?}");
         assert!(r.starts_with("{\"errors\":") && r.ends_with("]}"), "{r}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scene_edit_and_uses_with_unsaved_texts() {
+        let dir = temp_project("scene", "print(1)\n");
+        let main = "create.Square(\"Cat\", 0, 0, 10, 10)\nCat.alpha = 50\n".to_owned();
+        let overlays = [("main.murka".to_owned(), main.clone())];
+        let r = scene_edit_json(
+            &dir,
+            &overlays,
+            "Main",
+            "{op: \"set\", index: 0, name: \"Cat\", props: {x: 120, y: -40}}",
+        );
+        assert!(r.starts_with("{\"ok\":true"), "{r}");
+        assert!(
+            r.contains("create.Square(\\\"Cat\\\", 120, -40, 10, 10)"),
+            "{r}"
+        );
+        // The scene can also be named by its script.
+        let r = scene_edit_json(
+            &dir,
+            &overlays,
+            "main.murka",
+            "{op: \"delete\", index: 0, name: \"Cat\"}",
+        );
+        assert!(r.starts_with("{\"ok\":true"), "{r}");
+        // A misspelled key is an error, not a silent no-op.
+        let r = scene_edit_json(
+            &dir,
+            &overlays,
+            "Main",
+            "{op: \"set\", index: 0, name: \"Cat\", values: {x: 1}}",
+        );
+        assert!(r.starts_with("{\"ok\":false"), "{r}");
+        // Without the unsaved text the file on disk has no Cat: the stale guard refuses.
+        let r = scene_edit_json(
+            &dir,
+            &[],
+            "Main",
+            "{op: \"set\", index: 0, name: \"Cat\", props: {x: 1}}",
+        );
+        assert!(r.starts_with("{\"ok\":false"), "{r}");
+        let uses = scene_uses_json(
+            &dir,
+            &[(
+                "main.murka".to_owned(),
+                format!("{main}func update(dt)\n    Cat.x = 5\nend\n"),
+            )],
+            "Main",
+            "Cat",
+        );
+        assert!(uses.starts_with("{\"ok\":true,\"uses\":[{"), "{uses}");
+        assert!(uses.contains("\"line\":4"), "{uses}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let gone = scene_edit_json(&dir, &[], "Main", "{op: \"cameraDelete\"}");
+        assert!(gone.contains("cannot open the project folder"), "{gone}");
+        assert!(gone.starts_with("{\"ok\":false"), "{gone}");
+        let gone = scene_uses_json(&dir, &[], "Main", "Cat");
+        assert!(gone.starts_with("{\"ok\":false"), "{gone}");
+    }
+
+    #[test]
+    fn preview_loads_the_scene_with_unsaved_texts() {
+        let dir = temp_project("preview", "");
+        let mut p = open_preview(&dir, DefaultFont::None).unwrap();
+        let json = p.load(
+            &pair_texts(
+                vec!["main.murka".to_owned()],
+                vec!["create.Square(\"Box\", 10, 20, 30, 40)\n".to_owned()],
+            ),
+            "Main",
+        );
+        assert!(json.starts_with("{\"status\":\"ok\""), "{json}");
+        assert!(json.contains("\"name\":\"Box\""), "{json}");
+        assert!(json.contains("\"w\":30,\"h\":40"), "{json}");
+        let broken = p.load(
+            &[("main.murka".to_owned(), "create.Square(\n".to_owned())],
+            "Main",
+        );
+        assert!(broken.starts_with("{\"status\":\"parseError\""), "{broken}");
+        let missing = p.load(&[], "Nope");
+        assert!(missing.starts_with("{\"ok\":false"), "{missing}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(open_preview(&dir, DefaultFont::None).is_err());
+    }
+
+    #[test]
+    fn pairs_paths_and_texts() {
+        let p = pair_texts(vec!["a".into(), "b".into()], vec!["1".into()]);
+        assert_eq!(
+            p,
+            vec![("a".into(), "1".into()), ("b".into(), String::new())]
+        );
+        assert!(pair_texts(Vec::new(), vec!["x".into()]).is_empty());
     }
 }

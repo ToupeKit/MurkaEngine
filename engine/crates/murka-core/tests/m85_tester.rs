@@ -87,6 +87,8 @@ fn run(main: &str, tap: bool) -> Result<(), String> {
 /// Examples that need a file that does not exist in the test project.
 fn is_asset_error(text: &str) -> bool {
     text.contains("there is no file")
+        // `create.Picture` names a picture the test project does not have (M14)
+        || text.contains("there is no picture")
         || text.contains("sounds are not available")
         || text.contains("needs physics, which is not available yet")
         // the example needs a texture / a finger / an `other` object that the test lacks

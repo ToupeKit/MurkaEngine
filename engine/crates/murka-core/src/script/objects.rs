@@ -683,7 +683,11 @@ pub(crate) fn font_value(
     vm.new_native_object(class, NativeHandle(h))
 }
 
-fn texture_arg(vm: &Vm<World>, w: &World, v: Value) -> Result<Option<ResPath>, RuntimeError> {
+pub(crate) fn texture_arg(
+    vm: &Vm<World>,
+    w: &World,
+    v: Value,
+) -> Result<Option<ResPath>, RuntimeError> {
     if v.is_nil() {
         return Ok(None);
     }

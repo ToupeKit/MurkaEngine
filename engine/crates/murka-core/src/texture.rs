@@ -18,9 +18,13 @@ use std::io::Cursor;
 
 use crate::vfs::{ResPath, Vfs};
 
-/// The largest width or height of a picture: the OpenGL ES 3.0 minimum, which every device
-/// supports (`ARCHITECTURE.md` §7.1).
-pub const MAX_TEXTURE_SIZE: u32 = 2048;
+/// The largest width or height of a picture we agree to decode (a guard against
+/// decompression bombs, not a GPU limit: a picture the GPU cannot hold is shrunk on upload,
+/// see [`TextureStore::set_gpu_max_size`]).
+pub const MAX_PICTURE_SIDE: u32 = 16384;
+
+/// The largest number of pixels of a picture we agree to decode (RGBA8: 200 MB).
+pub const MAX_PICTURE_PIXELS: u64 = 50_000_000;
 
 /// A decoded picture in the store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -60,12 +64,8 @@ pub fn decode_image(bytes: &[u8], name: &str) -> Result<Image, String> {
         Err("it is not a PNG or JPEG picture".to_owned())
     }
     .map_err(|e| format!("cannot read the picture '{name}': {e}"))?;
-    if image.width > MAX_TEXTURE_SIZE || image.height > MAX_TEXTURE_SIZE {
-        return Err(format!(
-            "the picture '{name}' is {}×{} pixels; the largest allowed is {MAX_TEXTURE_SIZE}×{MAX_TEXTURE_SIZE}",
-            image.width, image.height
-        ));
-    }
+    check_header_size(u64::from(image.width), u64::from(image.height))
+        .map_err(|e| format!("cannot read the picture '{name}': {e}"))?;
     if image.width == 0 || image.height == 0 {
         return Err(format!("the picture '{name}' is empty"));
     }
@@ -75,13 +75,107 @@ pub fn decode_image(bytes: &[u8], name: &str) -> Result<Image, String> {
 /// Checks the header size before decoding, so a hostile file cannot make us allocate a
 /// huge buffer.
 fn check_header_size(width: u64, height: u64) -> Result<(), String> {
-    let max = u64::from(MAX_TEXTURE_SIZE);
-    if width > max || height > max {
+    let max = u64::from(MAX_PICTURE_SIDE);
+    if width > max || height > max || width * height > MAX_PICTURE_PIXELS {
         Err(format!(
-            "it is {width}×{height} pixels; the largest allowed is {max}×{max}"
+            "it is {width}×{height} pixels; the largest allowed is {max} pixels on a side and {} million pixels in all (for example 7000×7000); make the picture smaller",
+            MAX_PICTURE_PIXELS / 1_000_000
         ))
     } else {
         Ok(())
+    }
+}
+
+/// The size a `width`×`height` picture is shrunk to so that it fits a GPU whose largest
+/// texture side is `max`: the longer side becomes `max`, the aspect ratio is kept (no
+/// side below 1). A picture that already fits keeps its size.
+pub fn fit_size(width: u32, height: u32, max: u32) -> (u32, u32) {
+    let long = width.max(height);
+    if max == 0 || long <= max {
+        return (width, height);
+    }
+    let scale = |side: u32| {
+        let v = (u64::from(side) * u64::from(max) + u64::from(long) / 2) / u64::from(long);
+        (v as u32).clamp(1, max)
+    };
+    (scale(width), scale(height))
+}
+
+/// Shrinks a premultiplied RGBA8 image to `new_w`×`new_h` by area averaging: every new
+/// pixel is the exact coverage-weighted mean of the old pixels under it. Premultiplied
+/// channels average correctly as they are (colors never bleed out of transparent pixels).
+pub fn downscale(image: &Image, new_w: u32, new_h: u32) -> Image {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let (nw, nh) = (
+        (new_w as usize).clamp(1, w.max(1)),
+        (new_h as usize).clamp(1, h.max(1)),
+    );
+    if (nw, nh) == (w, h) || w == 0 || h == 0 {
+        return image.clone();
+    }
+    // For every new index: the old indices it covers with their weights (sum 1).
+    let spans = |old: usize, new: usize| -> Vec<(usize, Vec<f32>)> {
+        let ratio = old as f64 / new as f64;
+        (0..new)
+            .map(|i| {
+                let (a, b) = (i as f64 * ratio, ((i + 1) as f64 * ratio).min(old as f64));
+                let first = a.floor() as usize;
+                let last = (b.ceil() as usize).clamp(first + 1, old);
+                let mut weights: Vec<f32> = (first..last)
+                    .map(|k| ((b.min((k + 1) as f64) - a.max(k as f64)).max(0.0)) as f32)
+                    .collect();
+                let total: f32 = weights.iter().sum();
+                if total > 0.0 {
+                    weights.iter_mut().for_each(|v| *v /= total);
+                } else {
+                    weights = vec![1.0];
+                }
+                (first, weights)
+            })
+            .collect()
+    };
+    let xs = spans(w, nw);
+    let ys = spans(h, nh);
+    // Horizontal pass: `nw` × `h` floats, then the vertical pass writes bytes.
+    let mut mid = vec![0f32; nw * h * 4];
+    for y in 0..h {
+        let row = &image.pixels[y * w * 4..(y + 1) * w * 4];
+        for (x, (first, weights)) in xs.iter().enumerate() {
+            let mut acc = [0f32; 4];
+            for (k, wt) in weights.iter().enumerate() {
+                let p = &row[(first + k) * 4..][..4];
+                for c in 0..4 {
+                    acc[c] += f32::from(p[c]) * wt;
+                }
+            }
+            mid[(y * nw + x) * 4..][..4].copy_from_slice(&acc);
+        }
+    }
+    let mut pixels = vec![0u8; nw * nh * 4];
+    for (y, (first, weights)) in ys.iter().enumerate() {
+        for x in 0..nw {
+            let mut acc = [0f32; 4];
+            for (k, wt) in weights.iter().enumerate() {
+                let p = &mid[((first + k) * nw + x) * 4..][..4];
+                for c in 0..4 {
+                    acc[c] += p[c] * wt;
+                }
+            }
+            let out = &mut pixels[(y * nw + x) * 4..][..4];
+            for c in 0..4 {
+                out[c] = (acc[c] + 0.5).clamp(0.0, 255.0) as u8;
+            }
+            // Rounding must not leave a color above its alpha (premultiplied invariant).
+            let a = out[3];
+            for c in &mut out[..3] {
+                *c = (*c).min(a);
+            }
+        }
+    }
+    Image {
+        width: nw as u32,
+        height: nh as u32,
+        pixels,
     }
 }
 
@@ -139,7 +233,10 @@ fn decode_png(bytes: &[u8]) -> Result<Image, String> {
 fn decode_jpeg(bytes: &[u8]) -> Result<Image, String> {
     use zune_core::colorspace::ColorSpace;
     use zune_core::options::DecoderOptions;
-    let max = MAX_TEXTURE_SIZE as usize;
+    // The decoder's own limit only has to let headers through (a JPEG side is a u16): the
+    // size is checked by `check_header_size` before anything is allocated, so the message
+    // is the same as for PNG.
+    let max = usize::from(u16::MAX);
     // Decoded to RGB and widened here: zune-jpeg's CMYK and YCCK (Adobe) to RGBA conversions
     // walk the pixels 3 bytes at a time and scramble them, while every input colorspace
     // (gray, YCbCr, CMYK, YCCK) converts correctly to RGB.
@@ -198,6 +295,9 @@ pub struct TextureStore {
     by_path: HashMap<ResPath, TextureId>,
     /// Paths that failed to decode, so a broken picture is reported once, not every frame.
     failed: HashMap<ResPath, String>,
+    /// The GPU's largest texture side, once a renderer told it (`None`: no GL, pictures are
+    /// handed over at full size).
+    gpu_max: Option<u32>,
 }
 
 impl TextureStore {
@@ -283,15 +383,35 @@ impl TextureStore {
         self.entries.is_empty()
     }
 
-    /// The pixels the renderer has not received yet (their CPU copies are dropped).
+    /// The largest texture side of the GPU (`GL_MAX_TEXTURE_SIZE`; the renderer reports it
+    /// before it takes uploads). Pictures bigger than that are shrunk in [`Self::take_uploads`]
+    /// with their aspect ratio kept; their [`TextureInfo`] size, which sizes the objects, stays
+    /// the picture's own, so the game looks the same on every device, only less sharp.
+    pub fn set_gpu_max_size(&mut self, max: u32) {
+        self.gpu_max = Some(max);
+    }
+
+    /// The pixels the renderer has not received yet (their CPU copies are dropped), shrunk
+    /// to fit the GPU when it is known and too small for them.
     pub fn take_uploads(&mut self) -> Vec<TextureUpload> {
+        let gpu_max = self.gpu_max;
         self.entries
             .iter_mut()
             .enumerate()
             .filter_map(|(i, e)| {
-                e.pending.take().map(|image| TextureUpload {
-                    id: TextureId(i as u32),
-                    image,
+                e.pending.take().map(|image| {
+                    let (w, h) = gpu_max.map_or((image.width, image.height), |m| {
+                        fit_size(image.width, image.height, m)
+                    });
+                    let image = if (w, h) == (image.width, image.height) {
+                        image
+                    } else {
+                        downscale(&image, w, h)
+                    };
+                    TextureUpload {
+                        id: TextureId(i as u32),
+                        image,
+                    }
                 })
             })
             .collect()
@@ -390,10 +510,138 @@ mod tests {
     }
 
     #[test]
-    fn rejects_too_large_pictures() {
-        let wide = png_bytes(2049, 1, png::ColorType::Grayscale, &[0; 2049]);
+    fn pictures_over_2048_decode_at_full_size() {
+        let wide = png_bytes(2340, 3, png::ColorType::Grayscale, &vec![9; 2340 * 3]);
+        let image = decode_image(&wide, "w.png").unwrap();
+        assert_eq!((image.width, image.height), (2340, 3));
+    }
+
+    #[test]
+    fn rejects_pictures_over_the_hard_caps() {
+        let wide = png_bytes(16385, 1, png::ColorType::Grayscale, &vec![0; 16385]);
         let e = decode_image(&wide, "w.png").unwrap_err();
-        assert!(e.contains("2049×1") && e.contains("2048×2048"), "{e}");
+        assert!(
+            e.contains("'w.png'") && e.contains("16385×1") && e.contains("16384"),
+            "{e}"
+        );
+        // Within the side cap but above the pixel cap: 8000×8000 = 64 Mpx.
+        let big = png_bytes(8000, 8000, png::ColorType::Grayscale, &vec![0; 8000 * 8000]);
+        let e = decode_image(&big, "b.png").unwrap_err();
+        assert!(e.contains("8000×8000") && e.contains("50 million"), "{e}");
+    }
+
+    fn solid(w: u32, h: u32, px: [u8; 4]) -> Image {
+        Image {
+            width: w,
+            height: h,
+            pixels: px
+                .iter()
+                .copied()
+                .cycle()
+                .take((w * h * 4) as usize)
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn fit_size_keeps_aspect_ratio_and_small_pictures() {
+        assert_eq!(fit_size(2340, 1080, 4096), (2340, 1080));
+        assert_eq!(fit_size(2340, 1080, 2340), (2340, 1080));
+        assert_eq!(fit_size(2340, 1080, 2048), (2048, 945));
+        assert_eq!(fit_size(1080, 2340, 2048), (945, 2048));
+        assert_eq!(fit_size(5000, 1, 2048), (2048, 1));
+        assert_eq!(fit_size(1, 5000, 2048), (1, 2048));
+        assert_eq!(fit_size(7, 5, 3), (3, 2));
+        assert_eq!(fit_size(10, 3, 0), (10, 3));
+    }
+
+    #[test]
+    fn downscale_averages_and_keeps_premultiplied_alpha() {
+        // Opaque white and fully transparent (0,0,0,0) side by side: the mean is half-
+        // transparent white in premultiplied form (128,128,128,128), not gray-black.
+        let img = Image {
+            width: 2,
+            height: 1,
+            pixels: vec![255, 255, 255, 255, 0, 0, 0, 0],
+        };
+        let out = downscale(&img, 1, 1);
+        assert_eq!((out.width, out.height), (1, 1));
+        assert_eq!(out.pixels, vec![128, 128, 128, 128]);
+        assert!(out.pixels[..3].iter().all(|&c| c <= out.pixels[3]));
+        // A solid picture stays solid.
+        let out = downscale(&solid(9, 7, [10, 20, 30, 255]), 4, 3);
+        assert_eq!((out.width, out.height), (4, 3));
+        assert!(out.pixels.chunks(4).all(|p| p == [10, 20, 30, 255]));
+    }
+
+    #[test]
+    fn downscale_odd_sizes_and_one_pixel_edges() {
+        for (w, h, nw, nh) in [
+            (5, 3, 2, 1),
+            (3, 5, 1, 2),
+            (7, 1, 3, 1),
+            (1, 9, 1, 4),
+            (1, 1, 1, 1),
+        ] {
+            let out = downscale(&solid(w, h, [200, 100, 50, 255]), nw, nh);
+            assert_eq!((out.width, out.height), (nw, nh));
+            assert_eq!(out.pixels.len(), (nw * nh * 4) as usize);
+            assert!(
+                out.pixels.chunks(4).all(|p| p == [200, 100, 50, 255]),
+                "{w}x{h}"
+            );
+        }
+        // A gradient keeps its order: left stays darker than right.
+        let img = Image {
+            width: 4,
+            height: 1,
+            pixels: vec![
+                0, 0, 0, 255, 0, 0, 0, 255, 200, 200, 200, 255, 200, 200, 200, 255,
+            ],
+        };
+        let out = downscale(&img, 2, 1);
+        assert_eq!(out.pixels, vec![0, 0, 0, 255, 200, 200, 200, 255]);
+        // Not a shrink: unchanged.
+        assert_eq!(downscale(&img, 4, 1), img);
+    }
+
+    #[test]
+    fn gpu_limit_shrinks_uploads_but_not_the_logical_size() {
+        let png = png_bytes(300, 100, png::ColorType::Rgba, &[255; 300 * 100 * 4]);
+        let vfs = MemoryVfs::new().with_file("big.png", png).unwrap();
+        let path = ResPath::new("big.png").unwrap();
+
+        // No GPU known (headless, `murka check`): full size.
+        let mut store = TextureStore::new();
+        let info = store.load(&vfs, &path).unwrap();
+        let ups = store.take_uploads();
+        assert_eq!((ups[0].image.width, ups[0].image.height), (300, 100));
+
+        // The GPU is big enough: full size.
+        let mut store = TextureStore::new();
+        store.load(&vfs, &path).unwrap();
+        store.set_gpu_max_size(300);
+        let ups = store.take_uploads();
+        assert_eq!((ups[0].image.width, ups[0].image.height), (300, 100));
+
+        // The GPU is too small: the pixels shrink, the size objects get does not.
+        let mut store = TextureStore::new();
+        let info2 = store.load(&vfs, &path).unwrap();
+        assert_eq!(info2, info);
+        store.set_gpu_max_size(128);
+        let ups = store.take_uploads();
+        assert_eq!((ups[0].image.width, ups[0].image.height), (128, 43));
+        assert_eq!(ups[0].image.pixels.len(), 128 * 43 * 4);
+        let after = store.info(info.id).unwrap();
+        assert_eq!((after.width, after.height), (300, 100));
+
+        // After a lost context the picture is decoded again and shrinks again; a smaller
+        // GPU on the new context is honored.
+        store.set_gpu_max_size(64);
+        assert!(store.requeue_all(&vfs).is_empty());
+        let ups = store.take_uploads();
+        assert_eq!((ups[0].image.width, ups[0].image.height), (64, 21));
+        assert_eq!(store.info(info.id).unwrap().width, 300);
     }
 
     #[test]
@@ -482,5 +730,23 @@ mod tests {
         assert_eq!(store.path(page), None);
         assert!(store.requeue_all(&vfs).is_empty());
         assert_eq!(store.take_uploads().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod big_jpeg_tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_screenshot_sized_jpeg_decodes_at_full_size() {
+        let bytes = include_bytes!("../tests/data_shot_2340x1080.jpg");
+        let image = decode_image(bytes, "shot.jpg").unwrap();
+        assert_eq!((image.width, image.height), (2340, 1080));
+        let p = &image.pixels[(540 * 2340 + 1000) * 4..][..4];
+        assert!(p[0] > 150 && p[1] < 90 && p[3] == 255, "{p:?}");
+        // On a GPU limited to 2048 it shrinks, keeping the ratio.
+        let (w, h) = fit_size(image.width, image.height, 2048);
+        let small = downscale(&image, w, h);
+        assert_eq!((small.width, small.height), (2048, 945));
     }
 }

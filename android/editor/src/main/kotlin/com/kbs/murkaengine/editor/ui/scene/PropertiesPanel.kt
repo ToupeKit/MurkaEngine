@@ -1,0 +1,504 @@
+package com.kbs.murkaengine.editor.ui.scene
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.kbs.murkaengine.editor.R
+import com.kbs.murkaengine.editor.project.DataValue
+import com.kbs.murkaengine.editor.scene.CameraInfo
+import com.kbs.murkaengine.editor.scene.ObjKind
+import com.kbs.murkaengine.editor.scene.SceneColor
+import com.kbs.murkaengine.editor.scene.SceneObject
+import com.kbs.murkaengine.editor.scene.SceneOps
+import com.kbs.murkaengine.editor.scene.Snap
+import com.kbs.murkaengine.editor.ui.components.TooltipIconButton
+import com.kbs.murkaengine.editor.ui.components.icon
+import kotlin.math.round
+
+/** What the properties panel asks the screen to do. */
+interface PropertyActions {
+    /** Writes [values] of the selected object (one undo step). */
+    fun set(values: List<Pair<String, DataValue>>)
+    fun rename()
+    fun pickColor(current: SceneColor)
+    fun pictureMenu(): List<String>
+    fun importPicture()
+    fun openCode(line: Int)
+}
+
+/** A number as the panel shows it: whole numbers without a fraction, else up to 2 decimals. */
+fun formatNumber(v: Double): String =
+    if (v == round(v) && kotlin.math.abs(v) < 1e15) v.toLong().toString() else "%.2f".format(java.util.Locale.ROOT, v).trimEnd('0').trimEnd('.')
+
+/**
+ * The properties of the selected object (docs/scene-editor.md §8.1): each field writes when
+ * it is committed (IME Done, focus loss, slider release), one undo step each. Values set in
+ * code show a lock with their line; later members of a group get one banner instead.
+ */
+@Composable
+fun PropertiesPanel(o: SceneObject, actions: PropertyActions, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            if (o.className != null) stringResource(R.string.scene_kind_class, o.className) else o.kind.name,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        // Name: a tap opens the rename dialog (§4.7).
+        Surface(
+            onClick = actions::rename,
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text(stringResource(R.string.scene_prop_name), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(o.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (o.laterMember) {
+            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
+                Text(
+                    stringResource(R.string.scene_group_banner, o.name),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+        for (w in o.warnings) {
+            Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
+                Text(w, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(12.dp))
+            }
+        }
+        if (o.fixed) {
+            Text(stringResource(R.string.scene_fixed_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NumberProp(o, "x", stringResource(R.string.scene_prop_x), actions, Modifier.weight(1f))
+            NumberProp(o, "y", stringResource(R.string.scene_prop_y), actions, Modifier.weight(1f))
+        }
+        when (o.kind) {
+            ObjKind.Circle -> NumberProp(o, "radius", stringResource(R.string.scene_prop_radius), actions, min = 1.0)
+            ObjKind.Text -> NumberProp(o, "scale", stringResource(R.string.scene_prop_size), actions, min = 0.01, decimals = true)
+            else -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberProp(o, "width", stringResource(R.string.scene_prop_width), actions, Modifier.weight(1f), min = 1.0, fallback = o.box.w)
+                    NumberProp(o, "height", stringResource(R.string.scene_prop_height), actions, Modifier.weight(1f), min = 1.0, fallback = o.box.h)
+                }
+                if (o.kind == ObjKind.Picture && o.props["width"] != null && !o.isLocked("width")) {
+                    TextButton(onClick = { actions.set(listOf("width" to DataValue.Nil, "height" to DataValue.Nil)) }) {
+                        Text(stringResource(R.string.scene_picture_own_size))
+                    }
+                }
+            }
+        }
+        if (o.kind == ObjKind.Class && o.base == "Text") {
+            NumberProp(o, "scale", stringResource(R.string.scene_prop_size), actions, min = 0.01, decimals = true)
+        }
+        if (o.kind == ObjKind.Text || (o.kind == ObjKind.Class && o.base == "Text")) TextProp(o, actions)
+        ColorProp(o, actions)
+        if (o.kind != ObjKind.Text) PictureProp(o, actions)
+        RotationProp(o, actions)
+        AlphaProp(o, actions)
+        SwitchProp(o, "visible", stringResource(R.string.scene_prop_visible), true, actions)
+        if (o.kind != ObjKind.Text) SwitchProp(o, "flipX", stringResource(R.string.scene_prop_flip), false, actions)
+        PhysicsProp(o, actions)
+        Spacer(Modifier.padding(8.dp))
+    }
+}
+
+/** A locked value: lock, "set in code, line N", and a way to the code. */
+@Composable
+private fun LockedProp(o: SceneObject, key: String, label: String, actions: PropertyActions, modifier: Modifier = Modifier) {
+    val info = o.locked[key] ?: return
+    // Later group members show the banner once instead of a lock per field.
+    if (info.reason == "group") {
+        Column(modifier) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Lock, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(4.dp))
+                Text("—", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        return
+    }
+    Surface(
+        onClick = { actions.openCode(info.line) },
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Lock, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (info.reason == "name") stringResource(R.string.scene_locked_name) else stringResource(R.string.scene_locked_value, info.line),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (info.reason != "name") {
+                Text(stringResource(R.string.scene_open_code_action), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+/** A number field that writes on Done or focus loss. */
+@Composable
+private fun NumberProp(
+    o: SceneObject,
+    key: String,
+    label: String,
+    actions: PropertyActions,
+    modifier: Modifier = Modifier,
+    min: Double? = null,
+    decimals: Boolean = false,
+    fallback: Double? = null,
+) {
+    if (o.isLocked(key)) {
+        LockedProp(o, key, label, actions, modifier)
+        return
+    }
+    val current = o.num(key) ?: fallback ?: if (key == "scale") 1.0 else 0.0
+    val shown = formatNumber(current)
+    var text by remember(o.index, o.name, key, shown) { mutableStateOf(shown) }
+    var focused by remember { mutableStateOf(false) }
+    fun commit() {
+        val v = text.trim().replace(',', '.').toDoubleOrNull()
+        if (v == null || !v.isFinite()) {
+            text = shown
+            return
+        }
+        var n = if (decimals) Snap.scale(v) else round(v)
+        if (min != null && n < min) n = min
+        if (n != current) actions.set(listOf(key to SceneOps.num(n))) else text = shown
+    }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it },
+        label = { Text(label) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { commit() }),
+        modifier = modifier.fillMaxWidth().onFocusChanged {
+            if (focused && !it.isFocused) commit()
+            focused = it.isFocused
+        },
+    )
+}
+
+@Composable
+private fun TextProp(o: SceneObject, actions: PropertyActions) {
+    val label = stringResource(R.string.scene_prop_text)
+    if (o.isLocked("text")) {
+        LockedProp(o, "text", label, actions)
+        return
+    }
+    val shown = o.text("text") ?: ""
+    var text by remember(o.index, o.name, shown) { mutableStateOf(shown) }
+    var focused by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it },
+        label = { Text(label) },
+        minLines = 1,
+        maxLines = 5,
+        modifier = Modifier.fillMaxWidth().onFocusChanged {
+            if (focused && !it.isFocused && text != shown) actions.set(listOf("text" to DataValue.Str(text)))
+            focused = it.isFocused
+        },
+    )
+}
+
+@Composable
+private fun ColorProp(o: SceneObject, actions: PropertyActions) {
+    val label = stringResource(R.string.scene_prop_color)
+    if (o.isLocked("color")) {
+        LockedProp(o, "color", label, actions)
+        return
+    }
+    val c = o.color() ?: SceneColor.White
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .clickable { actions.pickColor(c) }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Text(c.hex, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(10.dp))
+        Box(
+            Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(Color(SceneColor.channel(c.r), SceneColor.channel(c.g), SceneColor.channel(c.b)))
+                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+        )
+    }
+}
+
+@Composable
+private fun PictureProp(o: SceneObject, actions: PropertyActions) {
+    val label = stringResource(R.string.scene_prop_picture)
+    if (o.isLocked("picture")) {
+        LockedProp(o, "picture", label, actions)
+        return
+    }
+    var open by remember { mutableStateOf(false) }
+    val current = o.text("picture")
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.small)
+                .clickable { open = true }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    current ?: stringResource(R.string.scene_picture_none),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(Icons.Filled.ArrowDropDown, null)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (o.kind != ObjKind.Picture) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.scene_picture_none)) }, onClick = {
+                    open = false
+                    if (current != null) actions.set(listOf("picture" to DataValue.Nil))
+                })
+            }
+            for (p in actions.pictureMenu()) {
+                DropdownMenuItem(
+                    text = { Text(p, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { Icon(icon(R.drawable.ic_image), null) },
+                    onClick = {
+                        open = false
+                        if (p != current) actions.set(listOf("picture" to DataValue.Str(p)))
+                    },
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.scene_picture_import)) },
+                leadingIcon = { Icon(icon(R.drawable.ic_download), null) },
+                onClick = {
+                    open = false
+                    actions.importPicture()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RotationProp(o: SceneObject, actions: PropertyActions) {
+    val label = stringResource(R.string.scene_prop_rotation)
+    if (o.isLocked("rotation")) {
+        LockedProp(o, "rotation", label, actions)
+        return
+    }
+    val r = o.num("rotation") ?: 0.0
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        NumberProp(o, "rotation", label, actions, Modifier.weight(1f))
+        TooltipIconButton(stringResource(R.string.scene_rotate_left), onClick = {
+            actions.set(listOf("rotation" to SceneOps.num(Snap.normalizeAngle(r - 15))))
+        }) { Icon(icon(R.drawable.ic_rotate_left), null) }
+        TooltipIconButton(stringResource(R.string.scene_rotate_right), onClick = {
+            actions.set(listOf("rotation" to SceneOps.num(Snap.normalizeAngle(r + 15))))
+        }) { Icon(icon(R.drawable.ic_rotate_right), null) }
+    }
+}
+
+@Composable
+private fun AlphaProp(o: SceneObject, actions: PropertyActions) {
+    val label = stringResource(R.string.scene_prop_alpha)
+    if (o.isLocked("alpha")) {
+        LockedProp(o, "alpha", label, actions)
+        return
+    }
+    val a = (o.num("alpha") ?: 100.0).coerceIn(0.0, 100.0)
+    var value by remember(o.index, o.name, a) { mutableFloatStateOf(a.toFloat()) }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text("${round(value).toInt()}%", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        val state = remember { SliderState(value, trackRange = 0f..100f) }
+        state.value = value
+        Slider(
+            state = state,
+            onValueChange = { value = it },
+            onValueChangeFinished = {
+                val n = round(value.toDouble())
+                if (n != a) actions.set(listOf("alpha" to SceneOps.num(n)))
+            },
+            modifier = Modifier.semantics { contentDescription = label },
+        )
+    }
+}
+
+@Composable
+private fun SwitchProp(o: SceneObject, key: String, label: String, default: Boolean, actions: PropertyActions) {
+    if (o.isLocked(key)) {
+        LockedProp(o, key, label, actions)
+        return
+    }
+    val on = o.bool(key) ?: default
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Switch(checked = on, onCheckedChange = { actions.set(listOf(key to DataValue.Bool(it))) })
+    }
+}
+
+@Composable
+private fun PhysicsProp(o: SceneObject, actions: PropertyActions) {
+    val label = stringResource(R.string.scene_prop_physics)
+    if (o.isLocked("type")) {
+        LockedProp(o, "type", label, actions)
+        return
+    }
+    val current = o.text("type")
+    val options = listOf(
+        null to stringResource(R.string.scene_physics_none),
+        "dynamic" to stringResource(R.string.scene_physics_dynamic),
+        "static" to stringResource(R.string.scene_physics_static),
+        "kinematic" to stringResource(R.string.scene_physics_kinematic),
+    )
+    Column {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.padding(2.dp))
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            options.forEachIndexed { i, (value, text) ->
+                SegmentedButton(
+                    selected = current == value,
+                    onClick = { if (current != value) actions.set(listOf("type" to (value?.let(DataValue::Str) ?: DataValue.Nil))) },
+                    shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                    icon = {},
+                    label = { Text(text, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                )
+            }
+        }
+    }
+}
+
+/** The camera's panel: X, Y, Zoom and Delete (§2.6). */
+@Composable
+fun CameraPanel(camera: CameraInfo, onSet: (List<Pair<String, DataValue>>) -> Unit, onDelete: () -> Unit, onOpenCode: (Int) -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(stringResource(R.string.scene_camera), style = MaterialTheme.typography.titleMedium)
+        if (camera.locked) {
+            Surface(onClick = { camera.line?.let(onOpenCode) }, color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
+                Text(stringResource(R.string.scene_camera_locked), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+            }
+            return@Column
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CameraNumber(stringResource(R.string.scene_prop_x), camera.x, Modifier.weight(1f)) { onSet(listOf("x" to SceneOps.num(round(it)))) }
+            CameraNumber(stringResource(R.string.scene_prop_y), camera.y, Modifier.weight(1f)) { onSet(listOf("y" to SceneOps.num(round(it)))) }
+        }
+        CameraNumber(stringResource(R.string.scene_prop_zoom), camera.zoom, Modifier) {
+            if (it > 0) onSet(listOf("zoom" to SceneOps.num(round(it * 100) / 100)))
+        }
+        OutlinedButton(onClick = onDelete) { Text(stringResource(R.string.scene_camera_delete)) }
+    }
+}
+
+@Composable
+private fun CameraNumber(label: String, value: Double, modifier: Modifier, onCommit: (Double) -> Unit) {
+    val shown = formatNumber(value)
+    var text by remember(shown) { mutableStateOf(shown) }
+    var focused by remember { mutableStateOf(false) }
+    fun commit() {
+        val v = text.trim().replace(',', '.').toDoubleOrNull()
+        if (v == null || !v.isFinite() || formatNumber(v) == shown) text = shown else onCommit(v)
+    }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it },
+        label = { Text(label) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { commit() }),
+        modifier = modifier.fillMaxWidth().onFocusChanged {
+            if (focused && !it.isFocused) commit()
+            focused = it.isFocused
+        },
+    )
+    LaunchedEffect(shown) { text = shown }
+}

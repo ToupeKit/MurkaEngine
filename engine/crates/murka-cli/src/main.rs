@@ -12,6 +12,7 @@ mod export;
 mod gpu;
 mod host;
 mod input_file;
+mod scene;
 mod window;
 
 use std::ffi::OsString;
@@ -40,7 +41,7 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
 /// Exit code of `--screenshot` when no OpenGL context can be made (tests skip on it).
-const EXIT_NO_GL: u8 = 3;
+pub(crate) const EXIT_NO_GL: u8 = 3;
 
 const USAGE: &str = "\
 Usage:
@@ -110,6 +111,17 @@ Usage:
                                make a keystore with one signing key (alias 'game',
                                password asked twice, or MURKA_KEYSTORE_PASSWORD);
                                back it up and never share it
+  murka scene [--op OP [--write]] [--uses NAME] <game_dir> <Scene>
+                               print the scene editor's reading of a scene (its
+                               script's create lines) as JSON; --op runs an edit
+                               written in the data syntax ({op: \"set\", index: 0,
+                               name: \"Cat\", props: {x: 10}}) and prints the new
+                               texts (--write also writes them); --uses lists
+                               where the scripts use an object name
+  murka scene --screenshot OUT.png [--view CX,CY,S] [--size WxH] <game_dir> <Scene>
+                               draw the scene editor's preview offscreen (view
+                               center CX,CY in game pixels, S screen pixels per
+                               game pixel; default: the start camera)
   murka --version              print the version
   murka --help                 print this help";
 
@@ -128,6 +140,7 @@ enum Command {
     },
     Export(export::ExportOptions),
     Keygen(export::KeygenOptions),
+    Scene(scene::SceneOptions),
 }
 
 /// `murka run` options.
@@ -267,7 +280,7 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
 }
 
 /// `720x1280` → (720, 1280); both at least 1 and at most 16384.
-fn parse_size(text: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_size(text: &str) -> Option<(u32, u32)> {
     let (w, h) = text.split_once(['x', 'X'])?;
     let (w, h) = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
     let ok = |v: u32| (1..=16_384).contains(&v);
@@ -290,6 +303,7 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
         "script" => return parse_script_args(&args[1..]),
         "export" => return export::parse_export_args(&args[1..]).map(Command::Export),
         "keygen" => return export::parse_keygen_args(&args[1..]).map(Command::Keygen),
+        "scene" => return scene::parse_scene_args(&args[1..]).map(Command::Scene),
         other => return Err(format!("unknown command '{other}'")),
     };
     match &args[1..] {
@@ -812,7 +826,7 @@ fn run_screenshot(o: &RunOptions, out: &Path) -> ExitCode {
 }
 
 /// Writes RGBA8 rows (from the top) as a PNG file.
-fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
+pub(crate) fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
     if pixels.len() != (width as usize) * (height as usize) * 4 {
         return Err("no picture was rendered".to_owned());
     }
@@ -927,6 +941,7 @@ fn main() -> ExitCode {
         Ok(Command::Check(dir)) => check_game(&dir),
         Ok(Command::Export(options)) => export::export(&options),
         Ok(Command::Keygen(options)) => export::keygen(&options),
+        Ok(Command::Scene(options)) => scene::run_scene(&options),
         Err(message) => {
             eprintln!("murka: {message}\n\n{USAGE}");
             // 2 is the conventional exit code for command-line usage errors.

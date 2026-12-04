@@ -516,6 +516,10 @@ pub struct Vm<H> {
     ticks: u32,
     /// Warnings of the modules compiled so far, until the host takes them.
     warnings: Vec<Diagnostic>,
+    /// Bare names whose reads compiles record ([`Vm::watch_names`], editor tools).
+    name_watch: Option<std::collections::HashSet<String>>,
+    /// The recorded reads, by source, until the host takes them.
+    name_uses: Vec<(crate::source::SourceId, crate::compiler::NameUse)>,
     /// State of the `random` module's generator (SplitMix64).
     pub(crate) rng_state: u64,
 }
@@ -580,6 +584,8 @@ impl<H> Vm<H> {
             deadline: None,
             ticks: config.timeout_check_interval.max(1),
             warnings: Vec::new(),
+            name_watch: None,
+            name_uses: Vec::new(),
             rng_state: config.random_seed.unwrap_or_else(clock_seed),
         };
         for b in 0u8..128 {
@@ -675,6 +681,19 @@ impl<H> Vm<H> {
     /// Compile warnings of the modules loaded since the last call.
     pub fn take_warnings(&mut self) -> Vec<Diagnostic> {
         std::mem::take(&mut self.warnings)
+    }
+
+    /// Makes later compiles record every read of a bare name in `names` with what it means
+    /// there ([`crate::compile_watching`]); `None` stops it. For editor tools (renaming an
+    /// object, `docs/scene-editor.md` §4.7); games never set it.
+    pub fn watch_names(&mut self, names: Option<std::collections::HashSet<String>>) {
+        self.name_watch = names;
+    }
+
+    /// The reads recorded since the last call (see [`Vm::watch_names`]), with the source
+    /// of each, in compile order. Also for modules that did not compile.
+    pub fn take_name_uses(&mut self) -> Vec<(crate::source::SourceId, crate::compiler::NameUse)> {
+        std::mem::take(&mut self.name_uses)
     }
 
     /// The prelude names, in the order the compiler must use, with the classes marked, and
@@ -1716,6 +1735,13 @@ impl<H> Vm<H> {
     fn native_arity_error(&self, id: NativeId, message: String, argc: usize) -> String {
         let Some(doc) = self.native_doc(id) else {
             return message;
+        };
+        // A call with several forms names their counts ("takes 4 or 6 arguments").
+        let message = match (doc.arg_counts(), self.natives.get(id.0 as usize)) {
+            (Some(counts), Some(entry)) => {
+                crate::docs::wrong_count_message(&entry.name, &counts, argc)
+            }
+            _ => message,
         };
         let too_many = self
             .natives

@@ -895,6 +895,7 @@ dependencies = [
  "murka-core",
  "murka-lang",
  "murka-render",
+ "png",
 ]
 
 [[package]]

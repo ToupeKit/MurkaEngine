@@ -99,10 +99,49 @@ pub struct LiteralArgCheck {
     /// The literal's text → the error message and the hint lines shown after the call's
     /// usage, or `None` when the value is fine.
     pub check: Rc<LiteralCheckFn>,
+    /// Checks every literal argument of the call, of any kind: (argument number from 1,
+    /// the literal) → the error message and hint lines (`create.Picture("A", 0, 0, 5)`:
+    /// the path must be a text).
+    pub typed: Option<Rc<TypedLiteralFn>>,
 }
 
 /// See [`LiteralArgCheck::check`].
 pub type LiteralCheckFn = dyn Fn(&str) -> Option<(String, Vec<String>)>;
+
+/// See [`LiteralArgCheck::typed`].
+pub type TypedLiteralFn = dyn Fn(usize, &LiteralValue<'_>) -> Option<(String, Vec<String>)>;
+
+/// A literal argument written in the code (`-10` counts as a number literal).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LiteralValue<'a> {
+    Str(&'a str),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Nil,
+}
+
+impl LiteralValue<'_> {
+    /// The type name as run-time errors say it (`int`, `string`).
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            LiteralValue::Str(_) => "string",
+            LiteralValue::Int(_) => "int",
+            LiteralValue::Float(_) => "float",
+            LiteralValue::Bool(_) => "bool",
+            LiteralValue::Nil => "nil",
+        }
+    }
+
+    /// The number, for number literals.
+    pub fn number(&self) -> Option<f64> {
+        match *self {
+            LiteralValue::Int(i) => Some(i as f64),
+            LiteralValue::Float(f) => Some(f),
+            _ => None,
+        }
+    }
+}
 
 impl LiteralArgCheck {
     pub fn new(
@@ -114,6 +153,18 @@ impl LiteralArgCheck {
             rest: false,
             lists: false,
             check: Rc::new(check),
+            typed: None,
+        }
+    }
+
+    /// Also checks every literal argument with `typed` (see [`LiteralArgCheck::typed`]).
+    pub fn with_typed(
+        self,
+        typed: impl Fn(usize, &LiteralValue<'_>) -> Option<(String, Vec<String>)> + 'static,
+    ) -> Self {
+        LiteralArgCheck {
+            typed: Some(Rc::new(typed)),
+            ..self
         }
     }
 

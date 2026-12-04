@@ -7,8 +7,8 @@
 use std::rc::Rc;
 
 use murka_lang::{
-    FiberOwner, FiberResult, LiteralArgCheck, LockType, NativeClassDesc, NativeHandle, NativeHooks,
-    NativeRef, RuntimeError, Value, Vm,
+    FiberOwner, FiberResult, LiteralArgCheck, LiteralValue, LockType, NativeClassDesc,
+    NativeHandle, NativeHooks, NativeRef, RuntimeError, Value, Vm,
 };
 
 use super::objects::{
@@ -22,7 +22,7 @@ use super::values::{
 use super::{Tween, TweenTarget, callback};
 use crate::classdb::{ClassId, ClassKind, ClassRegistry, PropValue, ResKind};
 use crate::draw::{DrawCmd, DrawColor};
-use crate::engine::{EngineError, World};
+use crate::engine::{EngineError, PictureError, World};
 use crate::node::{NodeKind, Shape};
 use crate::tree::{NodeId, PropertyError};
 use crate::value::{Color, DataValue};
@@ -279,16 +279,21 @@ fn check_shape_name(vm: &mut Vm<World>, shape: &str) -> Result<(), RuntimeError>
 }
 
 /// The `create` members that a project class of the same name makes unclear.
-pub(crate) const CREATE_KINDS: &[&str] = &["Square", "Circle", "Text"];
+pub(crate) const CREATE_KINDS: &[&str] = &["Square", "Circle", "Text", "Picture"];
 
 /// The message for `create.Square(...)` when the project has a class `Square` (a compile
 /// error, and the run-time error for cases the compiler cannot see).
 pub(crate) fn shape_clash(kind: &str) -> String {
-    if kind == "Text" {
+    if kind == "Text" || kind == "Picture" {
+        let what = if kind == "Text" {
+            "text objects"
+        } else {
+            "pictures"
+        };
         format!(
             "'{kind}' is both an engine object kind and your class: write \
-             create.class.{kind}(...) for your class, or rename the class to make text \
-             objects with create.{kind}(...)"
+             create.class.{kind}(...) for your class, or rename the class to make {what} \
+             with create.{kind}(...)"
         )
     } else {
         format!(
@@ -327,6 +332,96 @@ fn create_text(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Valu
         .create_text(&name, x, y, scale, color, &shown)
         .map_err(engine_error)?;
     object_value(vm, w, id)
+}
+
+/// `create.Picture(name, x, y, path [, width, height])` (`engine-api.md` §22.10): an object
+/// with the picture as its texture and no shape; without width and height it has the
+/// picture's size.
+fn create_picture(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "create")?;
+    check_shape_name(vm, "Picture")?;
+    // args[0] is the module.
+    let given = args.len().saturating_sub(1);
+    if given != 4 && given != 6 {
+        return Err(err(murka_lang::docs::wrong_count_message(
+            "create.Picture",
+            &[4, 6],
+            given,
+        ))
+        .with_usage());
+    }
+    let (name, x, y) = shape_args(vm, args)?;
+    let path = match vm.as_str(args[4]) {
+        Some(text) => {
+            let text = text.to_owned();
+            picture_file(w.vfs(), &text)
+                .map_err(|(message, hints)| err(message).with_usage().with_hints(hints))?
+        }
+        None => match objects::texture_arg(vm, w, args[4]) {
+            Ok(Some(path)) if !args[4].is_nil() => path,
+            _ => {
+                return Err(RuntimeError::bad_argument(
+                    4,
+                    "the picture's file in quotes",
+                    vm.type_name(args[4]),
+                ));
+            }
+        },
+    };
+    let size = if given == 6 {
+        let mut size = [0.0; 2];
+        for (slot, i) in size.iter_mut().zip([5, 6]) {
+            let got = match args[i] {
+                Value::Int(n) => (n as f64, n.to_string()),
+                Value::Float(f) => (f, murka_lang::value::format_float(f)),
+                other => (f64::NAN, vm.type_name(other).to_owned()),
+            };
+            if !(got.0 > 0.0 && got.0.is_finite()) {
+                return Err(RuntimeError::bad_argument(i, "a number above 0", &got.1));
+            }
+            *slot = got.0;
+        }
+        Some(size)
+    } else {
+        None
+    };
+    let id = w
+        .create_picture(&name, x, y, &path, size)
+        .map_err(|e| match e {
+            PictureError::Engine(e) => engine_error(e),
+            PictureError::Picture(message) => err(message).with_usage(),
+        })?;
+    object_value(vm, w, id)
+}
+
+/// The picture file `text` names for `create.Picture`, or why it is none: the message and
+/// the hint lines under the call's usage (also used by `murka check` for literal paths).
+pub(crate) fn picture_file(vfs: &dyn Vfs, text: &str) -> Result<ResPath, (String, Vec<String>)> {
+    project_file(vfs, text, ResKind::Texture, "create.Picture")
+}
+
+/// Under a missing picture of `create.Picture`.
+const PICTURE_PATH_NOTE: &str = "note: paths start at the project folder";
+
+/// "did you mean 'pictures/cat.png'?": a picture of the project with the same file name in
+/// another folder, or the same path in another case.
+fn similar_picture(vfs: &dyn Vfs, text: &str) -> Option<String> {
+    let wanted = text.to_lowercase();
+    let wanted_name = wanted.rsplit('/').next().unwrap_or(&wanted).to_owned();
+    let pictures = super::loader::list_files(vfs, ResKind::Texture.extensions());
+    let same_path = pictures
+        .iter()
+        .find(|p| p.as_str().to_lowercase() == wanted);
+    let same_name = || {
+        pictures
+            .iter()
+            .find(|p| p.file_name().to_lowercase() == wanted_name)
+    };
+    same_path.or_else(same_name).map(|p| p.as_str().to_owned())
 }
 
 /// `create.Player(...)`: the class `Player` (`engine-api.md` §6.1).
@@ -529,6 +624,17 @@ pub(crate) fn project_file(
         ));
     }
     if !vfs.exists(&path) {
+        if what == "create.Picture" {
+            let mut hints: Vec<String> = similar_picture(vfs, text)
+                .into_iter()
+                .map(|p| format!("did you mean '{p}'?"))
+                .collect();
+            hints.push(PICTURE_PATH_NOTE.to_owned());
+            return Err((
+                format!("there is no picture '{text}' in the project"),
+                hints,
+            ));
+        }
         return Err((
             format!("there is no file '{text}' in the project"),
             vec![PATH_NOTE.to_owned()],
@@ -554,6 +660,12 @@ pub(crate) fn literal_path_checks(vfs: Rc<dyn Vfs>) -> Vec<(String, LiteralArgCh
         (call.to_owned(), check)
     })
     .collect();
+    // `create.Picture("Cat", 0, 0, "cat.png" [, width, height])`: the path is a picture of
+    // the project, written in quotes; width and height are numbers above 0.
+    let pictures = Rc::clone(&vfs);
+    let check = LiteralArgCheck::new(4, move |text| picture_file(pictures.as_ref(), text).err())
+        .with_typed(picture_literal_problem);
+    checks.push(("create.Picture".to_owned(), check));
     // `create.Animation("Run", "cat1.png", "cat2.png")`: every frame after the name, also
     // inside a list (`create.Animation("Run", ["cat1.png", "cat2.png"])`).
     let frames = Rc::clone(&vfs);
@@ -569,6 +681,42 @@ pub(crate) fn literal_path_checks(vfs: Rc<dyn Vfs>) -> Vec<(String, LiteralArgCh
     });
     checks.push(("audio.play".to_owned(), check));
     checks
+}
+
+/// A literal argument of `create.Picture` that can never work (`murka check`): a path that
+/// is not a text, a width or height that is not a number above 0.
+fn picture_literal_problem(
+    arg: usize,
+    literal: &LiteralValue<'_>,
+) -> Option<(String, Vec<String>)> {
+    match arg {
+        4 if !matches!(literal, LiteralValue::Str(_)) => Some((
+            format!(
+                "argument 4 (path) of create.Picture() must be the picture's file in quotes, \
+                 got {}",
+                literal.type_name()
+            ),
+            Vec::new(),
+        )),
+        5 | 6 => {
+            let got = match *literal {
+                LiteralValue::Int(n) if n > 0 => return None,
+                LiteralValue::Float(f) if f > 0.0 => return None,
+                LiteralValue::Int(n) => n.to_string(),
+                LiteralValue::Float(f) => murka_lang::value::format_float(f),
+                other => other.type_name().to_owned(),
+            };
+            let param = if arg == 5 { "width" } else { "height" };
+            Some((
+                format!(
+                    "argument {arg} ({param}) of create.Picture() must be a number above 0, \
+                     got {got}"
+                ),
+                Vec::new(),
+            ))
+        }
+        _ => None,
+    }
 }
 
 fn load_texture(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
@@ -1574,6 +1722,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         .method("Square", 5, Some(5), create_square)
         .method("Circle", 4, Some(4), create_circle)
         .method("Text", 6, Some(6), create_text)
+        .method("Picture", 4, Some(6), create_picture)
         .method("Animation", 2, None, super::anim::create_animation)
         .method("Scene", 1, Some(1), |_, _, _| {
             Err(removed(

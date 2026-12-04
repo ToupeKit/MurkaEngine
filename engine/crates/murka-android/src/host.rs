@@ -92,6 +92,9 @@ pub struct Host {
     player: Player,
     started: bool,
     stopped: bool,
+    /// Editor run (set by the editor through the activity's intent only): Back leaves the
+    /// game when it has no `func back()`.
+    editor_run: bool,
     paused: bool,
     has_surface: bool,
     clock: FrameClock,
@@ -128,6 +131,7 @@ impl Host {
             player,
             started: false,
             stopped: false,
+            editor_run: config.editor_run,
             paused: false,
             has_surface: false,
             clock: FrameClock::default(),
@@ -295,10 +299,15 @@ impl Host {
     /// frame (`input(event)` and `func back()`); the game never ends by itself (it calls
     /// `game.exit`), and this returns `true` so the system does not finish the activity.
     /// Without a running game (not started yet, or stopped by an error) it returns `false`
-    /// and the activity closes at once.
+    /// and the activity closes at once. Editor runs (`editor_run`) also return `false` when
+    /// the game defines no `func back()` (decided per press: a scene change may change it),
+    /// so Back returns to the editor; exported games never do this.
     pub fn back(&mut self) -> bool {
         self.check_thread();
         if !self.started || self.stopped {
+            return false;
+        }
+        if self.editor_run && !self.player.game().has_back_handler() {
             return false;
         }
         self.player.key(KEY_BACK);
@@ -546,6 +555,30 @@ mod tests {
         let (mut h, _) = host("func (\n", true);
         h.surface_changed(720, 1280);
         assert!(!h.back());
+    }
+
+    #[test]
+    fn editor_run_back_leaves_without_back_handler() {
+        // Editor run, no func back(): Back returns to the editor.
+        let (mut h, _) = host("print(1)\n", true);
+        h.surface_changed(720, 1280);
+        assert!(!h.back());
+        // A function that is not the `back` handler does not count (nor a key read).
+        let (mut h, _) = host(
+            "func input(event)\n    if event.key == \"back\" then\n        print(1)\n    end\nend\nfunc goBack()\nend\n",
+            true,
+        );
+        h.surface_changed(720, 1280);
+        assert!(!h.back());
+        // Editor run with func back(): the game owns Back.
+        let (mut h, _) = host("func back()\n    print(1)\nend\n", true);
+        h.surface_changed(720, 1280);
+        assert!(h.back());
+        assert_eq!(h.draw_frame(Instant::now()), FrameStatus::Running);
+        // Exported game (no editor_run) never leaves by itself.
+        let (mut h, _) = host("print(1)\n", false);
+        h.surface_changed(720, 1280);
+        assert!(h.back());
     }
 
     #[test]

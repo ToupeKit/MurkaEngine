@@ -131,6 +131,9 @@ key" (.jks / .keystore) or "Reset own key" (debug key), Cancel / Export APK.
   from the run mirror, synced right before). A script error stops the game and shows the error
   screen (message, file and line, hints, call trace, "Back to editor"); back in the editor the
   file opens at that line with an error marker, and a snackbar offers the console.
+  **Back** (button or gesture) during a run returns to the editor when the game has no
+  `func back()` (checked at each press; a game that only reads key "back" in `input(event)`
+  does not count); with one, the game owns Back. Exported games are not affected.
 - **Console:** a bottom sheet (button under the editor) with the `print()` output and the
   engine's messages of the last run, kept after the game closes and across app restarts
   (until the next run or "Clear"); "Copy" copies it; a tap on a `file:line` message jumps
@@ -145,6 +148,18 @@ key" (.jks / .keystore) or "Reset own key" (debug key), Cancel / Export APK.
   **Scroll** (shows "not available yet"). Properties panel, undo/redo, zoom, grid with snapping,
   copy/paste/delete, move/rotate/resize handles.
 - Scene editor and collision editor are **always landscape**; other screens follow the device.
+- **Design: `docs/scene-editor.md`** (architect, 2026-12-03; user decisions 50a, 51a, 52a, 53a,
+  54a, 55a + Layers panel, 56a, 57a, 58b, 59b, 60a in its §14): what code the editor reads and
+  writes, safe text edits in Rust with verification, preview drawn by the Rust renderer in a
+  `GLSurfaceView`, `create.Picture`, gestures/handles/snapping, properties panel, Layers panel
+  (draw order = order of the create lines), name groups on paste, rename across scripts, scenes
+  in the drawer, step plan S1–S7.
+- **Built (M14 phase 2):** the scene editor screen (`ui/scene/`): top bar (back, scene picker with
+  the main scene starred, Layers, undo/redo, snap, grid menu, errors, code, save, run), GL preview
+  with a Compose overlay, "+ Add" menu, floating toolbar (copy, paste, delete, forward, backward,
+  open in code), properties panel, Layers panel, color/rename/delete dialogs; a **Scenes** section
+  at the top of the drawer (tap opens, menu: Set as main, Open script; New scene). Differences
+  from the design: `docs/scene-editor.md` §15.
 
 ## Collision editor (M14.1)
 
