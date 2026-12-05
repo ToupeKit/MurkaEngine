@@ -1,6 +1,6 @@
 //! `murka`, the desktop runner: runs games in a window (`run`), checks projects (`check`),
-//! runs standalone MurkaPL files (`script`) and builds game APKs (`export`, `keygen`,
-//! [`export`]). See `docs/ARCHITECTURE.md` §14.
+//! runs standalone MurkaPL files (`script`) and builds and checks game APKs (`export`,
+//! `keygen`, `apk-check`: [`export`]). See `docs/ARCHITECTURE.md` §14.
 //!
 //! `script` works (with imports, relative to a project root), `check` checks a project,
 //! `run` opens a window ([`window`]), `run --headless` runs a game without a window or GL,
@@ -97,21 +97,46 @@ Usage:
                                every script in the root is indexed (globals and classes
                                of files that are not imported); wait(seconds)
                                really sleeps
-  murka export [--package ID] [--keystore FILE [--alias NAME]] <game_dir>
-                               check the game, then build an Android APK of it with
-                               this machine's Android SDK, NDK and Rust (through
-                               android/gradlew) into <game_dir>/export/
-                               <name>-<version>[-debug].apk; the package name is
-                               `package` of project.mproj unless --package (like
-                               com.yourname.catgame); without --keystore a debug
-                               APK (debug key, for testing), with it a release APK
-                               signed with that key (passwords are asked, or read
+  murka export [--aab] [--package ID] [--keystore FILE [--alias NAME]]
+               [--abi arm64-v8a|armeabi-v7a|both] [--template APK|KIT] [--libs APK|DIR]
+               [--out FILE] <game_dir>
+                               check the game, then build a signed Android APK of it
+                               (no JDK or Android SDK tools needed) into
+                               <game_dir>/export/<name>-<version>[-debug].apk (or
+                               --out); the package name is `package` of
+                               project.mproj unless --package (like
+                               com.yourname.catgame); --abi: the engine builds to
+                               ship (default both); --template: the player template
+                               (default: android/player's template build, made once
+                               with Gradle when missing); --libs: an APK holding
+                               lib/<abi>/libmurka.so (like the editor's) or a folder
+                               with <abi>/libmurka.so (default: player-core's
+                               cargo-ndk output); without --keystore the APK is
+                               signed with the default test key
+                               (~/.android/debug.keystore, or one MurkaEngine makes),
+                               with it by your key (passwords are asked, or read
                                from MURKA_KEYSTORE_PASSWORD / MURKA_KEY_PASSWORD;
-                               --alias: the key's name if the keystore has several)
-  murka keygen [--alias NAME] [--name TEXT] <file.jks>
-                               make a keystore with one signing key (alias 'game',
-                               password asked twice, or MURKA_KEYSTORE_PASSWORD);
-                               back it up and never share it
+                               --alias: the key's name if the keystore has several);
+                               --aab: an Android App Bundle for Google Play instead
+                               (<name>-<version>[-debug].aab, JAR-signed with your
+                               upload key; --template is then the AAB kit, default
+                               android/player's aabKit build, made once with Gradle)
+  murka keygen [--alias NAME] [--name TEXT] <file.p12>
+                               make a PKCS#12 keystore with one RSA 2048 signing key
+                               (alias 'game', valid 10000 days, password asked twice
+                               or MURKA_KEYSTORE_PASSWORD); back it up and never
+                               share it
+  murka apk-check [--template] <file.apk>
+                               show an APK's package, version, label, ABIs, check the
+                               alignment of every entry and its v2/v3 signature; with
+                               --template check a player template instead (unsigned,
+                               no libraries, no game, icon layers present); exit code
+                               1 on any problem
+  murka aab-check [--kit] <file.aab>
+                               show an app bundle's package, version, label, ABIs,
+                               check its entries, game index and JAR signature; with
+                               --kit check an AAB kit instead (unsigned, no
+                               libraries, no game); exit code 1 on any problem
   murka scene [--op OP [--write]] [--uses NAME] <game_dir> <Scene>
                                print the scene editor's reading of a scene (its
                                script's create lines) as JSON; --op runs an edit
@@ -149,6 +174,8 @@ enum Command {
     },
     Export(export::ExportOptions),
     Keygen(export::KeygenOptions),
+    ApkCheck(export::ApkCheckOptions),
+    AabCheck(export::AabCheckOptions),
     Scene(scene::SceneOptions),
     Collision(collision::CollisionOptions),
 }
@@ -313,6 +340,8 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
         "script" => return parse_script_args(&args[1..]),
         "export" => return export::parse_export_args(&args[1..]).map(Command::Export),
         "keygen" => return export::parse_keygen_args(&args[1..]).map(Command::Keygen),
+        "apk-check" => return export::parse_apk_check_args(&args[1..]).map(Command::ApkCheck),
+        "aab-check" => return export::parse_aab_check_args(&args[1..]).map(Command::AabCheck),
         "scene" => return scene::parse_scene_args(&args[1..]).map(Command::Scene),
         "collision" => {
             return collision::parse_collision_args(&args[1..]).map(Command::Collision);
@@ -954,6 +983,8 @@ fn main() -> ExitCode {
         Ok(Command::Check(dir)) => check_game(&dir),
         Ok(Command::Export(options)) => export::export(&options),
         Ok(Command::Keygen(options)) => export::keygen(&options),
+        Ok(Command::ApkCheck(options)) => export::apk_check(&options),
+        Ok(Command::AabCheck(options)) => export::aab_check(&options),
         Ok(Command::Scene(options)) => scene::run_scene(&options),
         Ok(Command::Collision(options)) => collision::run_collision(&options),
         Err(message) => {

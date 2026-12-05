@@ -19,6 +19,8 @@ murka-runtime.workspace = true
 murka-core.workspace = true
 murka-audio.workspace = true
 murka-render.workspace = true
+# `murka export`, `keygen`, `apk-check` (docs/export.md §12).
+murka-export.workspace = true
 glow.workspace = true
 png.workspace = true
 winit.workspace = true

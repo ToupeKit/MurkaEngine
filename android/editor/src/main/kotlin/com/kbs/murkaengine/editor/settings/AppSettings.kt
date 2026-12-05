@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.kbs.murkaengine.editor.export.AbiChoice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -86,6 +87,31 @@ class SettingsRepository(private val context: Context) {
             sceneSnap = p[snapKey] ?: true,
             sceneGridSize = p[gridSizeKey]?.takeIf { it in AppSettings.GRID_SIZES } ?: 32,
         )
+    }
+
+    // ---- export (docs/export.md §11.2, §13.3) --------------------------------------------------
+
+    private val exportAbiKey = stringPreferencesKey("exportAbi")
+
+    private fun exportKeyKey(projectId: String) = stringPreferencesKey("exportKey:$projectId")
+
+    /** The ABI choice of the last export (for every project); null before the first one. */
+    val exportAbi: Flow<AbiChoice?> = context.settingsStore.data.map { AbiChoice.fromName(it[exportAbiKey]) }
+
+    suspend fun setExportAbi(choice: AbiChoice) {
+        context.settingsStore.edit { it[exportAbiKey] = choice.name }
+    }
+
+    /**
+     * The key a project is signed with (a KeyRegistry id), or null for the default key. Kept
+     * in the editor, not in the project: the project must not depend on one phone.
+     */
+    fun exportKey(projectId: String): Flow<String?> = context.settingsStore.data.map { it[exportKeyKey(projectId)] }
+
+    suspend fun setExportKey(projectId: String, keyId: String?) {
+        context.settingsStore.edit {
+            if (keyId == null) it.remove(exportKeyKey(projectId)) else it[exportKeyKey(projectId)] = keyId
+        }
     }
 
     suspend fun setSeed(seed: SeedColor) {

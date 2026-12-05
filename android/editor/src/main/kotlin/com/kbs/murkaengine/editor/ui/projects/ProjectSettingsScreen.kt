@@ -37,9 +37,11 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -63,6 +65,8 @@ import com.kbs.murkaengine.editor.ui.components.FormColumn
 import com.kbs.murkaengine.editor.ui.components.Placeholder
 import com.kbs.murkaengine.editor.ui.components.ScreenScaffold
 import com.kbs.murkaengine.editor.ui.components.icon
+import com.kbs.murkaengine.editor.export.ExportFormat
+import com.kbs.murkaengine.editor.ui.export.ExportApkFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -133,9 +137,9 @@ fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: Str
     val codeValid = codeValue != null && codeValue in 1..MAX_VERSION_CODE
 
     /** Applies the valid fields to the manifest and writes it (in the app scope, so leaving the screen never loses it). */
-    fun save() {
-        val d = doc ?: return
-        if (entry == null) return
+    fun save(): Job? {
+        val d = doc ?: return null
+        if (entry == null) return null
         if (nameValid) d["name"] = DataValue.Str(name.trim())
         if (packageValid) d["package"] = DataValue.Str(packageName)
         if (versionValid) d["version"] = DataValue.Str(version.trim())
@@ -143,10 +147,18 @@ fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: Str
         if (FpsSlider.fpsAt(fpsPosition) != d.fpsLimit) d.setFpsLimit(FpsSlider.fpsAt(fpsPosition))
         if (orientation != d.orientation) d.setOrientation(orientation)
         val text = d.text
-        app.appScope.launch {
+        return app.appScope.launch {
             runCatching { app.projects.writeManifest(entry, MprojDocument.parse(text)) }
                 .onFailure { snackbar.showSnackbar(it.message ?: "") }
         }
+    }
+
+    /** Writes a waiting save now (before an export reads the manifest). */
+    suspend fun flushSave() {
+        val waiting = pendingSave ?: return
+        waiting.cancel()
+        pendingSave = null
+        save()?.join()
     }
 
     fun edited() {
@@ -198,6 +210,21 @@ fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: Str
                 iconBitmap = null
             }.onFailure { snackbar.showSnackbar(it.message ?: "") }
         }
+    }
+
+    val showMessage: (String) -> Unit = { text -> scope.launch { snackbar.showSnackbar(text) } }
+    // The open export dialog: ExportFormat's name (APK or AAB), null when closed.
+    var exportDialog by rememberSaveable { mutableStateOf<String?>(null) }
+    val exportZip = rememberProjectZipExporter(app, showMessage)
+    if (entry != null) {
+        ExportApkFlow(
+            app = app,
+            nav = nav,
+            projectId = projectId,
+            dialogFormat = ExportFormat.fromName(exportDialog),
+            onDialogFormatChange = { exportDialog = it?.name },
+            onMessage = showMessage,
+        )
     }
 
     ScreenScaffold(
@@ -325,9 +352,53 @@ fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: Str
                     )
                 }
                 FieldCard(stringResource(R.string.project_export), icon(R.drawable.ic_download)) {
+                    fun openExport(format: ExportFormat) {
+                        scope.launch {
+                            flushSave()
+                            exportDialog = format.name
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilledTonalButton(
+                            onClick = { openExport(ExportFormat.Apk) },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(icon(R.drawable.ic_android), null, Modifier.size(18.dp))
+                            Spacer(Modifier.size(8.dp))
+                            Text(stringResource(R.string.export_apk_button), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        FilledTonalButton(
+                            onClick = { openExport(ExportFormat.Aab) },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(icon(R.drawable.ic_upload), null, Modifier.size(18.dp))
+                            Spacer(Modifier.size(8.dp))
+                            Text(stringResource(R.string.export_aab_button), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                flushSave()
+                                exportZip(projectId)
+                            }
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(icon(R.drawable.ic_archive), null, Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text(stringResource(R.string.export_zip_button))
+                    }
                     Text(
-                        stringResource(R.string.project_export_later),
-                        style = MaterialTheme.typography.bodyMedium,
+                        listOf(
+                            stringResource(R.string.export_apk_hint),
+                            stringResource(R.string.export_aab_hint),
+                            stringResource(R.string.export_zip_hint),
+                        ).joinToString(" "),
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

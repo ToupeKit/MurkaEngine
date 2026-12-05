@@ -16,7 +16,9 @@ class Cat
 
     func ready()
         body.canRotate = false
-        body.friction = 0       # slides along the walls instead of sticking to them
+        # body.friction stays at its default: it stops the cat when a rock knocks it aside
+        # (with 0 it slid on until a wall). move never presses into walls, so it does not
+        # stick to them either way.
     end
 
     func physicsUpdate(dt)
@@ -44,6 +46,10 @@ class Fish
     size = 60, 35
     texture = load.texture("pictures/fish.png")
     gravity = 25                # falls slowly
+    # A fish is picked up, not bumped into: a sensor touches the cat (collision runs) but
+    # never pushes it, so catching a fish does not knock the cat aside or slow its jump.
+    # It still falls, through the ground, so the ground removes it (below).
+    body.sensor = true
 end
 
 class Rock

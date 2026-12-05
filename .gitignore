@@ -9,6 +9,8 @@ local.properties
 *.apk
 # APKs made by `murka export` inside a game folder
 export/
+# ...but not the editor's Kotlin packages named `export`
+!/android/*/src/**/export/
 *.aab
 *.idsig
 captures/

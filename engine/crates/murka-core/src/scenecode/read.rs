@@ -186,7 +186,7 @@ pub struct Object {
     pub attached: Vec<Attached>,
     /// Panel values with their sources (keys: `x`, `y`, `width`, `height`, `radius`,
     /// `scale`, `text`, `color`, `picture`, `rotation`, `alpha`, `visible`, `flipX`,
-    /// `type`, `fixed`, `collision`).
+    /// `type`, `fixed`, `collision`, `sensor`).
     pub values: BTreeMap<&'static str, (Value, Source)>,
     /// Objects with this literal name in the scene script (shown and hidden).
     pub group: usize,
@@ -644,6 +644,7 @@ fn panel_keys(prop: &str, kind: Kind) -> &'static [&'static str] {
         "fixed" => &["fixed"],
         // The Collision choice (`docs/collision-editor.md` §6): both lines set it.
         "collision" | "body.shape" => &["collision"],
+        "body.sensor" => &["sensor"],
         _ => &[],
     }
 }
@@ -651,7 +652,10 @@ fn panel_keys(prop: &str, kind: Kind) -> &'static [&'static str] {
 /// True if `key` of an object of `kind` lives in a property line (not in the create call).
 pub(crate) fn is_line_value(kind: Kind, key: &str) -> bool {
     match (kind, key) {
-        (_, "rotation" | "alpha" | "visible" | "flipX" | "type" | "fixed" | "collision") => true,
+        (
+            _,
+            "rotation" | "alpha" | "visible" | "flipX" | "type" | "fixed" | "collision" | "sensor",
+        ) => true,
         (Kind::Text, "color" | "text" | "scale") => false,
         (Kind::Picture, "picture" | "width" | "height") => false,
         (Kind::Square, "width" | "height") => false,
@@ -674,6 +678,7 @@ pub(crate) fn default_value(key: &str) -> Option<Lit> {
         "fixed" => Lit::Bool(false),
         // Automatic (`body.shape = "auto"`).
         "collision" => Lit::Nil,
+        "sensor" => Lit::Bool(false),
         "color" => Lit::Color(Color::WHITE, ColorForm::Rgb),
         "scale" => Lit::Num(1.0),
         _ => return None,
@@ -703,6 +708,7 @@ pub(crate) fn panel_keys_of(kind: Kind, base: &str) -> Vec<&'static str> {
         "type",
         "fixed",
         "collision",
+        "sensor",
     ]);
     keys
 }

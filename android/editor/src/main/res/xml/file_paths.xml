@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files the editor shares through its FileProvider: exported APKs only (docs/export.md §13.4). -->
+<paths>
+    <cache-path name="export" path="export/" />
+</paths>

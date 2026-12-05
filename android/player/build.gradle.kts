@@ -1,23 +1,39 @@
-// player: the player template APK (docs/ARCHITECTURE.md §13.1, §13.4). It is player-core plus
-// libmurka.so and a game packed into assets/game/ (with the index assets/game.index). The
-// editor's export (M15) will start from this APK and replace the game, package name, label,
-// icon and orientation.
+// player: the game player APK (docs/ARCHITECTURE.md §13.1, §13.4). It is player-core plus
+// libmurka.so and a game packed into assets/game/ (with the index assets/game.index).
 //
-// The packed game defaults to engine/examples/hello; another one with
+// Build types:
+//   debug, release  a playable APK of one game (the hello example by default, another with
+//                   -Pmurka.game=DIR), for testing the player itself
+//   template        the player template of game export (docs/export.md §5.1): release, not
+//                   debuggable, unsigned, R8 on, without libmurka.so and without a game.
+//                   The editor ships it in its assets as player/player-template.apk; export
+//                   (murka-export) adds the engine library, the game, the icon, patches the
+//                   binary manifest and signs the APK. Output:
+//                   build/outputs/apk/template/player-template-unsigned.apk
+//                   Its app bundle (:player:bundleTemplate) becomes the AAB kit of app bundle
+//                   export (docs/export.md §16, E9) with :player:aabKit:
+//                   build/outputs/aab-kit/player-aab-kit.zip, shipped in the editor's assets
+//                   as player/player-aab-kit.zip.
+//
+// The packed game of debug/release defaults to engine/examples/hello; another one with
 //   ./gradlew :player:assembleDebug -Pmurka.game=/path/to/project
 // (a relative path is relative to android/, where gradlew runs:
 //   -Pmurka.game=../engine/tests/projects/two-buttons)
 //
-// `murka export` (engine/crates/murka-cli/src/export.rs) also sets the app's identity:
+// Debug/release builds may also set the app's identity (the template never takes these, so
+// its placeholders stay fixed):
 //   -Pmurka.applicationId=com.my.game   package name (default: the template's placeholder)
 //   -Pmurka.label=...                   app name on the phone (default: `name` of project.mproj)
 //   -Pmurka.versionName=1.0.0 -Pmurka.versionCode=1
 //   -Pmurka.orientation=portrait|landscape   (default: display.orientation of project.mproj)
-// Values may use \uXXXX escapes (the export sends non-ASCII text that way, so it arrives
-// intact whatever the locale of the Gradle JVM). Signing keys never pass through Gradle:
-// the export builds an unsigned release APK and signs it with apksigner itself.
+// Values may use \uXXXX escapes (so non-ASCII text arrives intact whatever the locale of the
+// Gradle JVM).
 
+import com.android.build.api.artifact.SingleArtifact
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 plugins {
     id("com.android.application")
@@ -63,7 +79,13 @@ val gameOrientation = murkaProperty("orientation")
 require(gameOrientation == "portrait" || gameOrientation == "landscape") {
     "murka.orientation must be portrait or landscape, got $gameOrientation"
 }
-val gameApplicationId = murkaProperty("applicationId") ?: "com.kbs.murkaengine.player"
+/** The template's placeholders, patched by export (docs/export.md §5.1, §7). */
+val templateApplicationId = "com.kbs.murkaengine.player"
+val templateLabel = "MurkaGame"
+val templateVersionName = "0.1.0"
+val templateVersionCode = 1
+
+val gameApplicationId = murkaProperty("applicationId") ?: templateApplicationId
 val gameVersionName = murkaProperty("versionName") ?: "0.1.0"
 val gameVersionCode = murkaProperty("versionCode")?.let {
     requireNotNull(it.toIntOrNull()?.takeIf { code -> code in 1..2_100_000_000 }) {
@@ -77,7 +99,7 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        // The template's placeholder unless `murka export` gives the game's package name.
+        // The template's placeholder unless -Pmurka.applicationId gives another one.
         applicationId = gameApplicationId
         minSdk = 26
         // Google Play: new apps and updates must target API 36 since 2026-08-31.
@@ -94,9 +116,21 @@ android {
 
     buildTypes {
         release {
-            // Kept off for now: R8 would need the native method keep rules only
-            // (player-core/consumer-rules.pro), but the template is not shipped yet (M15).
             isMinifyEnabled = false
+        }
+        create("template") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            // Unsigned: export signs the finished APK with the user's key (APK Signature
+            // Scheme v2 + v3).
+            signingConfig = null
+            // R8 keeps the dex small (a few dozen KB instead of the Kotlin standard library);
+            // player-core's consumer-rules.pro keeps NativeBridge's natives for RegisterNatives.
+            isMinifyEnabled = true
+            isShrinkResources = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            manifestPlaceholders["gameName"] = templateLabel
+            manifestPlaceholders["gameOrientation"] = "sensorPortrait"
         }
     }
 
@@ -167,8 +201,75 @@ abstract class PackGame : DefaultTask() {
     }
 }
 
+/**
+ * The AAB kit (docs/export.md §16): the template's unsigned app bundle, checked and rewritten
+ * with fixed entry times. It holds BundleConfig.pb, BUNDLE-METADATA/ and the base module in
+ * protobuf format (manifest, resources.pb, res/, dex, root/, assets/engine/); murka-export adds
+ * the engine libraries, the game, the icon and the JAR signature.
+ */
+abstract class AabKit : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val bundle: RegularFileProperty
+
+    @get:OutputFile
+    abstract val kit: RegularFileProperty
+
+    @TaskAction
+    fun make() {
+        val out = kit.get().asFile
+        out.parentFile.mkdirs()
+        ZipFile(bundle.get().asFile).use { aab ->
+            val names = aab.entries().asSequence().map { it.name }.toList()
+            for (needed in listOf(
+                "BundleConfig.pb",
+                "base/manifest/AndroidManifest.xml",
+                "base/resources.pb",
+                "base/dex/classes.dex",
+                "base/res/mipmap-xxxhdpi-v4/ic_launcher_background.png",
+                "base/res/mipmap-xxxhdpi-v4/ic_launcher_foreground.png",
+            )) {
+                require(needed in names) {
+                    "the template bundle has no $needed (resource path shortening on? see gradle.properties)"
+                }
+            }
+            require(names.none { it.startsWith("base/lib/") }) { "the template bundle has native libraries" }
+            require(names.none { it.startsWith("base/assets/game") }) { "the template bundle has a game" }
+            ZipOutputStream(out.outputStream().buffered()).use { zip ->
+                for (entry in aab.entries().asSequence().filter { !it.isDirectory }.sortedBy { it.name }) {
+                    // JAR signature files of a signed bundle are made again by export.
+                    val signature = entry.name.startsWith("META-INF/") && entry.name.count { it == '/' } == 1
+                    if (signature) continue
+                    zip.putNextEntry(ZipEntry(entry.name).apply { time = 347_155_200_000L }) // 1981-01-01
+                    aab.getInputStream(entry).use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
+        }
+    }
+}
+
 androidComponents {
+    // The AAB kit, from the template's app bundle.
+    onVariants(selector().withBuildType("template")) { variant ->
+        tasks.register<AabKit>("aabKit") {
+            group = "build"
+            description = "Makes the AAB kit of app bundle export from the template bundle."
+            bundle.set(variant.artifacts.get(SingleArtifact.BUNDLE))
+            kit.set(layout.buildDirectory.file("outputs/aab-kit/player-aab-kit.zip"))
+        }
+    }
+    // The template has fixed placeholders whatever -Pmurka.* says (export patches them).
+    onVariants(selector().withBuildType("template")) { variant ->
+        variant.applicationId.set(templateApplicationId)
+        variant.outputs.forEach {
+            it.versionCode.set(templateVersionCode)
+            it.versionName.set(templateVersionName)
+        }
+    }
     onVariants { variant ->
+        // The template carries no game: export adds it (docs/export.md §6).
+        if (variant.buildType == "template") return@onVariants
         val name = variant.name.replaceFirstChar { it.uppercase() }
         val pack = tasks.register<PackGame>("packGame$name") {
             group = "build"

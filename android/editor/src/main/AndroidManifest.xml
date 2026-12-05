@@ -11,8 +11,14 @@
     process (docs/ARCHITECTURE.md §13.1): a crash or a stuck script never takes the editor
     down, and the process ends with every run. The orientation is locked at run time from the
     project (EXTRA_ORIENTATION).
+    Game export (docs/export.md §13.4): REQUEST_INSTALL_PACKAGES for the "Install" button
+    (a PackageInstaller session; the user allows "Install unknown apps" once), the
+    InstallResultReceiver that gets the session's status, and a FileProvider that shares the
+    exported APK (cache/export/) with other apps.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name="com.kbs.murkaengine.editor.EditorApplication"
@@ -36,6 +42,20 @@
             android:exported="false"
             android:process=":game"
             android:theme="@style/Theme.Murka.Game" />
+
+        <receiver
+            android:name="com.kbs.murkaengine.editor.export.InstallResultReceiver"
+            android:exported="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.kbs.murkaengine.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <activity-alias
             android:name="com.kbs.murkaengine.editor.LauncherSaturn"

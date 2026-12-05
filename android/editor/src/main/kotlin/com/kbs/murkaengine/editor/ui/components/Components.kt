@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -30,6 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.FilledTonalToggleButtonDefaults
+import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.ToggleButtonShapes
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +71,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -261,6 +265,11 @@ data class Choice<T>(val value: T, val label: String, val icon: Painter? = null,
  * so unselected buttons keep a visible container on the surfaceContainer cards too (the
  * filled default uses surfaceContainer for them). Long labels wrap to a second line (large
  * font scales) and every button of the row grows to the same height.
+ *
+ * [singleLineLabels]: labels that must not break (`arm64-v8a`). The group measures its
+ * labels against its width: when one does not fit next to its icon the icons are left out,
+ * and when it does not fit even then (narrow windows, large fonts) the buttons are stacked,
+ * one full-width button per line.
  */
 @Composable
 fun <T> ChoiceGroup(
@@ -268,6 +277,83 @@ fun <T> ChoiceGroup(
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    singleLineLabels: Boolean = false,
+) {
+    if (!singleLineLabels) {
+        ChoiceRow(choices, selected, onSelect, modifier, showIcons = true, maxLines = 2)
+        return
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val measurer = rememberTextMeasurer()
+        val style = MaterialTheme.typography.labelLarge
+        val density = LocalDensity.current
+        val widest = with(density) {
+            choices.maxOfOrNull { measurer.measure(it.label, style, maxLines = 1, softWrap = false).size.width }?.toDp() ?: 0.dp
+        }
+        val layout = ChoiceLayout.of(
+            available = maxWidth,
+            count = choices.size,
+            widestLabel = widest,
+            hasIcons = choices.any { it.icon != null },
+        )
+        when (layout) {
+            ChoiceLayout.RowWithIcons -> ChoiceRow(choices, selected, onSelect, Modifier, showIcons = true, maxLines = 1)
+            ChoiceLayout.RowWithoutIcons -> ChoiceRow(choices, selected, onSelect, Modifier, showIcons = false, maxLines = 1)
+            ChoiceLayout.Stacked -> Column(verticalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                val shapes = ToggleButtonShapes(
+                    shape = ToggleButtonDefaults.shape,
+                    pressedShape = ToggleButtonDefaults.pressedShape,
+                    checkedShape = ToggleButtonDefaults.checkedShape,
+                )
+                choices.forEach { choice ->
+                    ChoiceButton(choice, selected, onSelect, shapes, showIcon = true, maxLines = 1, Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+/** How a [ChoiceGroup] with single-line labels is laid out (pure, JVM-tested). */
+enum class ChoiceLayout {
+    RowWithIcons,
+    RowWithoutIcons,
+    Stacked,
+    ;
+
+    companion object {
+        /** The horizontal content padding of a choice button (each side). */
+        val ContentPadding = 8.dp
+
+        /** The icon and the space after it. */
+        val IconRoom = 18.dp + 8.dp
+
+        /** Rounding and font hinting: a label this close to the edge still counts as not fitting. */
+        private val Slack = 4.dp
+
+        fun of(available: Dp, count: Int, widestLabel: Dp, hasIcons: Boolean): ChoiceLayout {
+            if (count <= 0) return RowWithIcons
+            val perButton = (available - ButtonGroupGap * (count - 1)) / count
+            val textRoom = perButton - ContentPadding * 2 - Slack
+            return when {
+                widestLabel <= if (hasIcons) textRoom - IconRoom else textRoom -> RowWithIcons
+                widestLabel <= textRoom -> RowWithoutIcons
+                else -> Stacked
+            }
+        }
+
+        /** ButtonGroupDefaults.ConnectedSpaceBetween (2 dp), here so the rule needs no Compose runtime. */
+        private val ButtonGroupGap = 2.dp
+    }
+}
+
+@Composable
+private fun <T> ChoiceRow(
+    choices: List<Choice<T>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier,
+    showIcons: Boolean,
+    maxLines: Int,
 ) {
     Row(
         modifier
@@ -281,27 +367,48 @@ fun <T> ChoiceGroup(
                 choices.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                 else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
             }
-            ToggleButton(
-                checked = choice.value == selected,
-                onCheckedChange = { if (it) onSelect(choice.value) },
-                enabled = choice.enabled,
-                shapes = shapes,
-                colors = FilledTonalToggleButtonDefaults.colors(),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                modifier = Modifier
+            ChoiceButton(
+                choice,
+                selected,
+                onSelect,
+                shapes,
+                showIcons,
+                maxLines,
+                Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-                    .semantics { role = Role.RadioButton },
-                icon = choice.icon?.let { p -> { Icon(p, contentDescription = null, Modifier.size(18.dp)) } },
-            ) {
-                Text(
-                    choice.label,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-            }
+                    .fillMaxHeight(),
+            )
         }
+    }
+}
+
+@Composable
+private fun <T> ChoiceButton(
+    choice: Choice<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    shapes: ToggleButtonShapes,
+    showIcon: Boolean,
+    maxLines: Int,
+    modifier: Modifier,
+) {
+    ToggleButton(
+        checked = choice.value == selected,
+        onCheckedChange = { if (it) onSelect(choice.value) },
+        enabled = choice.enabled,
+        shapes = shapes,
+        colors = FilledTonalToggleButtonDefaults.colors(),
+        contentPadding = PaddingValues(horizontal = ChoiceLayout.ContentPadding, vertical = 6.dp),
+        modifier = modifier.semantics { role = Role.RadioButton },
+        icon = choice.icon?.takeIf { showIcon }?.let { p -> { Icon(p, contentDescription = null, Modifier.size(18.dp)) } },
+    ) {
+        Text(
+            choice.label,
+            maxLines = maxLines,
+            softWrap = maxLines > 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
     }
 }
 

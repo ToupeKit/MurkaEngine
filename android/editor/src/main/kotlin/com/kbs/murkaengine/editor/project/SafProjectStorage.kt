@@ -6,6 +6,8 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -139,7 +141,19 @@ class SafProjectStorage(
         return create(parentId, ProjectPaths.name(path), Document.MIME_TYPE_DIR).also { ids[path] = it }
     }
 
-    override suspend fun write(path: String, data: ByteArray) = withContext(Dispatchers.IO) {
+    override suspend fun write(path: String, data: ByteArray) = writeWith(path) { it.write(data) }
+
+    override suspend fun writeFrom(path: String, source: InputStream) = writeWith(path) { source.copyTo(it, 1 shl 16) }
+
+    override suspend fun readTo(path: String, out: OutputStream) = withContext(Dispatchers.IO) {
+        val p = ProjectPaths.normalize(path)
+        val id = resolve(p) ?: throw FileNotFoundException("no file: $path")
+        resolver.openInputStream(docUri(id))?.use { it.copyTo(out, 1 shl 16) }
+            ?: throw IOException("cannot read $path")
+        Unit
+    }
+
+    private suspend fun writeWith(path: String, body: (OutputStream) -> Unit) = withContext(Dispatchers.IO) {
         val p = ProjectPaths.normalize(path)
         if (p.isEmpty()) throw IOException("cannot write the project folder itself")
         val id = resolve(p) ?: run {
@@ -147,7 +161,7 @@ class SafProjectStorage(
             create(parentId, ProjectPaths.name(p), "application/octet-stream").also { ids[p] = it }
         }
         // "wt": plain "w" does not truncate on some Android versions (stale bytes at the end).
-        resolver.openOutputStream(docUri(id), "wt")?.use { it.write(data) }
+        resolver.openOutputStream(docUri(id), "wt")?.use(body)
             ?: throw IOException("cannot write $path")
         Unit
     }

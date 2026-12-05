@@ -38,6 +38,12 @@
 //!   ([`ScenePhysics::take_collisions`]) for the `collision` handlers. A body of several
 //!   pieces starts touching once: touching shape pairs are counted per object pair, and only
 //!   the first one reports a collision.
+//! - **Sensors** (`body.sensor`, decision 74a): every shape of the body is a Box2D sensor, so
+//!   it never pushes and is never pushed; its overlap begin events report collisions exactly
+//!   like contacts (once per start of overlapping, older object first), and its overlaps count
+//!   for `isTouching`. As for contacts, a pair reports only when one of the two bodies is
+//!   dynamic. A sensor also senses other sensors. Contacts, `move` casts and `isGrounded`
+//!   never see sensor shapes (Box2D makes no contacts for them, and the casts skip them).
 //!
 //! Units are the engine's (pixels, y up, clockwise degrees); `murka-physics` converts to
 //! meters with the project's `physics.pixelsPerMeter`.
@@ -178,6 +184,8 @@ struct BodyConfig {
     friction: f64,
     /// Box2D restitution (`body.bounce / 100`).
     restitution: f64,
+    /// `body.sensor`: Box2D cannot switch a shape to a sensor, so a change rebuilds them.
+    sensor: bool,
 }
 
 impl BodyConfig {
@@ -185,6 +193,7 @@ impl BodyConfig {
         ShapeSettings {
             friction: self.friction,
             restitution: self.restitution,
+            sensor: self.sensor,
             ..ShapeSettings::new(geometry)
         }
     }
@@ -258,6 +267,9 @@ pub struct ScenePhysics {
     /// Touching shape pairs per object pair (the older object first by id order), so a
     /// body of several pieces reports a collision once per start of touching.
     touching: HashMap<(NodeId, NodeId), u32>,
+    /// The same count for overlapping shape pairs of which one is a sensor (they make no
+    /// Box2D contacts, so `isTouching` reads them from here).
+    sensing: HashMap<(NodeId, NodeId), u32>,
     /// Draw the outlines of the bodies over the game (`murka run --debug-physics`).
     pub debug_draw: bool,
     /// The world could not be made (reported once).
@@ -436,6 +448,7 @@ fn config_of(o: &ObjectData, kind: BodyKind, scale: f64, store: &CollisionStore)
         // Scripts and scene files already keep them in range; this guards the Box2D asserts.
         friction: percent_of(o.body_friction, BODY_FRICTION_MAX),
         restitution: percent_of(o.body_bounce, 100.0),
+        sensor: o.body_sensor,
     }
 }
 
@@ -479,6 +492,7 @@ impl ScenePhysics {
             overrides: Vec::new(),
             collisions: Vec::new(),
             touching: HashMap::new(),
+            sensing: HashMap::new(),
             debug_draw: false,
             failure: None,
             render_alpha: 1.0,
@@ -550,6 +564,7 @@ impl ScenePhysics {
     /// destroyed shapes cannot be read any more).
     fn forget_touching(&mut self, id: NodeId) {
         self.touching.retain(|&(a, b), _| a != id && b != id);
+        self.sensing.retain(|&(a, b), _| a != id && b != id);
     }
 
     fn remove(&mut self, id: NodeId) {
@@ -601,7 +616,7 @@ impl ScenePhysics {
                 if config.fixed_rotation != old.fixed_rotation {
                     w.set_fixed_rotation(body, config.fixed_rotation);
                 }
-                let rebuilt = config.shapes != old.shapes;
+                let rebuilt = config.shapes != old.shapes || config.sensor != old.sensor;
                 if rebuilt {
                     w.clear_shapes(body);
                     config.add_shapes(w, body);
@@ -820,41 +835,84 @@ impl ScenePhysics {
         }
         // New contacts → pairs of objects, the older object first. Begins are counted
         // before ends, so a body that rolls from one piece onto the next (one pair ends, one
-        // begins in the same step) does not report a new collision.
+        // begins in the same step) does not report a new collision. Sensor overlaps are
+        // counted the same way in their own table.
         let begins = w.contact_begins().to_vec();
         let ends = w.contact_ends().to_vec();
+        let sensor_begins = w.sensor_begins().to_vec();
+        let sensor_ends = w.sensor_ends().to_vec();
         for pair in begins {
-            let (Some(a), Some(b)) = (self.node_of(pair.a), self.node_of(pair.b)) else {
-                continue;
-            };
-            if a == b {
-                continue;
-            }
-            let count = self.touching.entry((a.min(b), a.max(b))).or_insert(0);
-            *count += 1;
-            if *count > 1 {
-                continue;
-            }
-            let serial = |id: NodeId| tree.get(id).map_or(u64::MAX, |n| n.serial());
-            let pair = if serial(a) <= serial(b) {
-                (a, b)
-            } else {
-                (b, a)
-            };
-            self.collisions.push(pair);
+            self.begin_touch(tree, pair, false);
+        }
+        for pair in sensor_begins {
+            self.begin_touch(tree, pair, true);
         }
         for pair in ends {
-            let (Some(a), Some(b)) = (self.node_of(pair.a), self.node_of(pair.b)) else {
-                continue;
-            };
-            let key = (a.min(b), a.max(b));
-            if let Some(count) = self.touching.get_mut(&key) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    self.touching.remove(&key);
-                }
+            self.end_touch(pair, false);
+        }
+        for pair in sensor_ends {
+            self.end_touch(pair, true);
+        }
+    }
+
+    /// Counts a touching shape pair; the first one of an object pair reports a collision.
+    fn begin_touch(&mut self, tree: &SceneTree, pair: murka_physics::ContactPair, sensor: bool) {
+        let (Some(a), Some(b)) = (self.node_of(pair.a), self.node_of(pair.b)) else {
+            return;
+        };
+        if a == b {
+            return;
+        }
+        let key = (a.min(b), a.max(b));
+        let table = if sensor {
+            &mut self.sensing
+        } else {
+            &mut self.touching
+        };
+        let count = table.entry(key).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            return;
+        }
+        // Box2D makes contacts only when one body is dynamic; sensors overlap anything, so
+        // the same rule is applied here (a static sensor on the static ground is silent).
+        if sensor && !self.any_dynamic(a, b) {
+            return;
+        }
+        let serial = |id: NodeId| tree.get(id).map_or(u64::MAX, |n| n.serial());
+        let pair = if serial(a) <= serial(b) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        self.collisions.push(pair);
+    }
+
+    fn end_touch(&mut self, pair: murka_physics::ContactPair, sensor: bool) {
+        let (Some(a), Some(b)) = (self.node_of(pair.a), self.node_of(pair.b)) else {
+            return;
+        };
+        let key = (a.min(b), a.max(b));
+        let table = if sensor {
+            &mut self.sensing
+        } else {
+            &mut self.touching
+        };
+        if let Some(count) = table.get_mut(&key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                table.remove(&key);
             }
         }
+    }
+
+    /// One of the two objects has a dynamic body.
+    fn any_dynamic(&self, a: NodeId, b: NodeId) -> bool {
+        [a, b].iter().any(|id| {
+            self.bodies
+                .get(id)
+                .is_some_and(|e| e.config.kind == BodyKind::Dynamic)
+        })
     }
 
     /// How far between the last step's start and end frames are drawn: the time left in the
@@ -1115,6 +1173,23 @@ impl ScenePhysics {
                 if other != id && tree.is_alive(other) && !out.contains(&other) {
                     out.push(other);
                 }
+            }
+        }
+        // Sensor overlaps (sorted: the table is a hash map).
+        let mut sensed: Vec<NodeId> = self
+            .sensing
+            .keys()
+            .filter_map(|&(a, b)| match (a == id, b == id) {
+                (true, _) => Some(b),
+                (_, true) => Some(a),
+                _ => None,
+            })
+            .filter(|&other| tree.is_alive(other) && self.any_dynamic(id, other))
+            .collect();
+        sensed.sort();
+        for other in sensed {
+            if !out.contains(&other) {
+                out.push(other);
             }
         }
         out

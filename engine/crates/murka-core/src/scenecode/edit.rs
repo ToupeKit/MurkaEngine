@@ -449,6 +449,7 @@ const KEYS: &[&str] = &[
     "type",
     "fixed",
     "collision",
+    "sensor",
 ];
 
 fn static_key(key: &str) -> Option<&'static str> {
@@ -483,7 +484,7 @@ pub(crate) fn lit_for(key: &str, v: &DataValue) -> Result<Lit, EditError> {
             DataValue::Str(s) => Ok(Lit::Str(s.clone())),
             _ => bad("a text"),
         },
-        "visible" | "flipX" | "fixed" => match v {
+        "visible" | "flipX" | "fixed" | "sensor" => match v {
             DataValue::Bool(b) => Ok(Lit::Bool(*b)),
             _ => bad("true or false"),
         },
@@ -628,6 +629,7 @@ fn line_prop(key: &str) -> &'static str {
         "scale" => "scale",
         "text" => "text",
         "fixed" => "fixed",
+        "sensor" => "body.sensor",
         _ => "x",
     }
 }
@@ -655,10 +657,11 @@ fn line_rank(prop: &str) -> usize {
         "type",
         "body.shape",
         "collision",
+        "body.sensor",
     ]
     .iter()
     .position(|p| *p == prop)
-    .unwrap_or(10)
+    .unwrap_or(11)
 }
 
 // ---------------------------------------------------------------------------------------

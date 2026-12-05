@@ -20,6 +20,8 @@
     <string name="action_create_project">Create project</string>
     <string name="action_delete">Delete</string>
     <string name="action_rename">Rename</string>
+    <string name="action_close">Close</string>
+    <string name="action_ok">OK</string>
     <string name="error_no_app_for_link">No app on this phone can open the link</string>
 
     <!-- Home -->
@@ -126,7 +128,6 @@
     <string name="project_icon_hint">Stored in the project as icon.png (512 × 512) and used when the game is exported.</string>
     <string name="project_icon_error">Could not use this picture</string>
     <string name="project_export">Export</string>
-    <string name="project_export_later">Export project (.zip), Build APK and Build AAB are coming in a later version.</string>
 
     <!-- Workspace (an open project) -->
     <string name="workspace_open_drawer">Open the project menu</string>
@@ -565,4 +566,172 @@
     <string name="scene_collision_no_file">collision (no file chosen)</string>
     <string name="scene_collision_new">New collision…</string>
     <string name="scene_collision_edit">Edit collision…</string>
+    <!-- Scene editor: the Sensor switch (body.sensor, decision 74a) -->
+    <string name="scene_prop_sensor">Sensor</string>
+    <string name="scene_prop_sensor_hint">Touches (collision events) but never pushes</string>
+
+    <!-- Export: project settings (docs/export.md §13.3, §14) -->
+    <string name="export_zip_button">Export project (.zip)</string>
+    <string name="export_zip_hint">A copy of every project file, to keep or to move to another phone or a computer.</string>
+    <string name="export_apk_button">Build APK</string>
+    <string name="export_apk_hint">An app file of your game: install it on this phone or share it.</string>
+    <string name="export_aab_button">Build AAB</string>
+    <string name="export_aab_hint">An app bundle (AAB) is the file Google Play needs to publish your game.</string>
+    <string name="export_zip_done">The project was saved as a .zip</string>
+    <plurals name="export_zip_skipped_keys">
+        <item quantity="one">The project was saved as a .zip; %1$d signing key was left out</item>
+        <item quantity="other">The project was saved as a .zip; %1$d signing keys were left out</item>
+    </plurals>
+    <string name="export_zip_failed">The project could not be saved: %1$s</string>
+    <string name="export_zip_menu">Export as .zip</string>
+
+    <!-- Export APK dialog -->
+    <string name="export_dialog_title">Export APK</string>
+    <string name="export_dialog_subtitle">Choose how your game is built and signed</string>
+    <string name="export_abi">Processor type (ABI)</string>
+    <string name="export_abi_both">Both</string>
+    <string name="export_abi_missing">This MurkaEngine has no engine for %1$s</string>
+    <string name="export_abi_note_v7">Google Play needs arm64-v8a, and many new phones run only 64-bit apps.</string>
+    <string name="export_abi_note_v7_here">This phone runs only 64-bit apps: an armeabi-v7a APK will not install on it.</string>
+    <string name="export_build_type">Build type</string>
+    <string name="export_build_vm">Bytecode VM</string>
+    <string name="export_build_aot">AOT</string>
+    <string name="export_build_aot_later">AOT (native code) is not available yet.</string>
+    <string name="export_signing">Signing</string>
+    <string name="export_key_default">Default key (for testing)</string>
+    <string name="export_key_default_hint">Made on this phone. Fine for testing; sign games you publish with your own key.</string>
+    <string name="export_key_own_hint">Key “%1$s” · %2$s</string>
+    <string name="export_key_create">Create key</string>
+    <string name="export_key_choose">Choose key</string>
+    <string name="export_key_reset">Reset to default key</string>
+    <string name="export_key_open">Signing keys</string>
+    <string name="export_debug_engine">Engine: debug build (slower). Release builds of MurkaEngine export a fast engine.</string>
+    <string name="export_action">Export APK</string>
+    <string name="export_aab_dialog_title">Export AAB</string>
+    <string name="export_aab_dialog_subtitle">An app bundle for Google Play</string>
+    <string name="export_aab_action">Export AAB</string>
+    <string name="export_aab_default_key">Google Play keeps the key of your first upload as the game\'s upload key. Create or choose your own key: the default key is only for testing.</string>
+    <string name="export_aab_upload_key">This key becomes the game\'s upload key on Google Play: keep a copy of it and its password.</string>
+
+    <!-- Signing keys -->
+    <string name="keys_title">Signing keys</string>
+    <string name="keys_hint">The key proves that updates of a game come from you. Keep a copy of your key file and its password: without them the game can never be updated.</string>
+    <string name="keys_default_hint">Made on this phone; other phones and a reinstalled MurkaEngine have another one.</string>
+    <string name="keys_import">Import key file…</string>
+    <string name="keys_save_copy">Save a copy…</string>
+    <string name="keys_menu">More options for %1$s</string>
+    <string name="keys_valid_until">Key “%1$s” · %2$s · valid until %3$s</string>
+    <string name="keys_delete_title">Delete the key “%1$s”?</string>
+    <string name="keys_delete_text">Games signed with this key can no longer be updated, unless you keep a copy of the key file and its password.</string>
+    <string name="keys_saved">The key file was saved</string>
+    <string name="keys_save_failed">The key file could not be saved: %1$s</string>
+    <string name="keys_import_failed">The key file could not be imported: %1$s</string>
+    <string name="keys_too_big">This file is too big to be a key file.</string>
+    <string name="keys_choose_alias_title">Which key?</string>
+    <string name="keys_choose_alias_text">This file holds several keys. Choose the one to sign games with.</string>
+
+    <!-- Create key -->
+    <string name="key_create_title">Create a key</string>
+    <string name="key_create_text">A new signing key made on this phone (RSA 2048, valid for about 27 years). It becomes the key of this project.</string>
+    <string name="key_create_name">Your name or studio</string>
+    <string name="key_create_alias">Key name</string>
+    <string name="key_create_alias_error">Use Latin letters, digits, _, - or .</string>
+    <string name="key_create_password">Password</string>
+    <string name="key_create_password_again">Password again</string>
+    <string name="key_create_password_short">At least 6 characters</string>
+    <string name="key_create_password_mismatch">The passwords differ</string>
+    <string name="key_create_password_again_empty">Type the password again</string>
+    <string name="key_create_working">Making the key… This takes a few seconds.</string>
+    <string name="key_create_failed">The key could not be made: %1$s</string>
+    <string name="key_backup_title">Save a copy of the key</string>
+    <string name="key_backup_text">Without this file and its password the game can never be updated. Save a copy somewhere safe, not only on this phone.</string>
+    <string name="key_backup_later">Later</string>
+
+    <!-- Password dialog -->
+    <string name="password_title">Key password</string>
+    <string name="password_text">Type the password of “%1$s”. MurkaEngine keeps it only until it closes and never saves it.</string>
+    <string name="password_key_text">The key “%1$s” has its own password: type the key password too.</string>
+    <string name="password_field">Keystore password</string>
+    <string name="password_key_field">Key password</string>
+    <string name="password_show">Show password</string>
+    <string name="password_hide">Hide password</string>
+    <string name="password_wrong">Wrong password; passwords are case-sensitive</string>
+
+    <!-- Export progress and result -->
+    <string name="export_progress_title">Building the APK</string>
+    <string name="export_step_saving">Saving changed files</string>
+    <string name="export_step_checking">Checking scripts</string>
+    <string name="export_step_key">Preparing the key</string>
+    <string name="export_step_packing">Packing files</string>
+    <string name="export_step_engine">Adding the engine</string>
+    <string name="export_step_signing">Signing</string>
+    <string name="export_cancelling">Cancelling…</string>
+    <string name="export_ready">%1$s %2$s is ready (%3$s)</string>
+    <string name="export_ready_details">%1$s · version code %2$d · %3$s</string>
+    <string name="export_cert">Certificate SHA-256: %1$s</string>
+    <string name="export_warnings">Warnings</string>
+    <string name="export_warning_no_icon">The game has no icon, so it shows MurkaEngine\'s placeholder: choose one in Project settings → Game icon.</string>
+    <string name="export_install">Install</string>
+    <string name="export_save">Save to…</string>
+    <string name="export_share">Share</string>
+    <string name="export_share_title">Share the APK</string>
+    <string name="export_saved">The APK was saved</string>
+    <string name="export_save_failed">The APK could not be saved: %1$s</string>
+    <string name="export_failed_title">The APK could not be built</string>
+    <string name="export_cancelled">The export was cancelled</string>
+    <plurals name="export_problems_title">
+        <item quantity="one">The scripts have %1$d error</item>
+        <item quantity="other">The scripts have %1$d errors</item>
+    </plurals>
+    <string name="export_problems_text">Fix them and export again. Tap an error to open its file.</string>
+    <string name="export_problem_place">%1$s, line %2$d</string>
+    <string name="export_retry">Try again</string>
+    <string name="export_aab_progress_title">Building the AAB</string>
+    <string name="export_aab_ready_hint">Upload this file in the Google Play Console. An app bundle cannot be installed directly: use Build APK to try the game on a phone.</string>
+    <string name="export_aab_share_title">Share the app bundle</string>
+    <string name="export_aab_saved">The app bundle was saved</string>
+    <string name="export_aab_save_failed">The app bundle could not be saved: %1$s</string>
+    <string name="export_aab_failed_title">The AAB could not be built</string>
+    <string name="export_warning_no_64_bit">The bundle has no arm64-v8a engine, and Google Play refuses apps without 64-bit code: export again with arm64-v8a or Both.</string>
+
+    <!-- Installing an exported game -->
+    <string name="install_permission_title">Allow installing games</string>
+    <string name="install_permission_text">To install your game, allow MurkaEngine to install apps (Settings → Install unknown apps). This is needed only once; then come back and tap Install again.</string>
+    <string name="install_permission_open">Open settings</string>
+    <string name="install_installing">Installing…</string>
+    <string name="install_done">Installed. The game is in your app list.</string>
+    <string name="install_conflict">A game with this package is installed with a different key: uninstall it first (its saves are lost), or export with the same key.</string>
+    <string name="install_downgrade">A newer version of this game is installed: raise the version code in the project settings, or uninstall the game first.</string>
+    <string name="install_incompatible">This phone cannot run this APK: export it for arm64-v8a or Both.</string>
+    <string name="install_storage">Not enough space on the phone to install the game.</string>
+    <string name="install_cancelled">The installation was cancelled.</string>
+    <string name="install_blocked">The phone blocked the installation (a device policy or a security check).</string>
+    <string name="install_invalid">The APK is damaged; export it again.</string>
+    <string name="install_other">The installation failed: %1$s</string>
+
+    <!-- Project zip import -->
+    <string name="zip_import_menu">Import project (.zip)</string>
+    <string name="zip_import_title">Import a project</string>
+    <string name="zip_import_name">Game name</string>
+    <plurals name="zip_import_files">
+        <item quantity="one">%1$d file, %2$s</item>
+        <item quantity="other">%1$d files, %2$s</item>
+    </plurals>
+    <plurals name="zip_import_keys_skipped">
+        <item quantity="one">%1$d signing key in the zip is left out.</item>
+        <item quantity="other">%1$d signing keys in the zip are left out.</item>
+    </plurals>
+    <string name="zip_import_working">Importing… %1$d of %2$d</string>
+    <string name="zip_import_reading">Reading the zip…</string>
+    <string name="zip_import_failed">The project could not be imported: %1$s</string>
+    <string name="zip_import_not_zip">This file is not a zip archive.</string>
+    <string name="zip_import_no_project">The zip has no project.mproj at its top or in its only folder.</string>
+    <string name="zip_import_unsafe">The zip has an unsafe file name (%1$s) and was not imported.</string>
+    <plurals name="zip_import_too_many">
+        <item quantity="one">The zip has %1$d file; at most 60 000 are allowed.</item>
+        <item quantity="other">The zip has %1$d files; at most 60 000 are allowed.</item>
+    </plurals>
+    <string name="zip_import_no_room">Not enough space: the project needs %1$s, %2$s are free.</string>
+    <string name="zip_import_inflates">The zip is damaged: %1$s holds more data than it says.</string>
+    <string name="zip_import_exists">The chosen folder already holds a project.</string>
 </resources>

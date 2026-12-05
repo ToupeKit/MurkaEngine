@@ -678,6 +678,7 @@ numbers.
 | Visible | switch | line | line | line | line | line | `visible` line |
 | Flip X | switch | line | line | | line | line | `flipX` line (texts ignore flipX, §22.9) |
 | Physics | segmented: None / Dynamic / Static / Kinematic | line | line | line | line | line | `type` line |
+| Sensor (74a) | switch "touches but never pushes", shown with a body type, under Collision | line | line | line | line | line | `body.sensor = true` line (after the Collision lines; `false` = default, the line is deleted) |
 
 "line" = a line value: locked for later members of a group, with the banner of §2.4 at the top of
 the panel instead of a lock per field. Values of a class object start from its class body (shown

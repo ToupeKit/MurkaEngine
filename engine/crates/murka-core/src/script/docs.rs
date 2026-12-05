@@ -893,7 +893,7 @@ pub(crate) static DOCS: &[Doc] = &[
     .aliases(&["gravityScale", "gravity_scale", "weight"]),
     Doc::property(
         "GameObject.body",
-        "obj.body.rounding / .shape / .canRotate / .friction / .bounce",
+        "obj.body.rounding / .shape / .canRotate / .sensor / .friction / .bounce",
         "physics body settings",
         "Player.body.canRotate = false",
     ),
@@ -1144,6 +1144,19 @@ pub(crate) static DOCS: &[Doc] = &[
         "Player.body.canRotate = false",
     )
     .aliases(&["fixedRotation", "freezeRotation", "lockRotation", "rotates"]),
+    Doc::property(
+        "Body.sensor",
+        "obj.body.sensor = true / false",
+        "true: the body touches but never pushes (collision events and isTouching, no bumping)",
+        "Coin.body.sensor = true",
+    )
+    .notes(&[
+        "for things to pick up or zones to enter: func collision(\"Cat\", \"Fish\") still runs once per touch",
+        "a dynamic sensor still falls (gravity); it goes through the ground and walls, so remove it there",
+        "nothing stands on a sensor (isGrounded) and move walks through it",
+        "inside a class body: body.sensor = true",
+    ])
+    .aliases(&["isSensor", "trigger", "isTrigger"]),
     Doc::property(
         "Body.friction",
         "obj.body.friction = 0..200",
@@ -1639,6 +1652,30 @@ pub(crate) static DOCS: &[Doc] = &[
         "obj.gravity = percent",
         "the gravity of one object is obj.gravity in percent: 100 = normal, 0 = floats",
         "Balloon.gravity = 0",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.sensor",
+        "obj.body.sensor = true",
+        "a body that touches but does not push is obj.body.sensor = true",
+        "Coin.body.sensor = true",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.isSensor",
+        "obj.body.sensor = true",
+        "a body that touches but does not push is obj.body.sensor = true",
+        "Coin.body.sensor = true",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.isTrigger",
+        "obj.body.sensor = true",
+        "a body that touches but does not push is obj.body.sensor = true",
+        "Coin.body.sensor = true",
+    ),
+    Doc::mistake(
+        "mistake.GameObject.trigger",
+        "obj.body.sensor = true",
+        "a body that touches but does not push is obj.body.sensor = true",
+        "Coin.body.sensor = true",
     ),
     Doc::mistake(
         "mistake.GameObject.fixedRotation",

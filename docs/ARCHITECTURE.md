@@ -97,11 +97,18 @@ engine/                        Rust workspace (Cargo.toml with [workspace])
                                surface/context lifecycle, Platform trait
     murka-android/             cdylib `libmurka.so`: JNI entry points (player + editor), AAudio
                                output, APK asset VFS, GL loader, logcat
-    murka-cli/                 desktop binary `murka`: run / check / script; winit+glutin, cpal
+    murka-export/              game export without Android tools (docs/export.md): ZIP, packing,
+                               binary manifest patch, icon, APK v2/v3 signing + verifier, keys
+                               (PKCS#12/JKS read, PKCS#12 write, self-signed certificate)
+      tests/fixtures/          small aapt2-made manifests and a template (no keys)
+    murka-cli/                 desktop binary `murka`: run / check / script / export / keygen /
+                               apk-check; winit+glutin, cpal
+  assets/                      engine files shipped in every game: fonts/ (Noto Sans + OFL.txt),
+                               NOTICES.txt (license notices of the runtime, docs/export.md §15)
   tests/projects/              fixture game projects for headless integration tests
   examples/                    small example games (also used for manual testing)
-  tools/                       scripts: check.sh (fmt, clippy, tests, cross builds),
-                               gen-box2d-bindings.sh
+  tools/                       scripts: check.sh (fmt, clippy, tests, notices, cross builds),
+                               gen-box2d-bindings.sh, gen-export-fixtures.sh (aapt2)
   deny.toml                    cargo-deny license allowlist
   .cargo/config.toml           per-target linker flags (e.g. 16 KB pages on arm64)
 android/                       Gradle project
@@ -132,7 +139,8 @@ This replaces the planned layout in `CLAUDE.md` (that section is updated to matc
 | `murka-render` | `Renderer`: GL resources, shader programs, sprite batcher, texture upload from `murka-core`'s texture store, context-loss recovery. | Game logic. It only consumes a `DrawList`. |
 | `murka-runtime` | `Player`: creates the `Engine` from a project (VFS + manifest), owns the `Renderer`, frame timing, pause/resume, surface lifecycle, error overlay policy; the `Platform` trait that hosts implement (log sink, quit request, save directory, display metrics). | Platform APIs (no JNI, no winit). |
 | `murka-android` | `cdylib` named `murka`: JNI functions for the player and the editor, AAudio output backend, `ApkAssetVfs` (AAssetManager), GL function loader, logcat output, panic → Java exception conversion. | Engine logic (it only adapts). |
-| `murka-cli` | `murka` binary: `run`, `check`, `script` subcommands; winit + glutin window and GL context; cpal output backend; desktop input mapping (mouse as touch). | Engine logic. |
+| `murka-export` | The game export (`docs/export.md`): `build_apk` (template + engine libraries + game → signed APK), ZIP read/write with alignment, game packing and `game.index`, Android binary XML manifest patch, launcher icon layers, APK Signature Scheme v2/v3 signing and verification, key files (PKCS#12 and JKS read, PKCS#12 write, self-signed X.509), `check_apk`, `Progress` with cancel. Pure Rust, runs on the desktop and (from E6) in `libmurka.so`. | GL, JNI, UI, processes (no external tools). |
+| `murka-cli` | `murka` binary: `run`, `check`, `script`, `export`, `keygen`, `apk-check` subcommands; winit + glutin window and GL context; cpal output backend; desktop input mapping (mouse as touch). | Engine logic. |
 
 ### 4.2 Dependency graph (crate → depends on)
 
@@ -143,6 +151,9 @@ murka-android ──┘          │                               │
                            └──────────► murka-core         ├──► murka-lang
                                                            ├──► murka-physics ──► murka-box2d-sys
                                                            └──► murka-audio
+
+murka-cli ──► murka-export ──► murka-core, murka-lang (diagnostics of the project check)
+(murka-android ──► murka-export from E6, for the export in the editor)
 
 Platform crates also use murka-core directly (Vfs, input event types) and murka-audio (Mixer, to
 implement an output backend).
@@ -636,16 +647,19 @@ same with and without the loss (GL 3.3 and GL ES 3.0).
     (`Engine::start_scene` resets it, which destroys the Box2D world). The Box2D world is made
     when the first object gets a body. Body user data is a `u32` slot of a side table.
   - Each fixed step (`World::step_physics`, after `physicsUpdate`): **sync** (tree order:
-    make, update or remove bodies from `type`, `gravity`, `body.canRotate`, the shape and
-    the material (`body.friction`/`body.bounce` → `b2Shape_SetFriction`/`SetRestitution`);
+    make, update or remove bodies from `type`, `gravity`, `body.canRotate`, the shape,
+    `body.sensor` (every shape a Box2D sensor; a change rebuilds the shapes) and the material
+    (`body.friction`/`body.bounce` → `b2Shape_SetFriction`/`SetRestitution`);
     compare the world pose with the pose remembered after the last step and teleport on a
     difference; apply `game.gravity`), **pending moves** are limited by a shape cast
     (`ScenePhysics::limit_move`: up to the first solid surface, sliding for dynamic bodies,
     loose dynamic bodies pushed; `engine-api.md` §22.6) and become one-step speeds of the
     axes still moving (a stopped axis keeps the body's own speed), `b2World_Step`
     (4 sub-steps, `workerCount = 1`), speeds of moved axes restored, move events written back
-    (parent space; continuous rotation), contact begin events → `(older, newer)` object
-    pairs for `FrameHooks::collisions`.
+    (parent space; continuous rotation), contact begin events and sensor begin events → `(older,
+    newer)` object pairs for `FrameHooks::collisions` (shape pairs counted per object pair, so a
+    touch reports once; sensor pairs only when one body is dynamic, like contacts; sensor
+    overlaps also answer `isTouching`; `engine-api.md` §22.12).
   - Destroyed objects lose their body at the next sync (so they stop colliding within the
     frame); freed nodes are forgotten in FLUSH.
   - Box2D's world table is global and unlocked, so `murka-physics` serializes
@@ -1113,6 +1127,40 @@ manifest) the activity shows the error as text instead of the game.
 
 The Game Exception in `LICENSE-ADDITIONAL-TERMS.md` covers the embedded runtime.
 
+**M15 design: `docs/export.md`** (architect, 2026-12-05; user questions 70–73 open). Changes to
+the steps above: the packaging, manifest patch, alignment, signing and keystore code is a new
+platform-independent crate **`murka-export`** (used by `murka-cli` and over JNI by the editor;
+no `apksig`, Gradle or SDK tools at export time); the template is a `template` build type
+**without native libraries**, which export takes from the editor's own APK; the icon becomes
+replaceable PNG layers; keys are PKCS#12 or JKS read in Rust (Android cannot read JKS).
+
+**Built (M15 E1–E8).** The editor runs the same `murka-export` code through seven JNI functions
+(`exportCreate/Run/Progress/Cancel/Close`, `keystoreInspect/Create`; request = flat value-syntax
+`mexport 1` file, answers = JSON). The template APK (`:player:assembleTemplate`, about 270 KB) is
+an editor asset copied to `cacheDir/template/`; `libmurka.so` for each ABI is read from the
+editor's own installed APK, so **the template and the editor must be built from the same
+source**. `ExportRunner` (app scope) saves, checks scripts, prepares the key (default key
+`noBackupFilesDir/keys/default.p12`, own keys listed in `keys.json` there, passwords in memory
+only), exports into `cacheDir/export/<project id>/`, and the result sheet installs the APK with
+a `PackageInstaller` session (`REQUEST_INSTALL_PACKAGES`), saves it via `ACTION_CREATE_DOCUMENT`
+or shares it through the editor's `FileProvider` (`com.kbs.murkaengine.files`). Project `.zip`
+export/import is Kotlin (`export/ProjectZip.kt`). Details and deviations: `docs/export.md`
+§21.1.
+
+**Built (M15 E9): app bundles for Google Play.** `murka-export::build_aab` makes a `.aab` from
+the **AAB kit** `player-aab-kit.zip` (`:player:aabKit`: the template's unsigned bundle from
+`bundleTemplate`, about 285 KB; protobuf manifest, `resources.pb`, `res/`, dex, engine assets,
+`BundleConfig.pb` with 16 KB native alignment and the no-compress globs), shipped next to the
+template as the editor asset `player/player-aab-kit.zip`. Export patches the protobuf manifest
+(`aab/proto_xml.rs`, a small wire-format reader/writer, no `prost`), replaces the icon layers,
+adds `base/lib/<abi>/libmurka.so` (from the editor APK, like APK export), the game under
+`base/assets/game/` with `game.index`, and writes `base/assets.pb` and `base/native.pb`; it signs
+with a **JAR (v1) signature** (`aab/jar_sign.rs`: `META-INF/MANIFEST.MF`, `CERT.SF`,
+`CERT.RSA` = PKCS#7 SignedData, SHA-256, RSA), the format `jarsigner` makes and Google Play
+expects for an upload key. The JNI request takes `format = "aab"` (the kit is then `template`);
+the editor's "Build AAB" uses the same dialog and a result sheet with Save to… / Share only.
+Details: `docs/export.md` §21.2.
+
 ---
 
 ### 13.5 The packed game in the APK
@@ -1179,55 +1227,66 @@ murka script [--no-timeout] [--root <dir>] <file.murka>
   touch and keyboard mapping is in section 10.
 - Argument parsing is hand-written (a handful of flags; no `clap`).
 
-### 14.1 `murka export` and `murka keygen` (M12.1)
+### 14.1 `murka export`, `murka keygen`, `murka apk-check`, `murka aab-check` (M15)
 
-Until the on-device export of M15 exists, the desktop binary builds game APKs on this machine
-with the Android SDK, NDK and Rust it already has (user decision 10a), through the Gradle
-project in `android/` (`MURKA_ANDROID_DIR` overrides where it is; default: the source checkout
-the binary was built from).
+Since M15 the desktop export is built on the `murka-export` crate, the same code the editor
+uses on the phone (`docs/export.md` §12): no JDK, `zipalign`, `apksigner` or `keytool` is
+needed. Gradle is only needed once, to build the player template, when none is given or found.
 
 ```
-murka export [--package ID] [--keystore FILE [--alias NAME]] <game_dir>
-murka keygen [--alias NAME] [--name TEXT] <file.jks>
+murka export [--aab] [--package ID] [--keystore FILE [--alias NAME]]
+             [--abi arm64-v8a|armeabi-v7a|both] [--template APK|KIT] [--libs APK|DIR]
+             [--out FILE] <game_dir>
+murka keygen [--alias NAME] [--name TEXT] <file.p12>
+murka apk-check [--template] <file.apk>
+murka aab-check [--kit] <file.aab>
 ```
 
-- **First the checks of `murka check`**; errors stop the export. Then the package name:
-  `package` of `project.mproj`, or `--package` (it wins). It must be a legal `applicationId`
-  (two or more dot-separated parts, each starting with a Latin letter, only `a-z A-Z 0-9 _`),
-  not one of MurkaEngine's own (`com.kbs.murkaengine*`); errors show an example
-  (`com.yourname.catgame`); `com.example.*` is allowed with a warning (fine for testing,
-  Google Play refuses it). Different packages install side by side on a phone.
-- **Missing tools are reported all at once with the install command**: JDK 17+ (`pacman`),
-  the SDK platform 36, build tools 36.0.0 and NDK 27.2 (`sdkmanager`), cargo, `cargo-ndk`
-  (`cargo install`) and the two Rust targets (`rustup target add`). The SDK is found through
-  `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `android/local.properties` or `~/Android/Sdk` (then passed
-  to Gradle as `ANDROID_HOME`).
-- **Gradle** runs `:player:assembleDebug` or `:player:assembleRelease` with
-  `-Pmurka.game`, `-Pmurka.applicationId`, `-Pmurka.label` (project `name`),
-  `-Pmurka.versionName` / `-Pmurka.versionCode` (`version`, `versionCode`) and
-  `-Pmurka.orientation` (`display.orientation`). Values are ASCII with `\uXXXX` escapes (decoded
-  by `player/build.gradle.kts`), so Cyrillic names and paths survive any JVM locale. Without
-  these properties the build keeps its old defaults (placeholder package, `0.1.0`, the label
-  and orientation from `project.mproj`). Progress: one rewritten status line on a terminal
-  (task, cargo crate, elapsed time), the executed tasks otherwise; on failure the last 60 lines
-  of Gradle's output.
-- **Signing (decision 11a).** Without `--keystore`: a debug APK signed with the debug key, for
-  testing. With `--keystore`: a release build that Gradle leaves **unsigned**; `murka` then runs
-  the SDK's `zipalign -P 16 -f 4` and `apksigner sign` (v2 + v3 for minSdk 26) and
-  `apksigner verify`. Passwords are asked on the terminal without echo (or read from
-  `MURKA_KEYSTORE_PASSWORD` / `MURKA_KEY_PASSWORD` for scripts) before the build starts, and
-  reach only `apksigner`, through its own environment (`--ks-pass env:...`): never a command
-  line (`ps`), never Gradle (its configuration cache and task history would store inputs on
-  disk), never a log or the build folders; Gradle's environment has them removed. Minification
-  stays off (`isMinifyEnabled = false`). No custom icon yet (decision 12b).
-- **Output (decision 13a):** `<game_dir>/export/<name>-<version>.apk`, debug
-  `<name>-<version>-debug.apk`; characters that file systems or shells dislike become `_`,
-  letters of any script stay (`Котик_и_рыбки-1.0.0-debug.apk`).
-- **`keygen`** runs the JDK's `keytool -genkeypair` (PKCS12, RSA 2048, 10000 days, `CN=` from
-  `--name`, alias `game` by default; the key has the keystore's password) with the password from
-  keytool's environment (`-storepass:env`), refuses to overwrite a file, makes the file readable
-  by its owner only, and prints a warning to back it up and never lose or share it.
+- **First the checks of `murka check`**; errors stop the export. Then `project.mproj` (name,
+  version, versionCode, orientation) and the package name (`package`, or `--package`, which
+  wins): a legal `applicationId`, not MurkaEngine's own; errors show an example
+  (`com.yourname.catgame`); `com.example.*`, capitals and Java keywords give warnings.
+- **Template:** `--template`, else `android/player/build/outputs/apk/template/
+  player-template-unsigned.apk` (`MURKA_ANDROID_DIR` overrides `android/`; default: the source
+  checkout the binary was built from), else `./gradlew :player:assembleTemplate` is run once
+  (missing JDK 17+, SDK platform 36 or build tools 36.0.0 are reported together with their
+  install commands; Gradle's environment has the password variables removed).
+- **Engine libraries:** `--libs` (an APK with `lib/<abi>/libmurka.so`, like the editor's, or a
+  folder with `<abi>/libmurka.so`), else player-core's cargo-ndk output
+  `android/player-core/build/rust/release/`, else `.../debug/` with a warning, else an error with
+  the `cargo ndk` command. `--abi` chooses what ships (default both).
+- **Key:** without `--keystore` the default test key: `~/.android/debug.keystore` (password
+  `android`) if the SDK made one, else `$XDG_DATA_HOME/murka/debug-key.p12` (made once,
+  alias `androiddebugkey`, mode 0600). With `--keystore` (PKCS#12 or JKS): passwords are asked
+  on the terminal without echo, or read from `MURKA_KEYSTORE_PASSWORD` / `MURKA_KEY_PASSWORD`;
+  they stay in wiped memory and are never written to disk, a command line or a log. The key is
+  opened before packing, so a wrong password or alias fails fast; a JKS key with its own
+  password asks for it. A keystore inside the game folder gives a warning (key files are never
+  packed).
+- **Output:** `--out`, or `<game_dir>/export/<name>-<version>[-debug].apk` (`-debug` with the
+  test key; letters of any script stay, `Котик_и_рыбки-1.0.0-debug.apk`). The file is written
+  as `<output>.part` and renamed when signed. stdout gets the APK path; stderr a summary (size,
+  package, version, template, library sources, signer SHA-256, `adb install -r` hint).
+- **`keygen`** makes a PKCS#12 file in Rust (RSA 2048, SHA-256 self-signed certificate valid
+  10000 days, `CN=` from `--name`, alias `game` by default; PBES2/AES-256 + HMAC-SHA256 MAC):
+  password twice or `MURKA_KEYSTORE_PASSWORD`, at least 6 characters; never overwrites or
+  follows a link (`create_new`), mode 0600, then a "keep it safe" warning with the SHA-256.
   `.gitignore` ignores `*.jks`, `*.keystore`, `*.p12` and `export/`.
+- **`apk-check`** prints package, version, label, min SDK, orientation, ABIs and entries,
+  checks the alignment of every entry and the v2 + v3 signatures (`verify_apk`) and the
+  `game.index`; `--template` instead checks a template (unsigned, no libraries or game, icon
+  layers and `classes.dex`/`resources.arsc` present, the manifest patchable). Exit code 1 on any
+  problem.
+- **`--aab`** (E9) makes an Android App Bundle for Google Play instead, with the same flags:
+  `--template` is then the AAB kit (default `android/player/build/outputs/aab-kit/
+  player-aab-kit.zip`, else `./gradlew :player:aabKit` once), the output
+  `<name>-<version>[-debug].aab`, JAR-signed (SHA-256) with the key. The summary says to upload
+  it in the Play Console; a bundle signed with the default test key or without arm64-v8a gets a
+  note.
+- **`aab-check`** prints the same manifest lines for a bundle and checks the required entries,
+  `native.pb` against `base/lib/`, the `game.index`, every entry's digest and the JAR signature
+  (MANIFEST.MF first); `--kit` checks an AAB kit instead (unsigned, no libraries or game, icon
+  layers present, the manifest patchable).
 
 ---
 
@@ -1310,6 +1369,15 @@ BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, BSL-1.0, CC0-1.0, Unlicen
 | `cpal` | 0.18 | Apache-2.0 | murka-cli | desktop audio output, default features (ALSA only) |
 | `jni-sys` | 0.4 | MIT OR Apache-2.0 | murka-android (Android only) | raw JNI definitions (+ `jni-sys-macros`, a build-time proc macro: `syn`/`quote`/`proc-macro2`/`unicode-ident`, MIT OR Apache-2.0, `unicode-ident` also Unicode-3.0) |
 | `libc` | 0.2 | MIT OR Apache-2.0 | murka-android (Android only) | `dlopen`/`dlsym` for the GL loader |
+| `rsa` (RustCrypto) | 0.10 | MIT OR Apache-2.0 | murka-export | RSA key generation, PKCS#1 v1.5 SHA-256 signing and verification (features `std`, `encoding`, `getrandom`, `pkcs1v15`; 0.10 fixes RUSTSEC-2023-0071) |
+| `sha2`, `sha1` | 0.11 | MIT OR Apache-2.0 | murka-export | APK digests, certificates; SHA-1 for JKS and legacy PKCS#12 |
+| `hmac` | 0.13 | MIT OR Apache-2.0 | murka-export | PKCS#12 MAC |
+| `pbkdf2` | 0.13 | MIT OR Apache-2.0 | murka-export | PBES2 key derivation (feature `hmac` only) |
+| `aes`, `cbc` | 0.9, 0.2 | MIT OR Apache-2.0 | murka-export | PBES2 AES-CBC (`cbc` feature `alloc`) |
+| `des`, `rc2` | 0.9 | MIT OR Apache-2.0 | murka-export | legacy PKCS#12 (3DES keys, RC2-40 certificates) |
+| `getrandom` | 0.4 | MIT OR Apache-2.0 | murka-export | randomness for keys, salts, IVs (feature `sys_rng`) |
+| `zeroize` | 1 | Apache-2.0 OR MIT | murka-export | wiping passwords and key bytes |
+| `flate2`, `crc32fast` | 1.1, 1.5 | MIT OR Apache-2.0 | murka-export | APK deflate and CRC-32 (already in the tree through `png`; rust backend `miniz_oxide`) |
 | Noto Sans Regular (font file, not code) | latest release | **SIL OFL 1.1** | editor + player template assets | default font (Latin, Cyrillic, Greek) |
 | Sora Editor core (`io.github.rosemoe:editor`, Kotlin/Java) | 0.24.7 | **LGPL-2.1-or-later** | editor app only | code editor widget (M13.2); brings `androidx.annotation`, `androidx.collection` (Apache-2.0) and the Kotlin stdlib |
 
@@ -1341,6 +1409,19 @@ Dev tools (not linked into anything): `bindgen-cli` (BSD-3-Clause), `cargo-ndk`
 M12.1 adds no crates: `murka export` / `murka keygen` run the JDK's `keytool` (GPLv2 with the
 Classpath Exception, OpenJDK) and the SDK build tools' `zipalign` and `apksigner` (Apache-2.0)
 as separate processes; passwords are read without echo with `stty` (no `rpassword`).
+M15 (`murka-export`, `docs/export.md` §20) adds the RustCrypto crates above and their support
+crates, all MIT OR Apache-2.0: `crypto-bigint`, `crypto-primes`, `crypto-common`, `cipher`,
+`digest`, `block-buffer`, `block-padding`, `inout`, `hybrid-array`, `typenum`, `pkcs1`, `pkcs8`,
+`spki`, `der` (ASN.1 of the PKCS#8/SPKI encodings; our own PKCS#12/JKS/X.509 DER code is a small
+reader/writer in `murka-export`), `const-oid`, `base64ct`, `pem-rfc7468`, `signature`,
+`rand_core`, `cmov`, `ctutils`, `cpubits`, `cpufeatures` (and `r-efi`, UEFI-only, never built).
+The tools of M12.1 (`keytool`, `zipalign`, `apksigner`) are no longer run by `murka`; tests use
+them, and `openssl`, only to check interoperability when they are installed. The workspace
+`rust-version` is 1.89 (the RustCrypto 0.10/0.11 releases need it).
+`engine/assets/NOTICES.txt` lists every third-party crate linked into `libmurka.so` with the
+license text it is used under (MIT where there is a choice; Zlib; MPL-2.0 with the Symphonia
+source location), Box2D, and the Kotlin standard library; `tools/check.sh` fails when a linked
+crate is missing from it (`cargo tree -e normal,no-proc-macro` for both Android targets).
 Android side: AndroidX, Jetpack Compose, Material 3, Kotlin stdlib and `apksig` are Apache-2.0.
 Sora Editor (M13.2) is LGPL-2.1-or-later, which is GPLv3-compatible (LGPL 2.1 §3 allows
 conveying it under the GPL); it is only in the editor app, never in exported games.
@@ -1351,7 +1432,7 @@ Notes:
   exported runtime.
 - **MPL-2.0** (`symphonia`) is GPLv3-compatible (MPL-2.0 §3.3). It is file-level copyleft, so
   proprietary games under the Game Exception can include it, provided the notice says where the
-  source of the MPL files is available. The export step adds a `THIRD_PARTY_NOTICES` file.
+  source of the MPL files is available. Exported games carry `assets/engine/NOTICES.txt`.
 - **SIL OFL 1.1** (Noto Sans): the FSF lists the OFL as a free license that is not GPL-compatible
   for *combining into one program*. That does not matter here because the font is **data shipped as
   a separate file** next to the GPL program (mere aggregation), never compiled or linked into it.
@@ -1410,7 +1491,7 @@ has a concrete demo or test.
 | M13 | **Editor skeleton** (Compose M3): project registry and new-project dialog (name, extension, orientation, storage backend), `ProjectStorage` with internal and shared-folder (SAF) backends + run-mirror sync, project zip import/export, file browser, asset import, code editor with diagnostics from Rust, run in `:game` process with error screen, log console. **M13.1 done** (app shell); **M13.2 built** (code editor, file tree, import, save/autosave, runs, console; `docs/editor-ui.md`); project zip import/export moves to M15 with export. | Create one internal and one shared-folder project on the phone, write a script, run it, see errors with line numbers; export a project to zip and import it back. |
 | M14 | **Visual scene editor** (redesigned, `docs/scene-editor.md`; user decision 31б: changes are written into the scene script's top-level `create.*` lines, not `.mscn`): `create.Picture`, scene-code reader/editor in Rust with verified minimal text edits, preview by `murka-render` in a `GLSurfaceView`, move/resize/rotate handles, grid and snapping, properties panel, add/copy/paste/delete/draw order, camera frame, undo/redo, scenes in the drawer. | Build the example game's scene entirely on the phone. |
 | M14.1 | **Collision editor** (`docs/collision-editor.md`; Rust part C1–C6 built): `.mcol` files, `load.collision`, `obj.collision`, `texture.flipX`/`collision.flipX`, `body.shape` `"auto"` = picture outline (62b), convex pieces, `murka collision`, JNI; then the Compose editor (C7) and scene-editor integration (C8). | A concave `.mcol` shape and a traced picture hold a ball (`tests/projects/collision`); the editor edits and traces on the phone. |
-| M15 | **Export**: player template in editor assets, asset injection, manifest/icon patch, alignment (incl. 16 KB `.so`), v2/v3 signing, keystore management, license notices. | An exported APK installs and runs on a device without the editor. **Version 1.** |
+| M15 | **Export** (design `docs/export.md`, phases E1–E9): crate `murka-export`, player template in editor assets, asset injection, manifest/icon patch, alignment (incl. 16 KB `.so`), v2/v3 signing, keystore management, license notices, project zip export/import, AAB (question 70). | An exported APK installs and runs on a device without the editor. **Version 1.** |
 
 The visual drag-and-drop scene viewport (the Rust renderer in a GL view inside the editor, with
 selection and move/rotate/scale handles), planned for right after v1, moved into M14.

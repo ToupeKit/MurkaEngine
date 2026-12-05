@@ -39,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -104,10 +105,25 @@ fun ProjectListScreen(app: EditorApplication, nav: Navigator) {
         }
     }
 
+    val showMessage: (String) -> Unit = { text -> scope.launch { snackbar.showSnackbar(text) } }
+    val exportZip = rememberProjectZipExporter(app, showMessage)
+    // The picked zip (saveable: the picker may outlive this activity).
+    var importUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) importUri = uri.toString()
+    }
+    val pickZip = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
+
     ScreenScaffold(
         title = stringResource(R.string.projects_title),
         onBack = nav::back,
         snackbarHostState = snackbar,
+        actions = {
+            com.kbs.murkaengine.editor.ui.components.TooltipIconButton(
+                label = stringResource(R.string.zip_import_menu),
+                onClick = pickZip,
+            ) { Icon(icon(R.drawable.ic_upload), null) }
+        },
         floatingActionButton = {
             if (!projects.isNullOrEmpty()) {
                 ExtendedFloatingActionButton(
@@ -135,6 +151,11 @@ fun ProjectListScreen(app: EditorApplication, nav: Navigator) {
                     Spacer(Modifier.size(8.dp))
                     Text(stringResource(R.string.action_create_project))
                 }
+                OutlinedButton(onClick = pickZip, shapes = ButtonDefaults.shapes()) {
+                    Icon(icon(R.drawable.ic_upload), null)
+                    Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.zip_import_menu))
+                }
             }
             else -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 300.dp),
@@ -158,12 +179,25 @@ fun ProjectListScreen(app: EditorApplication, nav: Navigator) {
                             }
                         },
                         onRename = { renaming = p },
+                        onExportZip = { exportZip(p.id) },
                         onDelete = { deleting = p },
                         modifier = Modifier.animateItem(),
                     )
                 }
             }
         }
+    }
+
+    importUri?.let { u ->
+        ImportProjectDialog(
+            app = app,
+            uri = Uri.parse(u),
+            onImported = { id ->
+                importUri = null
+                nav.push(Route.Workspace(id))
+            },
+            onDismiss = { importUri = null },
+        )
     }
 
     renaming?.let { p ->
@@ -226,6 +260,7 @@ private fun ProjectCard(
     project: ProjectSummary,
     onOpen: () -> Unit,
     onRename: () -> Unit,
+    onExportZip: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -289,13 +324,13 @@ private fun ProjectCard(
                     color = if (available) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onErrorContainer,
                 )
             }
-            ProjectMenu(project.name, onRename = onRename, onDelete = onDelete, canRename = available)
+            ProjectMenu(project.name, onRename = onRename, onExportZip = onExportZip, onDelete = onDelete, canRename = available)
         }
     }
 }
 
 @Composable
-private fun ProjectMenu(name: String, onRename: () -> Unit, onDelete: () -> Unit, canRename: Boolean) {
+private fun ProjectMenu(name: String, onRename: () -> Unit, onExportZip: () -> Unit, onDelete: () -> Unit, canRename: Boolean) {
     var open by remember { mutableStateOf(false) }
     Box {
         com.kbs.murkaengine.editor.ui.components.TooltipIconButton(
@@ -310,6 +345,15 @@ private fun ProjectMenu(name: String, onRename: () -> Unit, onDelete: () -> Unit
                 onClick = {
                     open = false
                     onRename()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.export_zip_menu)) },
+                leadingIcon = { Icon(icon(R.drawable.ic_archive), null) },
+                enabled = canRename,
+                onClick = {
+                    open = false
+                    onExportZip()
                 },
             )
             DropdownMenuItem(

@@ -5,7 +5,9 @@ import android.content.res.AssetManager
 /**
  * The natives of libmurka.so (engine/crates/murka-android/src/android/jni.rs), registered by
  * the library's JNI_OnLoad. A player is a handle (a native pointer, 0 = none). The editor
- * uses the same library ([checkProject]).
+ * uses the same library ([checkProject], game export [exportRun]). Every external declared
+ * here must exist in libmurka.so's RegisterNatives table and the other way round, so the
+ * player template (R8 keeps these natives, consumer-rules.pro) always matches the library.
  *
  * Threading (docs/ARCHITECTURE.md §5): every call with a handle, and [create] too, runs on
  * GLSurfaceView's GL thread. Errors and Rust panics arrive as [RuntimeException].
@@ -199,4 +201,45 @@ object NativeBridge {
 
     /** Frees a trace handle; it is invalid afterwards. */
     @JvmStatic external fun collisionTraceClose(handle: Long)
+
+    // ---- game export (docs/export.md §13.1) -----------------------------------------------
+
+    /** [exportProgress] stages (`stage * 10000 + permille`). */
+    const val EXPORT_STAGE_STARTING = 0
+    const val EXPORT_STAGE_PACKING = 1
+    const val EXPORT_STAGE_ENGINE = 2
+    const val EXPORT_STAGE_SIGNING = 3
+    const val EXPORT_STAGE_DONE = 4
+
+    /** Editor function: a handle for one export (progress + cancel flag); close it with [exportClose]. */
+    @JvmStatic external fun exportCreate(): Long
+
+    /**
+     * Editor function (blocks; a background thread): builds the APK described by [request]
+     * (an `mexport 1` data document) and signs it. The passwords are only read; the caller
+     * wipes the arrays afterwards. Returns `{"ok":true,"output":...}` or
+     * `{"ok":false,"kind":...,"message":...,"hints":[...]}`.
+     */
+    @JvmStatic
+    external fun exportRun(handle: Long, request: String, storePassword: CharArray?, keyPassword: CharArray?): String
+
+    /** Any thread, while [exportRun] runs: `stage * 10000 + permille`. */
+    @JvmStatic external fun exportProgress(handle: Long): Int
+
+    /** Any thread: asks the running export to stop (it answers kind "cancelled"). */
+    @JvmStatic external fun exportCancel(handle: Long)
+
+    /** Frees the handle after [exportRun] returned; it is invalid afterwards. */
+    @JvmStatic external fun exportClose(handle: Long)
+
+    /** Editor function (any thread): the keys of the key file at [path], as JSON. */
+    @JvmStatic external fun keystoreInspect(path: String, password: CharArray): String
+
+    /**
+     * Editor function (any thread, takes seconds): makes an RSA 2048 key with a self-signed
+     * certificate `CN=<name>` valid for [days] days, written as PKCS#12 to [path] (never over
+     * an existing file). Returns the new file's keys as JSON, or the error.
+     */
+    @JvmStatic
+    external fun keystoreCreate(path: String, password: CharArray, alias: String, name: String, days: Int): String
 }

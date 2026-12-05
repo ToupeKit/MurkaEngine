@@ -53,6 +53,28 @@ cargo clippy --workspace --all-targets -- -D warnings
 step "cargo test (desktop)"
 cargo test --workspace
 
+# Exported games carry assets/NOTICES.txt (docs/export.md §15): every third-party crate linked
+# into libmurka.so (murka-android, and murka-export which the editor links in) must be listed
+# there. Proc-macro crates only run at build time and are not linked.
+step "license notices (assets/NOTICES.txt)"
+linked=$(
+    for target in aarch64-linux-android armv7-linux-androideabi; do
+        cargo tree -p murka-android -p murka-export --target "$target" -e normal,no-proc-macro \
+            --prefix none
+    done | awk 'NF { print $1, substr($2, 2) }' | sort -u | grep -v '^murka-'
+)
+missing=0
+while read -r name version; do
+    if ! grep -qF -- "  - $name $version (" assets/NOTICES.txt; then
+        echo "error: $name $version is linked into libmurka.so but missing from assets/NOTICES.txt" >&2
+        missing=1
+    fi
+done <<<"$linked"
+if [ "$missing" = 1 ]; then
+    echo "  add each one with the license text it is used under (docs/export.md §15)" >&2
+    exit 1
+fi
+
 # murka-cli is the desktop runner (winit/glutin/cpal later); it is never built for Android.
 step "cargo build (arm64-v8a, armeabi-v7a)"
 cargo ndk --platform "$ANDROID_API" -t arm64-v8a -t armeabi-v7a \

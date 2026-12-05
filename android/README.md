@@ -51,6 +51,21 @@ Values may use `\uXXXX` escapes (the export sends non-ASCII text that way). The 
 `player/build/outputs/apk/release/player-release-unsigned.apk`, which `murka export --keystore`
 aligns and signs with `apksigner`, so signing passwords never pass through Gradle.
 
+### Player template (game export, `docs/export.md` §5)
+
+```sh
+./gradlew :player:assembleTemplate   # player/build/outputs/apk/template/player-template-unsigned.apk
+```
+
+The `template` build type is release-like (not debuggable, unsigned, R8), with **no native
+libraries and no `assets/game/`** (player-core's `template` type does not run cargo-ndk); export
+adds the game, takes `libmurka.so` from the editor's APK (or `--libs`), patches the manifest and
+icon, aligns and signs. The icon is two PNG layers in `res/mipmap-xxxhdpi/` that export replaces.
+`gradle.properties` sets `android.enableResourceOptimizations=false` so AGP keeps the resource
+paths export looks for; `murka apk-check --template <apk>` checks a built template. The editor's
+`:editor:assemble*` builds it and ships it as the asset `player/player-template.apk`; the
+template and the editor's `libmurka.so` must come from the same source (JNI method names).
+
 ## Game APKs: `murka export`
 
 From the engine folder (`cargo build -p murka-cli` makes `target/debug/murka`):

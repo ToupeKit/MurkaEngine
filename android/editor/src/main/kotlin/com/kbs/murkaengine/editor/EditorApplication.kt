@@ -1,6 +1,7 @@
 package com.kbs.murkaengine.editor
 
 import android.app.Application
+import com.kbs.murkaengine.editor.export.ExportRunner
 import com.kbs.murkaengine.editor.project.ProjectRepository
 import com.kbs.murkaengine.editor.settings.SettingsRepository
 import com.kbs.murkaengine.editor.workspace.WorkspaceSession
@@ -14,6 +15,9 @@ class EditorApplication : Application() {
     val projects: ProjectRepository by lazy { ProjectRepository(this) }
     val settings: SettingsRepository by lazy { SettingsRepository(this) }
 
+    /** Game export and signing keys (docs/export.md §13.2); passwords live only in its memory. */
+    val exports: ExportRunner by lazy { ExportRunner(this) }
+
     /** For writes that must finish even when the screen that started them is gone. */
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -22,6 +26,9 @@ class EditorApplication : Application() {
 
     fun session(projectId: String): WorkspaceSession =
         sessions.getOrPut(projectId) { WorkspaceSession(this, projectId).also { it.start() } }
+
+    /** The project's open session, if it has one (export saves its changed files first). */
+    fun openSession(projectId: String): WorkspaceSession? = sessions[projectId]
 
     fun closeSession(projectId: String) {
         sessions.remove(projectId)?.close()

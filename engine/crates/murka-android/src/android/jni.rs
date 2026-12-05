@@ -7,6 +7,9 @@
 //! comes from `GLSurfaceView`'s GL thread; the editor functions `checkProject`, `sceneEdit`
 //! and `sceneUses` are stateless and run on any thread. The scene editor's preview (M14) is
 //! a `jlong` handle to a boxed [`ScenePreview`], used on its own `GLSurfaceView`'s GL thread.
+//! Game export (M15, `docs/export.md` §13.1) is a `jlong` handle to a boxed
+//! [`murka_export::Progress`]: `exportRun` blocks on one thread while another polls
+//! `exportProgress` or calls `exportCancel`; passwords arrive as `char[]` and are wiped.
 //!
 //! Each entry point catches panics and turns them, like `Err` results, into a Java
 //! `RuntimeException` (release builds keep `panic = "unwind"` for this).
@@ -18,12 +21,13 @@ use std::ptr::NonNull;
 use std::time::Instant;
 
 use jni_sys::{
-    JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jclass, jdouble,
-    jfloat, jint, jlong, jobject, jobjectArray, jsize, jstring,
+    JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jcharArray,
+    jclass, jdouble, jfloat, jint, jlong, jobject, jobjectArray, jsize, jstring,
 };
 use murka_core::collision::json::TraceHandle;
 use murka_core::manifest::Orientation;
 use murka_core::{DefaultFont, DeviceInfo, DirVfs, Vfs};
+use murka_export::{Progress, Zeroizing};
 use murka_runtime::{EditorGrid, Override, ScenePreview};
 
 use super::aaudio::AudioOutput;
@@ -657,6 +661,158 @@ extern "system" fn collision_trace_close(env: *mut JNIEnv, _class: jclass, handl
     }
 }
 
+// ---- game export (M15, docs/export.md §13.1) --------------------------------------------------
+
+/// A password from a Java `char[]` (null = none). The copy of the UTF-16 units is wiped; the
+/// caller wipes the Java array.
+///
+/// # Safety
+/// `env` is valid and `chars` is null or a live `char[]` reference.
+unsafe fn password(env: *mut JNIEnv, chars: jcharArray) -> Option<Zeroizing<String>> {
+    if chars.is_null() {
+        return None;
+    }
+    // SAFETY: valid env and array (caller contract); the buffer holds `len` units.
+    unsafe {
+        let len = jni!(env, GetArrayLength, chars);
+        let mut units = Zeroizing::new(vec![0u16; usize::try_from(len).unwrap_or(0)]);
+        jni!(env, GetCharArrayRegion, chars, 0, len, units.as_mut_ptr());
+        Some(crate::export::password_from_utf16(&units))
+    }
+}
+
+/// The export progress behind a handle.
+///
+/// # Safety
+/// `handle` is 0 or a value returned by `exportCreate` and not yet passed to `exportClose`.
+/// Several threads may use it at once (it is atomics only).
+unsafe fn export_progress<'a>(handle: jlong) -> Result<&'a Progress, String> {
+    let ptr = handle as usize as *const Progress;
+    // SAFETY: see the function contract.
+    unsafe { ptr.as_ref() }.ok_or_else(|| "the export is closed".to_owned())
+}
+
+/// `exportCreate(): Long`: a handle for one export (progress and cancel flag).
+extern "system" fn export_create(env: *mut JNIEnv, _class: jclass) -> jlong {
+    // SAFETY: valid env.
+    unsafe {
+        guard(env, "exportCreate", || {
+            Ok(Box::into_raw(Box::new(Progress::new())) as usize as jlong)
+        })
+    }
+}
+
+/// `exportRun(h, request, storePassword, keyPassword): String`: builds the APK (blocks); the
+/// report or the error as JSON (`crate::export::run_export_json`).
+extern "system" fn export_run(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    request: jstring,
+    store_password: jcharArray,
+    key_password: jcharArray,
+) -> jstring {
+    // SAFETY: the JVM passes a valid env and live references; handle contract of
+    // `export_progress` (the editor closes it only after this call returned).
+    unsafe {
+        let json = guard(env, "exportRun", || {
+            let progress = export_progress(handle)?;
+            let request = string(env, request);
+            let store = password(env, store_password).unwrap_or_default();
+            let key = password(env, key_password);
+            Ok(crate::export::run_export_json(
+                progress, &request, store, key,
+            ))
+        });
+        new_string(env, &json)
+    }
+}
+
+/// `exportProgress(h): Int`: `stage * 10000 + permille`.
+extern "system" fn export_progress_code(env: *mut JNIEnv, _class: jclass, handle: jlong) -> jint {
+    // SAFETY: valid env; handle contract of `export_progress`.
+    unsafe {
+        guard(env, "exportProgress", || {
+            Ok(crate::export::progress_code(export_progress(handle)?))
+        })
+    }
+}
+
+/// `exportCancel(h)`: asks the running export to stop.
+extern "system" fn export_cancel(env: *mut JNIEnv, _class: jclass, handle: jlong) {
+    // SAFETY: valid env; handle contract of `export_progress`.
+    unsafe {
+        guard(env, "exportCancel", || {
+            export_progress(handle)?.cancel();
+            Ok(())
+        })
+    }
+}
+
+/// `exportClose(h)`: frees the handle (after `exportRun` returned); invalid afterwards.
+extern "system" fn export_close(env: *mut JNIEnv, _class: jclass, handle: jlong) {
+    // SAFETY: valid env; `handle` came from `exportCreate`, no call uses it any more and the
+    // Kotlin side forgets it, so it is freed once.
+    unsafe {
+        guard(env, "exportClose", || {
+            let ptr = handle as usize as *mut Progress;
+            if !ptr.is_null() {
+                drop(Box::from_raw(ptr));
+            }
+            Ok(())
+        })
+    }
+}
+
+/// `keystoreInspect(path, password): String`: the keys of a key file as JSON.
+extern "system" fn keystore_inspect(
+    env: *mut JNIEnv,
+    _class: jclass,
+    path: jstring,
+    password_chars: jcharArray,
+) -> jstring {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        let json = guard(env, "keystoreInspect", || {
+            let path = string(env, path);
+            let pw = password(env, password_chars).unwrap_or_default();
+            Ok(crate::export::keystore_inspect_json(
+                std::path::Path::new(&path),
+                &pw,
+            ))
+        });
+        new_string(env, &json)
+    }
+}
+
+/// `keystoreCreate(path, password, alias, name, days): String`: makes a new key file (RSA
+/// 2048, PKCS#12); its keys as JSON, or the error.
+extern "system" fn keystore_create(
+    env: *mut JNIEnv,
+    _class: jclass,
+    path: jstring,
+    password_chars: jcharArray,
+    alias: jstring,
+    name: jstring,
+    days: jint,
+) -> jstring {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        let json = guard(env, "keystoreCreate", || {
+            let path = string(env, path);
+            let pw = password(env, password_chars).unwrap_or_default();
+            Ok(crate::export::keystore_create_json(
+                std::path::Path::new(&path),
+                &pw,
+                &string(env, alias),
+                &string(env, name),
+                days,
+            ))
+        });
+        new_string(env, &json)
+    }
+}
+
 /// The scene preview behind a handle.
 ///
 /// # Safety
@@ -1225,6 +1381,25 @@ fn natives() -> Vec<JNINativeMethod> {
             c"collisionTraceClose",
             c"(J)V",
             collision_trace_close as *mut c_void,
+        ),
+        method(c"exportCreate", c"()J", export_create as *mut c_void),
+        method(
+            c"exportRun",
+            c"(JLjava/lang/String;[C[C)Ljava/lang/String;",
+            export_run as *mut c_void,
+        ),
+        method(c"exportProgress", c"(J)I", export_progress_code as *mut c_void),
+        method(c"exportCancel", c"(J)V", export_cancel as *mut c_void),
+        method(c"exportClose", c"(J)V", export_close as *mut c_void),
+        method(
+            c"keystoreInspect",
+            c"(Ljava/lang/String;[C)Ljava/lang/String;",
+            keystore_inspect as *mut c_void,
+        ),
+        method(
+            c"keystoreCreate",
+            c"(Ljava/lang/String;[CLjava/lang/String;Ljava/lang/String;I)Ljava/lang/String;",
+            keystore_create as *mut c_void,
         ),
     ]
 }

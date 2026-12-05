@@ -99,6 +99,19 @@ class Navigator(private val stack: SnapshotStateList<Route>) {
         while (stack.size > 1 && stack.last() !is Route.Workspace) stack.removeAt(stack.lastIndex)
     }
 
+    /**
+     * Shows the project's workspace: goes back to it when it is under the current screen
+     * (project settings opened from the code editor), else opens it.
+     */
+    fun openWorkspace(projectId: String) {
+        val target = Route.Workspace(projectId)
+        if (target in stack) {
+            while (stack.last() != target) stack.removeAt(stack.lastIndex)
+        } else {
+            stack.add(target)
+        }
+    }
+
     /** Replaces the top screen (create project -> the new project). */
     fun replaceTop(route: Route) {
         stack[stack.lastIndex] = route

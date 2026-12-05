@@ -9,6 +9,9 @@ package com.kbs.murkaengine.editor.util
 object MiniJson {
     class ParseException(message: String) : Exception(message)
 
+    /** Deeper arrays and objects are a [ParseException], not a StackOverflowError. */
+    const val MAX_DEPTH = 256
+
     fun parse(text: String): Any? {
         val p = Parser(text)
         p.ws()
@@ -20,6 +23,17 @@ object MiniJson {
 
     private class Parser(val s: String) {
         var i = 0
+        var depth = 0
+
+        /** Parses a nested array or object with [read], counting the depth. */
+        inline fun <T> nested(read: () -> T): T {
+            if (++depth > MAX_DEPTH) fail("nested deeper than $MAX_DEPTH levels")
+            try {
+                return read()
+            } finally {
+                depth--
+            }
+        }
 
         fun ws() {
             while (i < s.length && s[i].isWhitespace()) i++
@@ -30,8 +44,8 @@ object MiniJson {
         fun value(): Any? {
             if (i >= s.length) fail("unexpected end")
             return when (val c = s[i]) {
-                '{' -> obj()
-                '[' -> arr()
+                '{' -> nested { obj() }
+                '[' -> nested { arr() }
                 '"' -> str()
                 't' -> word("true", true)
                 'f' -> word("false", false)

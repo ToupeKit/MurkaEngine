@@ -77,7 +77,7 @@ data class CopiedObject(
         /** Keys a paste may carry (positions come from the paste place). */
         private val KEYS = listOf(
             "width", "height", "radius", "scale", "text", "color", "picture",
-            "rotation", "alpha", "visible", "flipX", "type", "fixed", "collision",
+            "rotation", "alpha", "visible", "flipX", "type", "fixed", "collision", "sensor",
         )
 
         fun of(o: SceneObject): CopiedObject {

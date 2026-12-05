@@ -168,7 +168,13 @@ fun PropertiesPanel(o: SceneObject, actions: PropertyActions, modifier: Modifier
         SwitchProp(o, "visible", stringResource(R.string.scene_prop_visible), true, actions)
         if (o.kind != ObjKind.Text) SwitchProp(o, "flipX", stringResource(R.string.scene_prop_flip), false, actions)
         PhysicsProp(o, actions)
-        if (o.text("type") != null || o.isLocked("type")) CollisionProp(o, actions)
+        if (o.text("type") != null || o.isLocked("type")) {
+            CollisionProp(o, actions)
+            SwitchProp(
+                o, "sensor", stringResource(R.string.scene_prop_sensor), false, actions,
+                supporting = stringResource(R.string.scene_prop_sensor_hint),
+            )
+        }
         Spacer(Modifier.padding(8.dp))
     }
 }
@@ -417,14 +423,26 @@ private fun AlphaProp(o: SceneObject, actions: PropertyActions) {
 }
 
 @Composable
-private fun SwitchProp(o: SceneObject, key: String, label: String, default: Boolean, actions: PropertyActions) {
+private fun SwitchProp(
+    o: SceneObject,
+    key: String,
+    label: String,
+    default: Boolean,
+    actions: PropertyActions,
+    supporting: String? = null,
+) {
     if (o.isLocked(key)) {
         LockedProp(o, key, label, actions)
         return
     }
     val on = o.bool(key) ?: default
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            supporting?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         Switch(checked = on, onCheckedChange = { actions.set(listOf(key to DataValue.Bool(it))) })
     }
 }

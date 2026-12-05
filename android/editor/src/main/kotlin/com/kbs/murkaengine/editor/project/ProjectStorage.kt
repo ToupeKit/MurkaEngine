@@ -4,6 +4,8 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -41,6 +43,12 @@ interface ProjectStorage {
 
     /** Renames the last part of [path]; returns the new path. */
     suspend fun rename(path: String, newName: String): String
+
+    /** Creates or replaces a file from a stream (big files never sit in memory as a whole). */
+    suspend fun writeFrom(path: String, source: InputStream) = write(path, source.readBytes())
+
+    /** Copies a file into a stream. */
+    suspend fun readTo(path: String, out: OutputStream) = out.write(read(path))
 }
 
 suspend fun ProjectStorage.readText(path: String): String = read(path).toString(Charsets.UTF_8)
@@ -102,16 +110,30 @@ class InternalProjectStorage(val root: File) : ProjectStorage {
 
     override suspend fun read(path: String): ByteArray = withContext(Dispatchers.IO) { file(path).readBytes() }
 
-    override suspend fun write(path: String, data: ByteArray) = withContext(Dispatchers.IO) {
+    override suspend fun write(path: String, data: ByteArray) = writeWith(path) { it.write(data) }
+
+    override suspend fun writeFrom(path: String, source: InputStream) = writeWith(path) { source.copyTo(it, 1 shl 16) }
+
+    override suspend fun readTo(path: String, out: OutputStream) = withContext(Dispatchers.IO) {
+        file(path).inputStream().use { it.copyTo(out, 1 shl 16) }
+        Unit
+    }
+
+    private suspend fun writeWith(path: String, body: (OutputStream) -> Unit) = withContext(Dispatchers.IO) {
         val target = file(path)
         if (target == root) throw IOException("cannot write the project folder itself")
         target.parentFile?.mkdirs()
         // Write next to the file, sync it to the disk, then rename over it: an interrupted
         // save (crash, empty battery) leaves the old file or the new one, never half a file.
         val tmp = File(target.parentFile, ".${target.name}.tmp")
-        FileOutputStream(tmp).use {
-            it.write(data)
-            it.fd.sync()
+        try {
+            FileOutputStream(tmp).use {
+                body(it)
+                it.fd.sync()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
         }
         if (!tmp.renameTo(target)) {
             tmp.delete()

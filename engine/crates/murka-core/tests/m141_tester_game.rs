@@ -800,10 +800,90 @@ fn catgame(extra: &str) -> (Game, BufferSink) {
              create.Animation(\"Run\", \"pictures/cat_run1.png\", \"pictures/cat_run2.png\", \"pictures/cat_run3.png\", \"pictures/cat_run4.png\")\n\
              {extra}\n{old}\n"
         )).unwrap();
-    let mut game = Game::open(Box::new(vfs), GameConfig::default()).unwrap();
+    // The game drops fish and rocks at random places; a clock seed made every run different
+    // (a rock knocking the cat failed the tests now and then). Seed 3 drops a rock on the
+    // standing cat's shoulder at tick 173 and a fish into its walk.
+    let config = GameConfig {
+        random_seed: Some(CATGAME_SEED),
+        ..GameConfig::default()
+    };
+    let mut game = Game::open(Box::new(vfs), config).unwrap();
     let out = BufferSink::new();
     game.set_output(Box::new(out.clone()));
     (game, out)
+}
+
+const CATGAME_SEED: u64 = 3;
+
+/// Cat.x every tick from `from` to `to` of a catgame run with `extra` (a script that prints
+/// `tf Cat.x`).
+fn catgame_xs(extra: &str, ticks: u32) -> Vec<(u32, f64)> {
+    let (mut game, out) = catgame(extra);
+    game.start().unwrap_or_else(|e| panic!("{}", e.render()));
+    for _ in 0..ticks {
+        game.frame(DT).unwrap_or_else(|e| panic!("{}", e.render()));
+    }
+    game.vm().flush_output();
+    out.contents()
+        .lines()
+        .filter_map(|l| {
+            let (a, b) = l.split_once(' ')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .collect()
+}
+
+#[test]
+fn catgame_runs_are_identical() {
+    // Same input, same seed: the same game, tick for tick (no HashMap order, clock or
+    // thread timing leaks into the simulation).
+    let extra = "\
+var tf = 0\n\
+func update(dt)\n\
+    tf += 1\n\
+    if tf == 90 then Cat.jump(650) end\n\
+    if tf == 260 then Cat.dir = 1 end\n\
+    print(tf, Cat.x, Cat.y, len(find.class(\"Fish\")), len(find.class(\"Rock\")))\n\
+end\n";
+    let run = || {
+        let (mut game, out) = catgame(extra);
+        game.start().unwrap_or_else(|e| panic!("{}", e.render()));
+        for _ in 0..600 {
+            game.frame(DT).unwrap_or_else(|e| panic!("{}", e.render()));
+        }
+        game.vm().flush_output();
+        out.contents()
+    };
+    let first = run();
+    assert!(first.lines().count() >= 600, "{first}");
+    for _ in 0..3 {
+        assert!(run() == first, "two runs of the same game differ");
+    }
+}
+
+#[test]
+fn catgame_knocked_cat_does_not_slide_on() {
+    // A rock that hits the standing cat's shoulder pushes it aside; it must stop on the
+    // ground, not slide on with no input (the cat had body.friction = 0).
+    let extra = "\
+var tf = 0\n\
+func update(dt)\n\
+    tf += 1\n\
+    if tf == 100 then create.class.Rock(\"Rock\", 64, -120) end\n\
+    if tf >= 90 then print(tf, Cat.x) end\n\
+end\n\
+func collision(\"Cat\", \"Rock\")\n\
+    print(\"hit\", tf)\n\
+end\n";
+    let xs = catgame_xs(extra, 300);
+    let start = xs.iter().find(|r| r.0 == 99).unwrap().1;
+    let end = xs.iter().find(|r| r.0 == 300).unwrap().1;
+    let moved = xs.iter().map(|r| (r.1 - start).abs()).fold(0.0, f64::max);
+    assert!(moved > 0.0, "the rock did not touch the cat: {xs:?}");
+    assert!(
+        (end - start).abs() < 5.0,
+        "the knocked cat slid from {start} to {end}"
+    );
 }
 
 #[test]
@@ -1073,4 +1153,149 @@ print(a.collision.flipX, t.collision.flipX)\n";
         out, "true false\ntrue false\n",
         "flip switch shared between objects"
     );
+}
+
+/// A catgame run with `script` in `update` (`tf` counts frames; it may make one fish named
+/// "Fish" near the cat). Falling rocks and the game's own fish are removed at once. Returns
+/// the cat's (x, y) after every frame and the frame in which the script's fish was caught
+/// (it vanished above the ground).
+fn catgame_catch(script: &str, ticks: u32) -> (Vec<(f64, f64)>, Option<usize>) {
+    let extra = format!(
+        "var tf = 0\n\
+         func update(dt)\n\
+             tf += 1\n\
+             for r in find.class(\"Rock\") do destroy.object(r) end\n\
+             for f in find.class(\"Fish\") do if f.y > 250 then destroy.object(f) end end\n\
+             {script}\n\
+         end\n"
+    );
+    let (mut game, _) = catgame(&extra);
+    game.start().unwrap_or_else(|e| panic!("{}", e.render()));
+    let mut cat = Vec::new();
+    let mut fish: Option<(murka_core::NodeId, f64)> = None;
+    let mut gone = false;
+    let mut caught = None;
+    for frame in 1..=ticks as usize {
+        game.frame(DT).unwrap_or_else(|e| panic!("{}", e.render()));
+        cat.push(pos(&game, "Cat"));
+        let tree = &game.world().tree;
+        let y_of = |id| tree.get(id).and_then(|n| n.kind.object()).map(|o| o.y);
+        match fish {
+            None => {
+                fish = tree
+                    .find_all_by_name("Fish")
+                    .iter()
+                    .find_map(|&id| y_of(id).filter(|&y| y < 200.0).map(|y| (id, y)));
+            }
+            Some((id, y)) if !gone => match y_of(id).filter(|_| tree.is_alive(id)) {
+                Some(now) => fish = Some((id, now)),
+                None => {
+                    gone = true;
+                    if y > -250.0 {
+                        caught = Some(frame);
+                    }
+                }
+            },
+            Some(_) => {}
+        }
+    }
+    (cat, caught)
+}
+
+#[test]
+fn catgame_caught_fish_does_not_push_cat() {
+    // Walk, jump, let go of the button and catch a fish in the air (the user's report:
+    // "the cat keeps moving although you no longer walk"). A solid fish knocked the cat
+    // sideways in the step it was caught: up to 100 px/s, which it kept until a wall while
+    // the cat had body.friction = 0, and still about 70 px of drift with friction (the push
+    // lasts the whole jump). A caught fish must not move the cat at all.
+    let ground_peak = {
+        let (cat, _) = catgame_catch("if tf == 105 then Cat.jump(650) end", 200);
+        cat.iter().map(|p| p.1).fold(f64::MIN, f64::max)
+    };
+    for dir in [1.0, -1.0] {
+        for (dx, dy) in [(-40.0, 100.0), (0.0, 120.0), (20.0, 120.0), (-40.0, 140.0)] {
+            let script = format!(
+                "if tf == 100 then Cat.dir = {dir} end\n\
+                 if tf == 105 then Cat.jump(650) end\n\
+                 if tf == 105 then create.class.Fish(\"Fish\", Cat.x + {}, Cat.y + {dy}) end\n\
+                 if tf == 107 then Cat.dir = 0 end\n",
+                dx * dir
+            );
+            let (cat, caught) = catgame_catch(&script, 330);
+            let at = caught.unwrap_or_else(|| panic!("dir {dir} fish ({dx}, {dy}) not caught"));
+            assert!(at > 107, "caught at {at}, before the button was let go");
+            assert!(
+                cat[at - 1].1 > -230.0,
+                "caught at {at} on the ground: {:?}",
+                cat[at - 1]
+            );
+            let stop = cat[107].0; // after frame 108: the last move is done
+            let drift = cat
+                .iter()
+                .skip(107)
+                .map(|p| (p.0 - stop).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                drift < 0.5,
+                "dir {dir} fish ({dx}, {dy}) caught at frame {at}: the cat drifted {drift:.1} px \
+                 after the button was let go"
+            );
+        }
+    }
+    // Caught while still walking: the jump is not cut short, and the cat stops when the
+    // button is let go after it.
+    let (cat, caught) = catgame_catch(
+        "if tf == 100 then Cat.dir = 1 end\n\
+         if tf == 105 then Cat.jump(650) end\n\
+         if tf == 105 then create.class.Fish(\"Fish\", Cat.x + 150, Cat.y + 170) end\n\
+         if tf == 135 then Cat.dir = 0 end\n",
+        330,
+    );
+    let at = caught.expect("the walking cat did not catch the fish");
+    assert!(
+        at < 135 && cat[at - 1].1 > -200.0,
+        "caught at {at}: {:?}",
+        cat[at - 1]
+    );
+    let peak = cat.iter().map(|p| p.1).fold(f64::MIN, f64::max);
+    assert!(
+        (peak - ground_peak).abs() < 1.0,
+        "the fish cut the jump short: peak {peak:.1}, without a fish {ground_peak:.1}"
+    );
+    let stop = cat[135].0;
+    let drift = cat
+        .iter()
+        .skip(135)
+        .map(|p| (p.0 - stop).abs())
+        .fold(0.0, f64::max);
+    assert!(
+        drift < 0.5,
+        "the cat drifted {drift:.1} px after the button was let go"
+    );
+    // Caught standing: a fish falling onto the cat's back does not shove it. The fish is a
+    // sensor on the cat's traced outline (it was a box check in the script): the sitting cat's
+    // left side is its low tail, so a fish 50 px to the left falls past it; -45 still lands
+    // on its back.
+    for dx in [-45.0, -25.0, 25.0, 50.0] {
+        let (cat, caught) = catgame_catch(
+            &format!(
+                "if tf == 100 then create.class.Fish(\"Fish\", Cat.x + {dx}, Cat.y + 200) end\n"
+            ),
+            330,
+        );
+        assert!(
+            caught.is_some(),
+            "the standing cat did not catch the fish at {dx}"
+        );
+        let drift = cat
+            .iter()
+            .skip(99)
+            .map(|p| (p.0 - cat[99].0).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            drift < 0.5,
+            "a fish at {dx} shoved the standing cat {drift:.1} px"
+        );
+    }
 }

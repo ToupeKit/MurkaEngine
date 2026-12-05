@@ -55,12 +55,30 @@ Ukrainian can be added later (no language picker until translations exist).
 App name, package, version, max FPS, orientation, game icon (pick from gallery / reset; used by export
 in M15 and by `murka export`). **No "Build"/ABI section here** (decision 42: the ABI choice lives
 only in the Export APK dialog, which remembers the last choice). No engine parts can be disabled.
-Export buttons (M15): Export project (.zip), Build APK, Build AAB; APK/AAB ask **"Bytecode VM"**
-(default) or **"AOT (native)"** — AOT shows "not available yet".
+Export section (M15, built): **Build APK** and **Build AAB** side by side, **Export project
+(.zip)** under them. APK asks **"Bytecode VM"** (default) or **"AOT"** — AOT is disabled, "not available
+yet". Waiting setting edits are saved before either starts.
 
-Export APK dialog (M15, mockup `photo_2026-12-03_14-35-42.jpg`): ABI choice (arm64-v8a /
-armeabi-v7a / both), build type (Bytecode VM / AOT "not available yet"), signing: "Choose your own
-key" (.jks / .keystore) or "Reset own key" (debug key), Cancel / Export APK.
+Export APK dialog (M15, mockup `photo_2026-12-03_14-35-42.jpg`, built): android icon + "Export APK",
+ABI group arm64-v8a / armeabi-v7a / Both (ABIs missing from the editor APK disabled with the reason;
+notes for armeabi-v7a alone), build type Bytecode VM / AOT (disabled), signing card (default key or
+the chosen key; tap = key sheet), under it the always-visible **Create key** and **Choose key**
+buttons, **Reset to default key** when an own key is chosen, a debug-engine note in debug editor
+builds, Cancel / Export APK. Two columns on wide windows (landscape), one scrolling column
+otherwise. Then: password dialog (own key, once per session), progress sheet (steps, Cancel),
+result sheet (Install / Save to… / Share) or the script problem list (tap = open the file at the
+line). Key sheet: default key + saved keys (choose; menu Save a copy… / Delete), Import key file…,
+Create key. **Build AAB** (E9) opens the same dialog titled "Export AAB" (upload icon, "An app
+bundle for Google Play", action Export AAB); armeabi-v7a alone always gets the Google Play
+64-bit note; under the signing card a note says the key becomes the game's upload key (with the
+default key: create or choose an own key, the default key is only for testing). Its progress
+sheet is "Building the AAB"; its result sheet has **Save to…** (main action) and **Share** only
+(no Install: Android cannot install an `.aab`) and says to upload the file in the Play Console.
+Project list: **Import project (.zip)** (top bar; also on the empty list) and
+"Export as .zip" in each card's menu.
+**Design: `docs/export.md`** (architect, 2026-12-05): dialog details §13.3, keys (import, create on
+the phone, default key, passwords only in memory) §11, result sheet Install / Save to… / Share
+§13.4, project zip §14; user questions 70–73 in its §22.
 
 ## App settings (M13.1)
 

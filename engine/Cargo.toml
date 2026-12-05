@@ -8,6 +8,7 @@ members = [
     "crates/murka-core",
     "crates/murka-render",
     "crates/murka-runtime",
+    "crates/murka-export",
     "crates/murka-android",
     "crates/murka-cli",
 ]
@@ -15,7 +16,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# Edition 2024 needs at least Rust 1.85.
+# Edition 2024 needs at least Rust 1.85 (murka-export and what links it need 1.89, see there).
 rust-version = "1.85"
 license = "GPL-3.0-only"
 authors = ["The MurkaEngine Authors"]
@@ -31,6 +32,7 @@ murka-audio = { path = "crates/murka-audio" }
 murka-core = { path = "crates/murka-core" }
 murka-render = { path = "crates/murka-render" }
 murka-runtime = { path = "crates/murka-runtime" }
+murka-export = { path = "crates/murka-export" }
 
 # Third-party crates (licenses: docs/ARCHITECTURE.md §17, enforced by deny.toml).
 # Build-time only (murka-box2d-sys compiles the vendored Box2D C sources).
@@ -61,6 +63,22 @@ raw-window-handle = "0.6"
 # logcat are a handful of NDK C functions declared in murka-android itself.
 jni-sys = "0.4"
 libc = "0.2"
+# Game export (murka-export, docs/export.md §20): RSA signing and key generation, digests,
+# PKCS#12/JKS key derivation and ciphers, randomness, password wiping, ZIP deflate and CRC.
+# rsa 0.10 fixes RUSTSEC-2023-0071 (Marvin) by moving to crypto-bigint.
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "getrandom", "pkcs1v15"] }
+sha2 = "0.11"
+sha1 = "0.11"
+hmac = "0.13"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+des = "0.9"
+rc2 = "0.9"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+zeroize = "1"
+flate2 = "1.1"
+crc32fast = "1.5"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

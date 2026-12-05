@@ -4,6 +4,10 @@
 // file tree, resource import, save/autosave, runs in the ":game" process and the console.
 // It depends on player-core: PlayerActivity for runs and libmurka.so (both ABIs, built by
 // player-core's cargoNdk task) for script checks over JNI.
+// M15: game export (docs/export.md). The player template (:player:assembleTemplate, no
+// native libraries) is copied into the editor's assets as player/player-template.apk; export
+// adds libmurka.so from the editor's own installed APK. E9: the AAB kit (:player:aabKit) is
+// copied next to it as player/player-aab-kit.zip for app bundle export.
 
 plugins {
     id("com.android.application")
@@ -81,4 +85,52 @@ dependencies {
     implementation("com.materialkolor:material-color-utilities:6.1.0")
 
     testImplementation("junit:junit:4.13.2")
+}
+
+/**
+ * Copies the player template APK (docs/export.md §5.1) and the AAB kit (§16, E9) into
+ * generated assets as `player/player-template.apk` and `player/player-aab-kit.zip`. Both are
+ * built by :player (`assembleTemplate`, `aabKit`), which compiles no Rust for them
+ * (player-core's template build type has no cargoNdk task).
+ */
+abstract class PlayerTemplateAsset : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val templateApk: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val aabKit: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        templateApk.get().asFile.copyTo(out.resolve("player/player-template.apk"), overwrite = true)
+        aabKit.get().asFile.copyTo(out.resolve("player/player-aab-kit.zip"), overwrite = true)
+    }
+}
+
+/** Where :player puts its template and kit (the desktop `murka export` reads the same paths). */
+val playerTemplateApk = rootProject.layout.projectDirectory
+    .file("player/build/outputs/apk/template/player-template-unsigned.apk")
+val playerAabKit = rootProject.layout.projectDirectory
+    .file("player/build/outputs/aab-kit/player-aab-kit.zip")
+
+androidComponents {
+    onVariants { variant ->
+        val name = variant.name.replaceFirstChar { it.uppercase() }
+        val template = tasks.register<PlayerTemplateAsset>("playerTemplateAsset$name") {
+            group = "build"
+            description = "Copies the player template APK and the AAB kit into assets/player/."
+            dependsOn(":player:assembleTemplate", ":player:aabKit")
+            templateApk.set(playerTemplateApk)
+            aabKit.set(playerAabKit)
+            outputDir.set(layout.buildDirectory.dir("murka/${variant.name}/assets"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(template, PlayerTemplateAsset::outputDir)
+    }
 }

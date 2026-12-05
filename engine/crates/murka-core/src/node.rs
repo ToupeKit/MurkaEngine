@@ -101,6 +101,9 @@ pub struct ObjectData {
     pub body_rounding: f64,
     pub body_shape: Option<BodyShape>,
     pub body_can_rotate: bool,
+    /// `body.sensor`: the body reports touches (collision handlers, `isTouching`) but
+    /// never pushes or is pushed (Box2D sensor shapes, decision 74a).
+    pub body_sensor: bool,
     /// Percent: 60 = Box2D's default friction 0.6, 0 = ice.
     pub body_friction: f64,
     /// Percent of the speed kept in a bounce (restitution × 100).
@@ -153,6 +156,7 @@ impl Default for ObjectData {
             body_rounding: 0.0,
             body_shape: Some(BodyShape::Auto),
             body_can_rotate: true,
+            body_sensor: false,
             body_friction: 60.0,
             body_bounce: 0.0,
             ground_check_distance: 2.0,
@@ -349,6 +353,7 @@ impl NodeKind {
                 .body_shape
                 .map_or(V::Nil, |s| V::Str(s.as_str().to_owned())),
             "body.canRotate" => V::Bool(o.body_can_rotate),
+            "body.sensor" => V::Bool(o.body_sensor),
             "body.friction" => V::Float(o.body_friction),
             "body.bounce" => V::Float(o.body_bounce),
             "groundCheck.distance" => V::Float(o.ground_check_distance),
@@ -487,6 +492,7 @@ impl NodeKind {
             "body.rounding" => o.body_rounding = float(&value)?,
             "body.shape" => o.body_shape = opt_choice(&value, BodyShape::parse)?,
             "body.canRotate" => o.body_can_rotate = boolean(&value)?,
+            "body.sensor" => o.body_sensor = boolean(&value)?,
             "body.friction" => o.body_friction = float(&value)?,
             "body.bounce" => o.body_bounce = float(&value)?,
             "groundCheck.distance" => o.ground_check_distance = float(&value)?,

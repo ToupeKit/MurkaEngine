@@ -1476,7 +1476,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
     let color = vm.register_native_class(color)?;
     let body = part_props!(NativeClassDesc::<World>::new("Body");
         "rounding" => "body.rounding", "shape" => "body.shape", "canRotate" => "body.canRotate",
-        "friction" => "body.friction", "bounce" => "body.bounce");
+        "sensor" => "body.sensor", "friction" => "body.friction", "bounce" => "body.bounce");
     let body = vm.register_native_class(body)?;
     let ground_check = part_props!(NativeClassDesc::<World>::new("GroundCheck");
         "distance" => "groundCheck.distance", "angle" => "groundCheck.angle");
@@ -1628,6 +1628,7 @@ mod tests {
             "body.rounding",
             "body.shape",
             "body.canRotate",
+            "body.sensor",
             "body.friction",
             "body.bounce",
             "groundCheck.distance",

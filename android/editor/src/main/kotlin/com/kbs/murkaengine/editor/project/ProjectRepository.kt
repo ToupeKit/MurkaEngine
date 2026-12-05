@@ -217,6 +217,61 @@ class ProjectRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Imports a project zip (docs/export.md §14) as a new project (always a new id) named
+     * [name] (made unique in the list). A folder target is the project folder itself, like
+     * [create]; one that already holds a project.mproj is refused. A failed import removes
+     * what it wrote.
+     */
+    suspend fun importZip(
+        zip: java.util.zip.ZipFile,
+        plan: com.kbs.murkaengine.editor.export.ProjectZip.Plan,
+        name: String,
+        target: NewProjectTarget,
+        onFile: (Int) -> Unit = {},
+    ): CreateResult = mutex.withLock {
+        val id = UUID.randomUUID().toString()
+        val unique = com.kbs.murkaengine.editor.export.ProjectZip.uniqueName(name, registry.entries.map { it.name })
+        var storage: ProjectStorage? = null
+        var existingTop = emptySet<String>()
+        try {
+            val location: ProjectLocation
+            when (target) {
+                NewProjectTarget.Internal -> {
+                    location = ProjectLocation.Internal
+                    storage = InternalProjectStorage(File(projectsDir, id))
+                }
+                is NewProjectTarget.Folder -> {
+                    val treeId = DocumentsContract.getTreeDocumentId(target.treeUri)
+                    location = ProjectLocation.Folder(target.treeUri.toString(), treeId)
+                    storage = SafProjectStorage(resolver, target.treeUri, treeId)
+                    if (storage.stat(MprojDocument.FILE_NAME) != null) return@withLock CreateResult.ProjectExists
+                    existingTop = storage.list("").map { it.name }.toSet()
+                }
+            }
+            storage.createDirectory("")
+            com.kbs.murkaengine.editor.export.ProjectZip.extract(zip, plan, storage, onFile)
+            val doc = MprojDocument.parse(storage.readText(MprojDocument.FILE_NAME))
+            doc["name"] = DataValue.Str(unique)
+            storage.writeText(MprojDocument.FILE_NAME, doc.text)
+            withContext(Dispatchers.IO) { registry.add(RegistryEntry(id, unique, location, System.currentTimeMillis(), 0L)) }
+            _projects.value = (_projects.value.orEmpty() + ProjectSummary(registry.get(id)!!, ProjectStatus.Available)).sorted()
+            CreateResult.Created(id)
+        } catch (e: Exception) {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                when (target) {
+                    NewProjectTarget.Internal -> File(projectsDir, id).deleteRecursively()
+                    is NewProjectTarget.Folder -> storage?.let { s ->
+                        val written = plan.files.map { it.path.substringBefore('/') }.toSet() - existingTop
+                        for (top in written) runCatching { s.delete(top) }
+                    }
+                }
+            }
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            CreateResult.Failed(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
     /** Gives back the grant of a folder that was picked but not used for a project. */
     fun releaseUnused(treeUri: Uri) = releaseIfUnused(treeUri.toString())
 
@@ -269,6 +324,8 @@ class ProjectRepository(private val context: Context) {
             for (dir in listOf("autosave", "mirror", "runs", "run-saves")) {
                 File(File(context.filesDir, dir), id).deleteRecursively()
             }
+            // Its last exported APK (docs/export.md §13.4).
+            File(File(context.cacheDir, "export"), id).deleteRecursively()
         }
         publish()
     }

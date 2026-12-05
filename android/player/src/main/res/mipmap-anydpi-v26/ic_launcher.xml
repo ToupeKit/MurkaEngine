@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Placeholder icon of the template; export replaces it with the game's icon. -->
+<!--
+    The template's launcher icon (docs/export.md §5.1, §8): two PNG layers that export
+    replaces with the game's icon (res/mipmap-xxxhdpi-v4/ic_launcher_*.png in the APK; 432 x 432
+    = 108 dp at 4x, Android scales them down for other densities). No <monochrome> layer: a
+    themed icon would show this placeholder instead of the game's picture.
+-->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
-    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+    <background android:drawable="@mipmap/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
 </adaptive-icon>

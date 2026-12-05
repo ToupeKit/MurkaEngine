@@ -84,13 +84,14 @@ class SceneEditLogicTest {
             0, kind = ObjKind.Picture,
             props = mapOf(
                 "picture" to "pictures/cat.png", "flipX" to true, "fixed" to true, "type" to "dynamic",
-                "alpha" to 50L, "width" to 10L, "height" to 20L,
+                "sensor" to true, "alpha" to 50L, "width" to 10L, "height" to 20L,
             ),
         )
         val c = CopiedObject.of(o)
         assertEquals(DataValue.Bool(true), c.props.first { it.first == "flipX" }.second)
         assertEquals(DataValue.Bool(true), c.props.first { it.first == "fixed" }.second)
         assertEquals(DataValue.Str("dynamic"), c.props.first { it.first == "type" }.second)
+        assertEquals(DataValue.Bool(true), c.props.first { it.first == "sensor" }.second)
     }
 
     @Test

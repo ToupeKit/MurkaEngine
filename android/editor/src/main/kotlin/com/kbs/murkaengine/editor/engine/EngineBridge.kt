@@ -165,4 +165,79 @@ object EngineBridge {
             native { NativeBridge.sceneUses(projectDir.absolutePath, paths, paths.map { texts.getValue(it) }.toTypedArray(), scene, name) }
         }
     }
+
+    // ---- game export (docs/export.md §13.1) ---------------------------------------------------
+
+    // One export at a time; key calls (seconds for a new key) never wait behind it.
+    private val exportLock = Mutex()
+    private val keyLock = Mutex()
+
+    /** A running export's handle, for [exportProgress] and [exportCancel] from other coroutines. */
+    class ExportHandle internal constructor(internal val value: Long)
+
+    /**
+     * Runs one export: [onStart] gets the handle (poll [exportProgress], call [exportCancel]),
+     * then [request] is built and signed (blocking, on [Dispatchers.IO]). The password arrays
+     * are wiped here, whatever happens. Raw JSON answer (`ExportAnswer.parse`).
+     */
+    suspend fun export(
+        request: String,
+        storePassword: CharArray?,
+        keyPassword: CharArray?,
+        onStart: (ExportHandle) -> Unit,
+    ): String = exportLock.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                native {
+                    val handle = NativeBridge.exportCreate()
+                    try {
+                        onStart(ExportHandle(handle))
+                        NativeBridge.exportRun(handle, request, storePassword, keyPassword)
+                    } finally {
+                        NativeBridge.exportClose(handle)
+                    }
+                }
+            } finally {
+                storePassword?.fill('\u0000')
+                keyPassword?.fill('\u0000')
+            }
+        }
+    }
+
+    /** `stage * 10000 + permille` of a running export (0 when it cannot be read). */
+    fun exportProgress(handle: ExportHandle): Int = try {
+        NativeBridge.exportProgress(handle.value)
+    } catch (_: RuntimeException) {
+        0
+    }
+
+    fun exportCancel(handle: ExportHandle) {
+        try {
+            NativeBridge.exportCancel(handle.value)
+        } catch (_: RuntimeException) {
+            // Already finished.
+        }
+    }
+
+    /** The keys of a key file (raw JSON); [password] is wiped here. */
+    suspend fun keystoreInspect(file: File, password: CharArray): String = keyLock.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                native { NativeBridge.keystoreInspect(file.absolutePath, password) }
+            } finally {
+                password.fill('\u0000')
+            }
+        }
+    }
+
+    /** Makes a new key file (raw JSON with its keys, or the error); [password] is wiped here. */
+    suspend fun keystoreCreate(file: File, password: CharArray, alias: String, name: String, days: Int): String = keyLock.withLock {
+        withContext(Dispatchers.Default) {
+            try {
+                native { NativeBridge.keystoreCreate(file.absolutePath, password, alias, name, days) }
+            } finally {
+                password.fill('\u0000')
+            }
+        }
+    }
 }

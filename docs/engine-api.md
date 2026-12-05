@@ -215,7 +215,7 @@ body,
 | `self.texture = load.texture("a.png")` | set the property for every new object of this class |
 | `texture = load.texture("a.png")` | the same (`self.` is optional, answer 3), because `texture` is a property of `GameObject` |
 | `taps = 0` | `taps` is not a property, so this declares a **new field** (as today) |
-| `texture.flipX = true`, `body.shape = "box"` | sets a part of an inherited property (M14.1, §22.11) |
+| `texture.flipX = true`, `body.shape = "box"`, `body.sensor = true` | sets a part of an inherited property (M14.1, §22.11; `body.sensor` 74a, §22.12) |
 | `var taps = 0`, `var speed: float = 200` | declares a new field (as today) |
 | `const MAX_HP = 100` | class constant (as today) |
 | `func ...` | method or event handler |
@@ -306,7 +306,7 @@ properties:
 | `texture` | `obj.texture = load.texture("a.png")` | `obj.texture.scale`, `obj.texture.rounding`, `obj.texture.flipX` (M14.1) |
 | `collision` (M14.1) | `obj.collision = load.collision("collisions/cat.mcol")` / another object's `collision` / `nil` | `obj.collision.flipX`, `obj.collision.path` (read only) |
 | `color` | `obj.color = 255, 0, 0` / `"#32a836"` / `RGB(...)` / `RGBA(...)` | `obj.color.r`, `.g`, `.b`, `.a` |
-| `body` | — (the body type is `obj.type`) | `obj.body.rounding`, `obj.body.shape`, `obj.body.canRotate`, `obj.body.friction`, `obj.body.bounce` |
+| `body` | — (the body type is `obj.type`) | `obj.body.rounding`, `obj.body.shape`, `obj.body.canRotate`, `obj.body.sensor` (74a), `obj.body.friction`, `obj.body.bounce` |
 | `animation` | — | `.play(...)`, `.stop`, `.pause`, `.resume`, `.speed`, `.loop`, `.name` |
 | `groundCheck` | — | `.distance`, `.angle` |
 | `camera.limit` | — | `.left`, `.right`, `.top`, `.bottom` |
@@ -384,6 +384,7 @@ one set from HEX (inside, every color is RGBA). [M6]
 | `gravity` | `NameObj.gravity += 50` | percent of the game's gravity; 100 = normal | M10 (done) |
 | `body.rounding`, `body.shape`, `body.canRotate` | `Name.Obj.body.rounding = 20` | §10 | M10 (done) |
 | `body.friction`, `body.bounce` | — (new) | material in percent: `Ice.body.friction = 0`, `Ball.body.bounce = 80` (§10.2) | M10 (done) |
+| `body.sensor` | — (new, 74a) | `Fish.body.sensor = true`: the body touches (collision handlers, `isTouching`) but never pushes or is pushed; default `false` (§10.2, §22.12) | done |
 | `jump(force)` | `self.jump(500)` | §10 | M10 (done) |
 | `move(dx, dy)` | `move.Player.x -= 5` | move **with collisions**: `Player.move(-5, 0)`, inside a class `move(-5, 0)` (E6, §10.4) | M10 (done) |
 | `isTouching(name)`, `isTouching.class(name)` | `Player.isTouching("platform")` | §10 | M10 (done) |
@@ -824,6 +825,11 @@ slip). **Language change:** `static` is a reserved word in MurkaPL today; it bec
     height it fell from; 100 bounces forever. Of two touching bodies the bouncier one counts.
   - Changing either one at run time updates the body's shapes at the next step (contacts go
     on; no new collision events). Scene files store them as `body.friction` / `body.bounce`.
+- **Sensor** (decision 74a): `Fish.body.sensor = true` (default `false`) makes a body that
+  **touches but never pushes**: collision handlers (`func collision("Cat", "Fish")`,
+  `collision.class(...)`, a class's `func collision(other)`) run exactly as for a normal body,
+  once per start of touching, and `isTouching` sees it, but nothing bumps into it. For things to
+  pick up (fish, coins) and zones to enter. Details in §22.12.
 
 ### 10.3 Gravity
 
@@ -848,7 +854,7 @@ volume are percentages.
 
 Your example `if Player.isTouching.class("Platform")` needs `then` at the end (decision D7).
 
-`isTouching` uses Box2D's contact list of the body; `isGrounded` casts the body's shape downward by
+`isTouching` uses Box2D's contact list of the body (plus the overlaps of sensors, §22.12); `isGrounded` casts the body's shape downward by
 `groundCheck.distance` and checks the hit surface's normal against `groundCheck.angle`. Both are
 cheap. Collision handlers (§7) use Box2D contact begin events after each step. [all M10, done;
 details and the gaps filled in §22.6]
@@ -1833,6 +1839,46 @@ deviations are in its "Implementation notes".
   property of class Cat"); the line runs in order with the other class-body lines, so the part's
   owner must be set on a line above (`texture.flipX` with no texture yet: "this object has no
   texture yet: set texture = load.texture(...) on a line above").
+
+## 22.12 Decision 74a: `body.sensor` (2026-12-05)
+
+The user approved a body property for things that are touched but never bumped into (the cat
+game's fish knocked the cat aside when it was caught).
+
+- **`body.sensor`** (bool, default `false`), a part property like `body.canRotate`: set it in
+  `ready()`, as a class-body line (`body.sensor = true`), from a scene file (`body.sensor = true`
+  in a `.mscn` node), in the scene editor (the **Sensor** switch under Collision, written as an
+  `Obj.body.sensor = true` line), or at any time; it reads back. Changing it rebuilds the body's
+  shapes at the next step (Box2D cannot switch a shape), so an overlap that goes on reports a new
+  collision once. It works with every `body.shape` (`"auto"`, `"box"`, `"circle"`, `"texture"`
+  outlines, `.mcol` files) and with `flipX`; `body.shape = nil` has nothing to sense.
+- **Touches:** every shape of the body is a Box2D sensor. Its overlap events report collisions
+  exactly like contacts: once per start of touching between two objects (however many pieces
+  overlap), the older object first, `event.other` as usual, for name, class and class-method
+  handlers in either order. `isTouching` / `isTouching.class` are true while they overlap, from
+  both sides.
+- **Never pushes:** no contact response at all, both ways. A **dynamic sensor still falls** (it
+  keeps its mass and gravity) and goes through the ground and walls, so remove it there
+  (`func collision("Ground", "Fish") destroy.object(event.other) end`). Static and kinematic
+  sensors are zones that stay where they are put or are moved.
+- **Which pairs report** (the same rule as contacts, §22.6): one of the two bodies must be
+  dynamic. A static sensor on the static ground, or a static sensor around a kinematic lift, is
+  silent; a static zone reports every dynamic object entering it.
+- **Sensors sense sensors:** two overlapping sensors (one of them dynamic) report one collision
+  and touch each other. (Box2D v3.2 lets sensors see sensors; both see the other, the engine counts
+  the pair once.)
+- **`isGrounded` ignores sensors:** standing on, or inside, a sensor is not grounded (a cat is not
+  grounded on a fish), and a sensor object is never grounded itself.
+- **`move` ignores sensors:** a sensor never stops or slows a walking object, and is never pushed
+  by one; a sensor that moves goes through everything.
+- **Touch input** (`pressed`, `hold`, `released`) is unchanged: it uses the object's box, not
+  its body.
+- **Visitors:** every shape the engine makes has Box2D's `enableSensorEvents` on, so every other
+  body is seen by sensors without any setting.
+- **Errors:** a wrong value (`Fish.body.sensor = 5`) says `'body.sensor' needs true or false,
+  found int` with `usage: obj.body.sensor = true / false` and an example; `obj.sensor`,
+  `obj.isSensor`, `obj.isTrigger`, `obj.trigger` point to `obj.body.sensor = true`, and
+  `body.isSensor` / `body.isTrigger` / `body.trigger` say "did you mean 'sensor'".
 
 ## 23. Rejected alternatives
 
