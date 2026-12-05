@@ -168,6 +168,28 @@ key" (.jks / .keystore) or "Reset own key" (debug key), Cancel / Export APK.
 - **"Auto"** traces the opaque part of the picture; the user then moves the points.
 - Any outline is allowed: concave / more than 8 points are split into convex pieces (Box2D limit)
   automatically.
+- **Design: `docs/collision-editor.md`** (architect, 2026-12-04; user decisions 62b, 63a + separate
+  `texture.flipX`/`collision.flipX`, 64b, 65a, 66a, 67a as a long press on Run, 68a in its §16):
+  `.mcol` format, `load.collision` / `obj.collision`, `body.shape = "texture"`, tracing and convex
+  split in Rust, editor screen and tools, JNI, step plan C1–C8.
+- **Built (Rust part, C1–C6):** the engine side works on the desktop (`murka collision`,
+  `murka run --debug-physics`, fixture `engine/tests/projects/collision`); the JNI functions,
+  `EngineBridge` wrappers (`collisionRead`/`Write`/`Analyze`/`TraceOpen`/`Trace`/`TraceClose`
+  under `collisionLock`) and the `PlayerActivity.EXTRA_PHYSICS_DEBUG` extra exist, but no screen
+  uses them yet. The editor screen (C7), "Run with collision outlines" (C8a) and the scene-editor
+  Collision field (C8b) come next. Callers pass `WorkspaceSession.rustProjectDir()` so a folder
+  project's run mirror is synced before pictures are read.
+- **Built (editor part, C7–C8):** the collision editor screen (`ui/collision/`, logic in
+  `collision/`): `Route.CollisionEditor`, landscape lock shared with the scene editor, Compose
+  canvas (checkerboard, picture, grid, dashed size box, shapes, points, "+" ghosts, handles,
+  pieces, problem marks), "+ Add" (Polygon drawing mode, Rectangle, Circle, Capsule, Auto…),
+  selection toolbar, info bar with a numbers dialog, Auto sheet with a live preview, banners
+  (picture not found / size changed / parse error), snapshot undo. The drawer item "Collision
+  editor" (file sheet or New collision), `.mcol` taps in the file tree (menu: "Open as text"),
+  the Run button's long press (Run / Run with collision outlines) in the code, scene and
+  collision editors, and the scene editor's **Collision** field in the Physics section with a
+  dashed outline of the selected physics object. Differences from the design:
+  `docs/collision-editor.md` "Implementation notes (C7–C8)".
 
 ## AI assistant (future, not now)
 

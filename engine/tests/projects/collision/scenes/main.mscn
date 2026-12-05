@@ -1,0 +1,69 @@
+mscn 1
+
+node Main: Node
+    node Floor: GameObject
+        y = -300.0
+        size = [1200.0, 40.0]
+        color = "#808080"
+        shape = "Square"
+        type = "static"
+    end
+
+    # A cup from a collision file falls onto the floor; a ball falls into it.
+    node Cup: GameObject
+        x = -400.0
+        y = -100.0
+        size = [100.0, 60.0]
+        color = "#4080ff"
+        shape = "Square"
+        type = "dynamic"
+        collision = res("collisions/cup.mcol")
+        body.canRotate = false
+    end
+    node CupBall: GameObject
+        x = -400.0
+        y = 100.0
+        size = [20.0, 20.0]
+        shape = "Circle"
+        type = "dynamic"
+    end
+
+    # A pictured bowl collides by its traced outline (body.shape "auto").
+    node Bowl: GameObject
+        x = 0.0
+        y = -236.0
+        size = [128.0, 96.0]
+        texture = res("pictures/bowl.png")
+        type = "static"
+    end
+    node BowlBall: GameObject
+        y = 100.0
+        size = [20.0, 20.0]
+        shape = "Circle"
+        type = "dynamic"
+    end
+
+    # A ramp and the same ramp mirrored make a valley: a ball rolls down into it.
+    node Ramp: GameObject
+        x = 300.0
+        y = -232.0
+        size = [96.0, 96.0]
+        texture = res("pictures/ramp.png")
+        type = "static"
+    end
+    node Mirrored: GameObject
+        x = 400.0
+        y = -232.0
+        size = [96.0, 96.0]
+        texture = res("pictures/ramp.png")
+        flipX = true
+        type = "static"
+    end
+    node RampBall: GameObject
+        x = 280.0
+        y = 0.0
+        size = [10.0, 10.0]
+        shape = "Circle"
+        type = "dynamic"
+    end
+end

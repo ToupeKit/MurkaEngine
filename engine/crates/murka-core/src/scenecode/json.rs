@@ -32,7 +32,7 @@ pub(crate) fn num(n: f64) -> String {
 pub(crate) fn lit_json(l: &Lit) -> String {
     match l {
         Lit::Num(n) => num(*n),
-        Lit::Str(s) | Lit::Picture(s) | Lit::Body(s) => string(s),
+        Lit::Str(s) | Lit::Picture(s) | Lit::Body(s) | Lit::Collision(s) => string(s),
         Lit::Bool(b) => b.to_string(),
         Lit::Nil => "null".to_owned(),
         Lit::Pair([a, b]) => format!("[{},{}]", num(*a), num(*b)),
@@ -114,6 +114,17 @@ pub fn scene_doc_json_with(
     code: &SceneCode,
     boxes: Option<&[ObjectBox]>,
     extra_warnings: &[Option<String>],
+) -> String {
+    scene_doc_json_full(code, boxes, extra_warnings, &[])
+}
+
+/// [`scene_doc_json_with`] plus each object's collision outline (by object index), as the
+/// JSON object of `docs/collision-editor.md` §6 (`"collision"`; `null` when missing).
+pub fn scene_doc_json_full(
+    code: &SceneCode,
+    boxes: Option<&[ObjectBox]>,
+    extra_warnings: &[Option<String>],
+    outlines: &[Option<String>],
 ) -> String {
     let status = match &code.status {
         Status::Ok => "ok",
@@ -233,6 +244,14 @@ pub fn scene_doc_json_with(
                 .raw("props", props.build())
                 .raw("locked", locked.build())
                 .raw("warnings", string_array(&warnings))
+                .raw(
+                    "collision",
+                    outlines
+                        .get(o.index)
+                        .cloned()
+                        .flatten()
+                        .unwrap_or_else(|| "null".to_owned()),
+                )
                 .build()
         })
         .collect();
@@ -275,7 +294,9 @@ pub fn scene_doc_json_with(
         })
         .collect();
     doc = doc.raw("classes", array(&classes));
-    doc.raw("pictures", string_array(&code.pictures)).build()
+    doc.raw("pictures", string_array(&code.pictures))
+        .raw("collisions", string_array(&code.collisions))
+        .build()
 }
 
 /// The box from the literal values (no measuring).

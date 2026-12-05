@@ -2,7 +2,6 @@ package com.kbs.murkaengine.editor.scene
 
 import com.kbs.murkaengine.editor.project.DataValue
 import kotlin.math.max
-import kotlin.math.round
 
 /**
  * Turns a finished drag on the canvas (boxes in the world, as drawn) into the values the
@@ -22,15 +21,15 @@ object CanvasCommit {
     fun move(o: SceneObject, end: Box, cam: CameraInfo): List<Pair<String, DataValue>> {
         val p = codePosition(o, Pt(end.x, end.y), cam)
         val out = ArrayList<Pair<String, DataValue>>()
-        val x = round(p.x)
-        val y = round(p.y)
+        val x = roundHalfAway(p.x)
+        val y = roundHalfAway(p.y)
         if (changed(o, "x", x)) out += "x" to SceneOps.num(x)
         if (changed(o, "y", y)) out += "y" to SceneOps.num(y)
         return out
     }
 
     fun rotate(o: SceneObject, end: Box): List<Pair<String, DataValue>> {
-        val r = Snap.normalizeAngle(round(end.rotation))
+        val r = Snap.normalizeAngle(roundHalfAway(end.rotation))
         return if ((o.num("rotation") ?: 0.0) == r) emptyList() else listOf("rotation" to SceneOps.num(r))
     }
 
@@ -42,7 +41,7 @@ object CanvasCommit {
         when {
             o.kind == ObjKind.Circle -> {
                 val base = o.num("radius") ?: (start.w / 2 * fix)
-                val r = max(1.0, round(base * rw))
+                val r = max(1.0, roundHalfAway(base * rw))
                 if (changed(o, "radius", r)) out += "radius" to SceneOps.num(r)
             }
             o.kind == ObjKind.Text || (o.kind == ObjKind.Class && o.base == "Text") -> {
@@ -53,8 +52,8 @@ object CanvasCommit {
             else -> {
                 val bw = o.num("width") ?: (start.w * fix)
                 val bh = o.num("height") ?: (start.h * fix)
-                val w = max(1.0, round(bw * rw))
-                val h = max(1.0, round(bh * rh))
+                val w = max(1.0, roundHalfAway(bw * rw))
+                val h = max(1.0, roundHalfAway(bh * rh))
                 if (changed(o, "width", w) || changed(o, "height", h)) {
                     // A size is written as a pair (Picture/class lines need both).
                     out += "width" to SceneOps.num(w)
@@ -69,8 +68,8 @@ object CanvasCommit {
     /** The camera's lines after moving its frame. */
     fun cameraMove(cam: CameraInfo, end: Box): List<Pair<String, DataValue>> {
         val out = ArrayList<Pair<String, DataValue>>()
-        val x = round(end.x)
-        val y = round(end.y)
+        val x = roundHalfAway(end.x)
+        val y = roundHalfAway(end.y)
         if (x != cam.x) out += "x" to SceneOps.num(x)
         if (y != cam.y) out += "y" to SceneOps.num(y)
         return out

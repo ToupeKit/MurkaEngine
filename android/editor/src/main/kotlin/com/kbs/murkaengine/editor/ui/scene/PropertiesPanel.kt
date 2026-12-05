@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -76,6 +77,12 @@ interface PropertyActions {
     fun pictureMenu(): List<String>
     fun importPicture()
     fun openCode(line: Int)
+    /** The project's `.mcol` files for the Collision field (docs/collision-editor.md §6). */
+    fun collisionFiles(): List<String>
+    /** "New collision…": the dialog with the object's picture preselected. */
+    fun newCollision()
+    /** "Edit collision…": the collision editor for [path]. */
+    fun editCollision(path: String)
 }
 
 /** A number as the panel shows it: whole numbers without a fraction, else up to 2 decimals. */
@@ -161,6 +168,7 @@ fun PropertiesPanel(o: SceneObject, actions: PropertyActions, modifier: Modifier
         SwitchProp(o, "visible", stringResource(R.string.scene_prop_visible), true, actions)
         if (o.kind != ObjKind.Text) SwitchProp(o, "flipX", stringResource(R.string.scene_prop_flip), false, actions)
         PhysicsProp(o, actions)
+        if (o.text("type") != null || o.isLocked("type")) CollisionProp(o, actions)
         Spacer(Modifier.padding(8.dp))
     }
 }
@@ -447,6 +455,103 @@ private fun PhysicsProp(o: SceneObject, actions: PropertyActions) {
                     icon = {},
                     label = { Text(text, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                 )
+            }
+        }
+    }
+}
+
+/**
+ * The Collision field (docs/collision-editor.md §6): Automatic (no line), Rectangle, Circle,
+ * a project `.mcol` file, New collision…, and Edit collision… when a file is chosen.
+ */
+@Composable
+private fun CollisionProp(o: SceneObject, actions: PropertyActions) {
+    val label = stringResource(R.string.scene_prop_collision)
+    if (o.isLocked("collision")) {
+        LockedProp(o, "collision", label, actions)
+        return
+    }
+    val current = o.text("collision")
+    val file = current?.takeIf { it.endsWith(".mcol", ignoreCase = true) }
+    val shown = when (current) {
+        null, "auto" -> stringResource(R.string.scene_collision_auto)
+        "box" -> stringResource(R.string.scene_collision_box)
+        "circle" -> stringResource(R.string.scene_collision_circle)
+        "texture" -> stringResource(R.string.scene_collision_texture)
+        "collision" -> stringResource(R.string.scene_collision_no_file)
+        else -> current
+    }
+    var open by remember { mutableStateOf(false) }
+    fun choose(v: DataValue) {
+        open = false
+        val now = current?.let(DataValue::Str) ?: DataValue.Nil
+        if (v != now) actions.set(listOf("collision" to v))
+    }
+    Column {
+        Box {
+            Surface(
+                onClick = { open = true },
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(shown, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Filled.ArrowDropDown, null)
+                }
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(stringResource(R.string.scene_collision_auto))
+                            Text(
+                                stringResource(R.string.scene_collision_auto_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    onClick = { choose(DataValue.Nil) },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.scene_collision_box)) },
+                    leadingIcon = { Icon(icon(R.drawable.ic_square), null) },
+                    onClick = { choose(DataValue.Str("box")) },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.scene_collision_circle)) },
+                    leadingIcon = { Icon(icon(R.drawable.ic_circle), null) },
+                    onClick = { choose(DataValue.Str("circle")) },
+                )
+                val files = actions.collisionFiles()
+                if (files.isNotEmpty()) HorizontalDivider()
+                for (f in files) {
+                    DropdownMenuItem(
+                        text = { Text(f, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = { Icon(icon(R.drawable.ic_shapes), null) },
+                        onClick = { choose(DataValue.Str(f)) },
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.scene_collision_new)) },
+                    leadingIcon = { Icon(icon(R.drawable.ic_new_file), null) },
+                    onClick = {
+                        open = false
+                        actions.newCollision()
+                    },
+                )
+            }
+        }
+        if (file != null) {
+            TextButton(onClick = { actions.editCollision(file) }) {
+                Icon(Icons.Filled.Edit, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.scene_collision_edit))
             }
         }
     }

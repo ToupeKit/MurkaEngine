@@ -215,6 +215,7 @@ body,
 | `self.texture = load.texture("a.png")` | set the property for every new object of this class |
 | `texture = load.texture("a.png")` | the same (`self.` is optional, answer 3), because `texture` is a property of `GameObject` |
 | `taps = 0` | `taps` is not a property, so this declares a **new field** (as today) |
+| `texture.flipX = true`, `body.shape = "box"` | sets a part of an inherited property (M14.1, §22.11) |
 | `var taps = 0`, `var speed: float = 200` | declares a new field (as today) |
 | `const MAX_HP = 100` | class constant (as today) |
 | `func ...` | method or event handler |
@@ -302,7 +303,8 @@ properties:
 
 | Part | Assign | Its own properties |
 |------|--------|--------------------|
-| `texture` | `obj.texture = load.texture("a.png")` | `obj.texture.scale`, `obj.texture.rounding` |
+| `texture` | `obj.texture = load.texture("a.png")` | `obj.texture.scale`, `obj.texture.rounding`, `obj.texture.flipX` (M14.1) |
+| `collision` (M14.1) | `obj.collision = load.collision("collisions/cat.mcol")` / another object's `collision` / `nil` | `obj.collision.flipX`, `obj.collision.path` (read only) |
 | `color` | `obj.color = 255, 0, 0` / `"#32a836"` / `RGB(...)` / `RGBA(...)` | `obj.color.r`, `.g`, `.b`, `.a` |
 | `body` | — (the body type is `obj.type`) | `obj.body.rounding`, `obj.body.shape`, `obj.body.canRotate`, `obj.body.friction`, `obj.body.bounce` |
 | `animation` | — | `.play(...)`, `.stop`, `.pause`, `.resume`, `.speed`, `.loop`, `.name` |
@@ -311,6 +313,11 @@ properties:
 
 A part always belongs to its object: `NameObj.texture.scale = 2` changes only `NameObj`, even if
 another object uses the same picture.
+
+`texture.flipX` and the `collision` part (M14.1, `docs/collision-editor.md` §3, §22.11) are per
+object too: `Cat.collision.flipX = true` does not change `Dog` with the same file, and
+`Dog.collision = Cat.collision` copies the file, not its `flipX`. Reading `obj.collision` gives
+`nil` when the object has no collision file.
 
 ### 4.3 Allowed ranges
 
@@ -369,7 +376,10 @@ one set from HEX (inside, every color is RGBA). [M6]
 | `shape` | `destroy.shape("Square")` | `"Square"`, `"Circle"` or `nil` (set by `create.Square`/`create.Circle`, can be changed) | M6 |
 | `fixed` | — (new, E11) | `true`: the object stays on the screen and ignores the camera (for buttons, score) | M6 |
 | `visible` | `NameObj.visible = false` | `false` hides the object **and its children**: not drawn (its `draw()` does not run), no taps; physics, collisions and scripts go on (§22.9) | M12.1 |
-| `flipX` | `Cat.flipX = true` | `true` mirrors the object's own picture left to right (also animation frames); not its children; texts ignore it (§22.9) | M12.1 |
+| `flipX` | `Cat.flipX = true` | `true` mirrors the object's own picture **and its collision** left to right (also animation frames); not its children; texts ignore it (§22.9, §22.11) | M12.1, M14.1 |
+| `texture.flipX` | `Cat.texture.flipX = true` | mirrors only the picture (and the outline body that follows it); combines with `flipX` by exclusive or (§22.11) | M14.1 |
+| `collision` | `Cat.collision = load.collision("collisions/cat.mcol")` | part, §4.2: the shapes of a `.mcol` file made in the Collision editor; setting it also sets `body.shape = "collision"`; `nil` goes back to `"auto"` (§10.2, §22.11) | M14.1 |
+| `collision.flipX` | `Cat.collision.flipX = true` | mirrors only the collision file's shapes; combines with `flipX` by exclusive or | M14.1 |
 | `type` | `self.type = dynamic` | physics: `dynamic`, `static`, `kinematic` or `nil` (no physics, the default) | M10 (done) |
 | `gravity` | `NameObj.gravity += 50` | percent of the game's gravity; 100 = normal | M10 (done) |
 | `body.rounding`, `body.shape`, `body.canRotate` | `Name.Obj.body.rounding = 20` | §10 | M10 (done) |
@@ -441,6 +451,7 @@ their names stop working at once. Using a destroyed object is an error: `object 
 |--------------|----------|-------|
 | `load.texture("path/to/picture.png")` | same | PNG, JPEG; paths in quotes, relative to the project folder; loaded once and cached |
 | `load.font("path")` | same | TTF/OTF |
+| `load.collision("collisions/cat.mcol")` | same (M14.1) | a `.mcol` file made in the Collision editor; read, checked and split into convex pieces once per run; returns a collision value for `obj.collision` (§22.11) |
 | `load.audio("Jump", "jump.wav")` | same | WAV, OGG, MP3; makes the sound name `Jump` (§2.4) |
 | `BestScore = load.data("Record")` | same; also `load.data("Record", 0)` | §14; `nil` (or the second value) if nothing was saved |
 | `load.scene("Menu")` | — (removed, E7: use `scene.switch`) | |
@@ -772,8 +783,20 @@ slip). **Language change:** `static` is a reserved word in MurkaPL today; it bec
 
 ### 10.2 Collision shape
 
-- `body.shape`: `"auto"` (default for dynamic and static), `"box"`, `"circle"`, `"texture"`, or
-  `nil` (no collision; default for kinematic). (E11.)
+> **Updated for M14.1 (user decisions 62b, 63a, 68a, 2026-12-04; design
+> `docs/collision-editor.md` §3):** `"auto"` now follows the **outline of the object's picture**
+> for every object with a picture (not `create.Circle`); objects without a picture keep the
+> rectangle / circle below. `"box"` is the rectangle of the object's size (rounded by `rounding`),
+> `"texture"` is "always the picture's outline" (also for circles and kinematic objects), and the
+> new `"collision"` uses a `.mcol` file: `Cat.collision = load.collision("collisions/cat.mcol")`
+> (which also sets `body.shape = "collision"`). Concave outlines and outlines of more than 8
+> points are split into convex pieces automatically. `flipX` mirrors the collision with the
+> picture; `texture.flipX` mirrors only the picture and `collision.flipX` only the collision (each
+> switch mirrors once, two cancel). An animated object keeps the outline of the picture its body
+> was made from. Where the bullets below say otherwise, this note wins until §22.11 is written.
+
+- `body.shape`: `"auto"` (default for dynamic and static), `"box"`, `"circle"`, `"texture"`,
+  `"collision"` (M14.1), or `nil` (no collision; default for kinematic). (E11.)
 - `"auto"` in v1 (E10): a **rectangle** with the object's width and height. A textured object's
   size is the texture's width and height unless you change `size`, so the rectangle matches the
   picture. If there is no texture, the size of the object is used, as you wrote. Objects made with
@@ -787,7 +810,8 @@ slip). **Language change:** `static` is a reserved word in MurkaPL today; it bec
   non-transparent pixels, simplify it, and split it into convex pieces of at most 8 corners each
   (Box2D's limit), cached per texture. It is feasible without new libraries, but it is a separate
   piece of work. Decided (E10): rectangle/circle/rounded in v1 (M10), `"texture"` right after v1
-  (until then `"texture"` gives an error "not available yet").
+  (until then `"texture"` gives an error "not available yet"). **M14.1** does it, and makes it
+  the `"auto"` shape of pictured objects (note above; `docs/collision-editor.md` §3, §4.3–4.4).
 - `body.canRotate = false` (E11) keeps a dynamic object upright (for players in platformers;
   Box2D `fixedRotation`).
 - Changing `size`, `scale` or `rounding` of a physics object rebuilds its shape.
@@ -1495,7 +1519,7 @@ option):
   dynamic object.
 - **`body.shape = "texture"`** is a run-time error "... is not available yet (right after
   version 1)" with a note listing `"auto"`, `"box"`, `"circle"`; a scene file with it uses
-  `"auto"`.
+  `"auto"`. (**Superseded by M14.1:** §10.2 note, `docs/collision-editor.md` §3.1.)
 - **`body.shape = nil`** on a dynamic object: it has no collision but still falls (it gets
   a mass of 1 kg), through everything.
 - **Material.** Density is Box2D's 1 kg/m² for every body (no API in v1). Friction and
@@ -1698,6 +1722,8 @@ confirmed by the user):
   children keep their pictures and their places (they are not moved to the other side). Shapes
   (`Square`, `Circle`) look the same mirrored, and **texts ignore it** (mirrored letters are not
   readable). The collision body is not changed (v1 bodies are symmetric boxes and circles).
+  (**M14.1, decision 63a:** outlines and `.mcol` collisions are mirrored with the picture;
+  `texture.flipX` / `collision.flipX` mirror only one of them, `docs/collision-editor.md` §3.2.)
   There is no `flipY`; `Player.flipY` is an error that shows `flipX`.
 - **`visible`** (default `true`), Godot-like: a hidden object is **not drawn, and neither are its
   children** (a child's own `visible` stays `true`; it shows again with its parent). Its
@@ -1756,6 +1782,57 @@ example: create.Picture("Cat", 0, 0, "pictures/cat.png")
 Editor-side behaviour around `create.Picture` (a missing picture is drawn as a grey box in the
 scene editor's preview; the game itself reports the error above) is in `docs/scene-editor.md`
 §15.
+
+## 22.11 Implementation notes (M14.1: collision shapes)
+
+Design: `docs/collision-editor.md` (§3 API, §4 Rust, §16 user decisions 62–68); implementation
+deviations are in its "Implementation notes".
+
+- **`body.shape` values:** `"auto"` (default) = the traced outline of the object's picture for
+  objects with a picture whose `shape` is not `"Circle"` (62b; fully opaque rectangular pictures
+  trace to the same rectangle as before), else a circle (`create.Circle`) or the rounded
+  rectangle; kinematic objects get no automatic shape. `"box"` = the rounded rectangle,
+  `"circle"`, `"texture"` = always the outline (also kinematic; without a picture a rectangle and
+  the warning `Cat has no picture to trace; it uses a rectangle`), `"collision"` = the shapes of
+  `obj.collision` (an error without a file). Setting `collision` sets `body.shape =
+  "collision"`; a later `body.shape` wins and keeps the file; `collision = nil` while the shape is
+  `"collision"` goes back to `"auto"`. In `.mscn`, a `body.shape` line wins over `collision`
+  wherever it stands.
+- **Mirroring:** picture drawn mirrored = `flipX xor texture.flipX`; a collision file =
+  `flipX xor collision.flipX`; an outline follows the drawn picture. Reading a switch gives its
+  own value.
+- **Outlines** are traced at Detail 50 once per picture and run (warmed at scene start and by
+  `scene.preload`). An animated object keeps the outline of the picture its body was built from
+  (`texture` set by a script/scene, or an animation's first frame); frames do not rebuild it
+  (68a). A picture without opaque pixels, or larger than 4096 px a side, gives the rectangle and
+  a console warning once. `rounding` / `body.rounding` do not round an outline or a file (a
+  warning once per object; `body.shape = "box"` for a rounded rectangle).
+- **Pieces and events:** a file or an outline becomes convex Box2D polygons, circles and
+  capsules stretched to the object's size; `func collision(...)` runs once per start of touching
+  between two objects, however many pieces touch (touching pairs are counted).
+- **Event methods and properties:** `func collision(other)` inside a class (the object's own
+  collision event) and the property `collision` share the name. The class method is the event
+  handler, called by the engine; `obj.collision`, `collision = ...` in the class body and
+  `collision.path` inside methods mean the property. (Language rule: a class method named after
+  a host event never clashes with an engine property of the same name.)
+- **Errors** (with usage and examples, `murka check` for literal paths): `there is no collision
+  file 'cat.mcol' in the project` + did you mean; `load.collision reads .mcol files made in the
+  collision editor, not 'cat.png'`; `the collision file 'collisions/cat.mcol' has an error: line
+  9: shape 2 (polygon) crosses itself near (12, -30)` + note `open it in the Collision editor to
+  fix it`; `'collisions/cat.mcol' was made by a newer MurkaEngine (mcol 2)`; `collision needs a
+  value from load.collision: write Cat.collision = load.collision("cat.mcol")`; `a picture is not a
+  collision; ...`; `Cat has no collision file; set it first: ...`; `Cat has no collision file, so
+  Cat.collision is nil: ...`. Wrong names (`load.collider`, `load.hitbox`, `obj.collider`,
+  `obj.hitbox`, `obj.body.collision`, `texture.flipY`, `collision.mirror`, ...) point to the right
+  one. `murka check` (and the editor's check) also reports every problem of every `.mcol` file in
+  that file.
+- **Part properties in a class body** (M14.1 phase 2): a class-body line may set a part of an
+  inherited property: `texture.flipX = true`, `texture.scale = 2`, `collision.flipX = true`,
+  `body.shape = "box"` (also with `self.`). The head (`texture`, `collision`, `body`) must be a
+  property of the class (else: "cannot set 'look.flipX' in the class body: 'look' is not a
+  property of class Cat"); the line runs in order with the other class-body lines, so the part's
+  owner must be set on a line above (`texture.flipX` with no texture yet: "this object has no
+  texture yet: set texture = load.texture(...) on a line above").
 
 ## 23. Rejected alternatives
 

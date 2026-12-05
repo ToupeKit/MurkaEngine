@@ -8,6 +8,7 @@
 //! plays scripted touches and keys ([`input_file`]).
 
 mod audio;
+mod collision;
 mod export;
 mod gpu;
 mod host;
@@ -122,6 +123,14 @@ Usage:
                                draw the scene editor's preview offscreen (view
                                center CX,CY in game pixels, S screen pixels per
                                game pixel; default: the start camera)
+  murka collision <game_dir> <file.mcol>
+                               print the collision editor's reading of a collision
+                               file as JSON (shapes, convex pieces, problems); exit
+                               code 1 when a game could not use it
+  murka collision --trace <picture> [--detail N] [--write <file.mcol>] <game_dir>
+                               trace the outline of a picture's opaque pixels (detail
+                               0..100, default 50) and print the .mcol text, or write
+                               it to a project path
   murka --version              print the version
   murka --help                 print this help";
 
@@ -141,6 +150,7 @@ enum Command {
     Export(export::ExportOptions),
     Keygen(export::KeygenOptions),
     Scene(scene::SceneOptions),
+    Collision(collision::CollisionOptions),
 }
 
 /// `murka run` options.
@@ -304,6 +314,9 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
         "export" => return export::parse_export_args(&args[1..]).map(Command::Export),
         "keygen" => return export::parse_keygen_args(&args[1..]).map(Command::Keygen),
         "scene" => return scene::parse_scene_args(&args[1..]).map(Command::Scene),
+        "collision" => {
+            return collision::parse_collision_args(&args[1..]).map(Command::Collision);
+        }
         other => return Err(format!("unknown command '{other}'")),
     };
     match &args[1..] {
@@ -942,6 +955,7 @@ fn main() -> ExitCode {
         Ok(Command::Export(options)) => export::export(&options),
         Ok(Command::Keygen(options)) => export::keygen(&options),
         Ok(Command::Scene(options)) => scene::run_scene(&options),
+        Ok(Command::Collision(options)) => collision::run_collision(&options),
         Err(message) => {
             eprintln!("murka: {message}\n\n{USAGE}");
             // 2 is the conventional exit code for command-line usage errors.

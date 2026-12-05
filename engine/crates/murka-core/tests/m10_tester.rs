@@ -756,7 +756,10 @@ fn hints_for_other_engine_names_are_helpful() {
         ("A.applyImpulse(0, 5)", &["jump"]),
         ("A.rigidbody = 1", &["type"]),
         ("A.isOnFloor", &["isGrounded"]),
-        ("A.body.shape = \"texture\"", &["auto", "box", "circle"]),
+        (
+            "A.body.shape = \"polygon\"",
+            &["auto", "box", "circle", "texture", "collision"],
+        ),
         ("A.type = \"kinematicc\"", &["dynamic"]),
         ("A.type = 5", &["type"]),
     ];

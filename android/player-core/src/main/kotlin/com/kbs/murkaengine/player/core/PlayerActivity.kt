@@ -41,6 +41,8 @@ class PlayerOptions(
     val projectDir: String? = null,
     /** The run log file of editor runs (murka-android `run_log.rs`). */
     val logFile: String? = null,
+    /** "Run with collision outlines": every physics body's outline is drawn (editor runs). */
+    val physicsDebug: Boolean = false,
 )
 
 /**
@@ -64,7 +66,8 @@ class PlayerOptions(
  *
  * Editor runs (the editor declares this activity in its `:game` process,
  * docs/ARCHITECTURE.md §13.1) also pass [EXTRA_PROJECT_DIR] (the folder to run),
- * [EXTRA_SAVE_DIR], [EXTRA_LOG_FILE] and [EXTRA_ORIENTATION]. A script error then shows the
+ * [EXTRA_SAVE_DIR], [EXTRA_LOG_FILE], [EXTRA_ORIENTATION] and optionally
+ * [EXTRA_PHYSICS_DEBUG] (collision outlines). A script error then shows the
  * error screen (message, place, hints, "Back to editor"), and the process ends with the
  * activity, so every run starts in a fresh process.
  */
@@ -275,6 +278,7 @@ open class PlayerActivity : Activity() {
             editorRun = intent?.getBooleanExtra(EXTRA_EDITOR_RUN, false) ?: false,
             projectDir = intent?.getStringExtra(EXTRA_PROJECT_DIR),
             logFile = intent?.getStringExtra(EXTRA_LOG_FILE),
+            physicsDebug = intent?.getBooleanExtra(EXTRA_PHYSICS_DEBUG, false) ?: false,
         )
     }
 
@@ -364,5 +368,11 @@ open class PlayerActivity : Activity() {
 
         /** String extra: "landscape" or "portrait", locked before the game opens. */
         const val EXTRA_ORIENTATION = "com.kbs.murkaengine.ORIENTATION"
+
+        /**
+         * Boolean extra: "Run with collision outlines" (docs/collision-editor.md §9). Only
+         * editor runs honor it; exported games never show the outlines.
+         */
+        const val EXTRA_PHYSICS_DEBUG = "com.kbs.murkaengine.PHYSICS_DEBUG"
     }
 }

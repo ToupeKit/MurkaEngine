@@ -207,7 +207,7 @@ fn play(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, Runt
         a.current = Some(name);
         a.frame = 0;
         a.time = 0.0;
-        w.show_frame(id, &first);
+        w.show_first_frame(id, &first);
     }
     Ok(Value::Nil)
 }

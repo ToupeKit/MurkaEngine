@@ -72,6 +72,44 @@ pub fn decode_image(bytes: &[u8], name: &str) -> Result<Image, String> {
     Ok(image)
 }
 
+/// The `(width, height)` of a PNG or JPEG file from its header only (nothing is decoded),
+/// or `None` when it is neither or the header is broken.
+pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // The IHDR chunk comes first: length, "IHDR", width, height (big-endian).
+        if bytes.get(12..16)? != b"IHDR" {
+            return None;
+        }
+        let w = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+        let h = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+        return Some((w, h));
+    }
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    // JPEG: walk the markers to the first start-of-frame.
+    let mut i = 2;
+    while i + 4 <= bytes.len() {
+        if bytes[i] != 0xff {
+            return None;
+        }
+        let marker = bytes[i + 1];
+        if marker == 0xff {
+            i += 1;
+            continue;
+        }
+        let len = usize::from(u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]));
+        let is_sof = (0xc0..=0xcf).contains(&marker) && !matches!(marker, 0xc4 | 0xc8 | 0xcc);
+        if is_sof {
+            let h = u16::from_be_bytes([*bytes.get(i + 5)?, *bytes.get(i + 6)?]);
+            let w = u16::from_be_bytes([*bytes.get(i + 7)?, *bytes.get(i + 8)?]);
+            return Some((u32::from(w), u32::from(h)));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
 /// Checks the header size before decoding, so a hostile file cannot make us allocate a
 /// huge buffer.
 fn check_header_size(width: u64, height: u64) -> Result<(), String> {
@@ -448,7 +486,7 @@ impl TextureStore {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::vfs::MemoryVfs;
 
@@ -481,6 +519,17 @@ mod tests {
         let image = decode_image(&bytes, "a.png").unwrap();
         assert_eq!((image.width, image.height), (2, 1));
         assert_eq!(image.pixels, vec![255, 0, 0, 255, 128, 128, 128, 128]);
+    }
+
+    #[test]
+    fn sizes_from_headers() {
+        let png = png_bytes(7, 3, png::ColorType::Rgba, &[0; 84]);
+        assert_eq!(image_size(&png), Some((7, 3)));
+        let jpg = include_bytes!("../../../tests/projects/two-buttons/sprites/player.jpg");
+        let decoded = decode_image(jpg, "p.jpg").unwrap();
+        assert_eq!(image_size(jpg), Some((decoded.width, decoded.height)));
+        assert_eq!(image_size(b"hello"), None);
+        assert_eq!(image_size(&png[..10]), None);
     }
 
     #[test]

@@ -25,7 +25,7 @@ mod walk;
 use std::rc::Rc;
 
 pub use edit::{EditError, EditResult, Op};
-pub use json::{ObjectBox, scene_doc_json, scene_doc_json_with};
+pub use json::{ObjectBox, scene_doc_json, scene_doc_json_full, scene_doc_json_with};
 pub use lit::{ColorForm, Lit};
 pub use read::{
     Applied, Arg, Attached, Camera, ClassSummary, Hidden, Kind, LockReason, MscnObject, Object,

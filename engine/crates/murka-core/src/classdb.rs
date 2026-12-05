@@ -55,6 +55,8 @@ pub enum ResKind {
     Script,
     Scene,
     Audio,
+    /// A `.mcol` file of the collision editor (M14.1).
+    Collision,
 }
 
 impl ResKind {
@@ -66,6 +68,7 @@ impl ResKind {
             ResKind::Script => &["murka", "mpl"],
             ResKind::Scene => &["mscn"],
             ResKind::Audio => &["wav", "ogg", "mp3"],
+            ResKind::Collision => &["mcol"],
         }
     }
 
@@ -76,6 +79,7 @@ impl ResKind {
             ResKind::Script => "a script",
             ResKind::Scene => "a scene",
             ResKind::Audio => "a sound",
+            ResKind::Collision => "a collision file",
         }
     }
 }
@@ -398,7 +402,7 @@ pub const BODY_TYPES: &[&str] = &["dynamic", "static", "kinematic"];
 /// `shape`: the look of an object without a texture.
 pub const SHAPES: &[&str] = &["Square", "Circle"];
 /// `body.shape` (`engine-api.md` §10.2).
-pub const BODY_SHAPES: &[&str] = &["auto", "box", "circle", "texture"];
+pub const BODY_SHAPES: &[&str] = &["auto", "box", "circle", "texture", "collision"];
 
 impl ClassRegistry {
     pub const NODE: ClassId = ClassId(0);
@@ -446,6 +450,7 @@ impl ClassRegistry {
             PropertyInfo::new("texture", T::Resource(ResKind::Texture), V::Nil, "The picture.").nullable(),
             PropertyInfo::float("texture.scale", 1.0, Unit::Factor, "Picture size inside the object."),
             PropertyInfo::float("texture.rounding", 0.0, Unit::Pixels, "Rounds only the picture.").range(Range::NON_NEGATIVE),
+            PropertyInfo::new("texture.flipX", T::Bool, V::Bool(false), "true mirrors only the picture (flipX mirrors the picture and the collision)."),
             PropertyInfo::float("rounding", 0.0, Unit::Pixels, "Rounds the corners of the shape, texture and body.").range(Range::NON_NEGATIVE),
             PropertyInfo::new("shape", T::Choice(SHAPES), V::Nil, "\"Square\", \"Circle\" or nil (no shape).").nullable(),
             PropertyInfo::new("fixed", T::Bool, V::Bool(false), "Stays on the screen and ignores the camera."),
@@ -453,8 +458,10 @@ impl ClassRegistry {
             PropertyInfo::new("flipX", T::Bool, V::Bool(false), "true mirrors the picture left to right (not the children; texts ignore it)."),
             PropertyInfo::new("type", T::Choice(BODY_TYPES), V::Nil, "Physics body type; nil = no physics.").nullable(),
             PropertyInfo::float("gravity", 100.0, Unit::Percent, "Percent of the game's gravity; 100 = normal."),
+            PropertyInfo::new("collision", T::Resource(ResKind::Collision), V::Nil, "The collision shapes (.mcol file); setting it sets body.shape = \"collision\".").nullable(),
+            PropertyInfo::new("collision.flipX", T::Bool, V::Bool(false), "true mirrors only the collision (flipX mirrors the picture and the collision)."),
             PropertyInfo::float("body.rounding", 0.0, Unit::Pixels, "Rounds the corners of the body only.").range(Range::NON_NEGATIVE).no_smooth(),
-            PropertyInfo::new("body.shape", T::Choice(BODY_SHAPES), V::Str("auto".to_owned()), "\"auto\": a rectangle (a circle for circles) for dynamic and static bodies, none for kinematic; nil = no collision.").nullable(),
+            PropertyInfo::new("body.shape", T::Choice(BODY_SHAPES), V::Str("auto".to_owned()), "\"auto\": the picture's outline (a rectangle without a picture, a circle for circles) for dynamic and static bodies, none for kinematic; nil = no collision.").nullable(),
             PropertyInfo::new("body.canRotate", T::Bool, V::Bool(true), "false keeps a dynamic object upright."),
             PropertyInfo::float("body.friction", 60.0, Unit::Percent, "How much the body grips what it slides on: 0 = ice, 60 = normal, 100 = very grippy.").range(Range { min: Some(0.0), max: Some(200.0) }).no_smooth(),
             PropertyInfo::float("body.bounce", 0.0, Unit::Percent, "Percent of the speed kept when it bounces: 0 = no bounce, 100 = bounces forever.").range(Range::PERCENT).no_smooth(),

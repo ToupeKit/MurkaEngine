@@ -318,7 +318,8 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
             rounding: scaled(o.texture_rounding.max(o.rounding)),
             texture_scale: o.texture_scale as f32,
             tint: DrawColor::from_color(o.color, alpha),
-            flip_x: o.flip_x,
+            // Each switch mirrors once; two cancel (`docs/collision-editor.md` §3.2).
+            flip_x: o.flip_x ^ o.texture_flip_x,
         });
     }
     let color = DrawColor::from_color(o.color, alpha);
@@ -814,5 +815,20 @@ mod tests {
         );
         // A shape has no picture to mirror.
         assert!(!line("Box").contains("flipX"), "{after}");
+        // texture.flipX mirrors the picture once more: flipX xor texture.flipX.
+        for (flip, texture_flip, mirrored) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, true),
+            (true, true, false),
+        ] {
+            let kind = &mut tree.get_mut(cat).unwrap().kind;
+            kind.set("flipX", crate::PropValue::Bool(flip)).unwrap();
+            kind.set("texture.flipX", crate::PropValue::Bool(texture_flip))
+                .unwrap();
+            let shown = snapshot_of(&tree);
+            let cat_line = shown.lines().find(|l| l.contains("\"Cat\"")).unwrap();
+            assert_eq!(cat_line.ends_with(" flipX"), mirrored, "{shown}");
+        }
     }
 }

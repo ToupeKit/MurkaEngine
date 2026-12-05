@@ -251,7 +251,7 @@ pub(crate) static DOCS: &[Doc] = &[
         "load",
         "loads files and saved values",
         "Player.texture = load.texture(\"cat.png\")",
-        &["load.texture", "load.font", "load.audio", "load.data"],
+        &["load.texture", "load.font", "load.audio", "load.collision", "load.data"],
     ),
     Doc::function(
         "load.texture",
@@ -260,6 +260,18 @@ pub(crate) static DOCS: &[Doc] = &[
         "Player.texture = load.texture(\"cat.png\")",
     )
     .aliases(&["image", "picture", "sprite", "png"]),
+    Doc::function(
+        "load.collision",
+        "load.collision(path)",
+        "collision shapes (a .mcol file made in the Collision editor)",
+        "Player.collision = load.collision(\"collisions/cat.mcol\")",
+    )
+    .notes(&[
+        "make .mcol files in the Collision editor (menu → Collision editor)",
+        "without a collision file, an object with a picture already collides by its picture's outline",
+        "the file is read once per run: loading it for many objects is cheap",
+    ])
+    .aliases(&["collider", "hitbox", "shape", "physics", "mcol"]),
     Doc::function(
         "load.font",
         "load.font(path)",
@@ -848,6 +860,19 @@ pub(crate) static DOCS: &[Doc] = &[
     ])
     .aliases(&["flip", "flipH", "flipped", "mirror", "mirrored", "mirrorX", "flipHorizontal", "flip_h", "flip_x", "flipx"]),
     Doc::property(
+        "GameObject.collision",
+        "obj.collision = load.collision(path)",
+        "the collision shapes of a .mcol file (sets body.shape = \"collision\")",
+        "Player.collision = load.collision(\"collisions/cat.mcol\")",
+    )
+    .notes(&[
+        "obj.collision.flipX = true / false mirrors only the collision",
+        "make .mcol files in the Collision editor (menu → Collision editor)",
+        "without a collision file, an object with a picture already collides by its picture's outline",
+        "nil: back to body.shape \"auto\"",
+    ])
+    .aliases(&["collider", "hitbox", "collisionShape", "colliders", "hitboxes", "mcol"]),
+    Doc::property(
         "GameObject.type",
         "obj.type = dynamic / static / kinematic / nil",
         "the physics body type",
@@ -1043,6 +1068,32 @@ pub(crate) static DOCS: &[Doc] = &[
         "Avatar.texture.rounding = 50",
     ),
     Doc::property(
+        "Texture.flipX",
+        "obj.texture.flipX = true / false",
+        "true mirrors only the picture (flipX mirrors the picture and the collision)",
+        "Player.texture.flipX = true",
+    )
+    .notes(&[
+        "for a picture drawn facing the other way; flipX still turns the object",
+        "the outline body (body.shape \"auto\") follows it; a collision file does not: also set collision.flipX",
+    ])
+    .aliases(&["flipY", "flip", "mirror", "mirrored", "flipH", "flip_x", "flipx"]),
+    Doc::property(
+        "Collision.flipX",
+        "obj.collision.flipX = true / false",
+        "true mirrors only the collision (flipX mirrors the picture and the collision)",
+        "Player.collision.flipX = true",
+    )
+    .notes(&["for a collision file drawn for the other side; flipX still turns the object"])
+    .aliases(&["flipY", "flip", "mirror", "mirrored", "flipH", "flip_x", "flipx"]),
+    Doc::property(
+        "Collision.path",
+        "obj.collision.path",
+        "the path of the collision file (read only)",
+        "print(Player.collision.path)",
+    )
+    .aliases(&["file", "fileName", "name"]),
+    Doc::property(
         "Color.r",
         "obj.color.r = 0..255",
         "the red part",
@@ -1075,15 +1126,17 @@ pub(crate) static DOCS: &[Doc] = &[
     .notes(&["half the smaller side or more gives a capsule (or a circle)"]),
     Doc::property(
         "Body.shape",
-        "obj.body.shape = \"auto\" / \"box\" / \"circle\" / nil",
+        "obj.body.shape = \"auto\" / \"box\" / \"circle\" / \"texture\" / \"collision\" / nil",
         "the collision shape",
         "Ghost.body.shape = nil",
     )
     .notes(&[
-        "\"auto\": a rectangle of the object's size (a circle for create.Circle); kinematic objects have none",
+        "\"auto\": the picture's outline (a rectangle without a picture, a circle for create.Circle); kinematic objects have none",
+        "\"box\": a rectangle of the object's size, rounded by rounding; \"texture\": always the picture's outline",
+        "\"collision\": the shapes of obj.collision = load.collision(path)",
         "nil: no collision at all",
     ])
-    .aliases(&["collider", "hitbox", "collision"]),
+    .aliases(&["collider", "hitbox"]),
     Doc::property(
         "Body.canRotate",
         "obj.body.canRotate = true / false",
@@ -1532,6 +1585,12 @@ pub(crate) static DOCS: &[Doc] = &[
         "obj.body.bounce = 0..100",
         "how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever",
         "Ball.body.bounce = 80",
+    ),
+    Doc::mistake(
+        "mistake.Body.collision",
+        "obj.collision = load.collision(path)",
+        "a collision file belongs to the object, not to its body: did you mean 'collision'? write obj.collision",
+        "Player.collision = load.collision(\"collisions/cat.mcol\")",
     ),
     Doc::mistake(
         "mistake.Body.physicsMaterial",

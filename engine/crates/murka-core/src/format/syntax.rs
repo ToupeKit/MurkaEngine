@@ -159,7 +159,7 @@ impl Cursor {
         }
     }
 
-    fn skip_newlines(&mut self) {
+    pub(crate) fn skip_newlines(&mut self) {
         while self.at(&TokenKind::Newline) {
             self.bump();
         }

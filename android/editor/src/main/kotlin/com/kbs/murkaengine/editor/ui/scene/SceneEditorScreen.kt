@@ -50,7 +50,6 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -125,7 +124,9 @@ import com.kbs.murkaengine.editor.settings.AppSettings
 import com.kbs.murkaengine.editor.settings.LocalAppSettings
 import com.kbs.murkaengine.editor.ui.Navigator
 import com.kbs.murkaengine.editor.ui.Route
+import com.kbs.murkaengine.editor.ui.collision.NewCollisionDialog
 import com.kbs.murkaengine.editor.ui.components.BackButton
+import com.kbs.murkaengine.editor.ui.components.RunButton
 import com.kbs.murkaengine.editor.ui.components.TooltipIconButton
 import com.kbs.murkaengine.editor.ui.components.icon
 import com.kbs.murkaengine.editor.ui.workspace.ImportDialog
@@ -149,9 +150,10 @@ private sealed interface SceneDialog {
     data class Import(val request: WorkspaceSession.ImportRequest, val forAdd: Boolean) : SceneDialog
     data object Hidden : SceneDialog
     data object Problems : SceneDialog
+    data class NewCollision(val o: SceneObject) : SceneDialog
 }
 
-private fun Context.findActivity(): Activity? {
+internal fun Context.findActivity(): Activity? {
     var c: Context? = this
     while (c is ContextWrapper) {
         if (c is Activity) return c
@@ -165,7 +167,7 @@ private fun Context.findActivity(): Activity? {
  * switching scenes (the old screen leaves while the new one enters) never restores the
  * orientation in between.
  */
-private object LandscapeLocks {
+internal object LandscapeLocks {
     private var count = 0
     private var previous = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
@@ -180,7 +182,7 @@ private object LandscapeLocks {
 }
 
 @Composable
-private fun LandscapeLock() {
+internal fun LandscapeLock() {
     val activity = LocalContext.current.findActivity()
     DisposableEffect(activity) {
         activity?.let(LandscapeLocks::acquire)
@@ -307,14 +309,14 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
     // the user pans or zooms; after that the view keeps its center.
     LaunchedEffect(doc != null, canvasSize) {
         if (doc != null && canvasSize.width > 0 && (state.view == null || state.followFit)) {
-            state.view = SceneView.fit(canvasSize.width.toDouble(), canvasSize.height.toDouble(), doc.frame, 32 * density, density)
+            state.view = SceneView.fit(canvasSize.width.toDouble(), canvasSize.height.toDouble(), doc.frame, 8 * density, density, top = 56 * density, bottom = 64 * density)
         }
     }
 
     fun fitFrame() {
         val d = state.doc ?: return
         state.followFit = true
-        if (canvasSize.width > 0) state.view = SceneView.fit(canvasSize.width.toDouble(), canvasSize.height.toDouble(), d.frame, 32 * density, density)
+        if (canvasSize.width > 0) state.view = SceneView.fit(canvasSize.width.toDouble(), canvasSize.height.toDouble(), d.frame, 8 * density, density, top = 56 * density, bottom = 64 * density)
     }
 
     fun viewCenter(): Pt {
@@ -332,9 +334,9 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
         nav.back()
     }
 
-    fun run() {
+    fun run(outlines: Boolean) {
         scope.launch {
-            val intent = session.prepareRun() ?: return@launch
+            val intent = session.prepareRun(physicsDebug = outlines) ?: return@launch
             try {
                 context.startActivity(intent)
             } catch (e: ActivityNotFoundException) {
@@ -451,6 +453,13 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
         override fun pictureMenu(): List<String> = state.doc?.pictures.orEmpty()
         override fun importPicture() = startImport(forAdd = false)
         override fun openCode(line: Int) = openCode(line, state.scriptPath)
+        override fun collisionFiles(): List<String> = state.doc?.collisions.orEmpty()
+
+        override fun newCollision() {
+            state.selectedObject?.let { dialog = SceneDialog.NewCollision(it) }
+        }
+
+        override fun editCollision(path: String) = nav.push(Route.CollisionEditor(projectId, path))
     }
 
     BackHandler(enabled = dialog == null) { nav.back() }
@@ -844,6 +853,19 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
             },
             onDismiss = { dialog = null },
         )
+        is SceneDialog.NewCollision -> NewCollisionDialog(
+            session = session,
+            initialPicture = d.o.text("picture"),
+            onReady = { p ->
+                dialog = null
+                // The new file is chosen for the object, then opened (back returns here).
+                scope.launch {
+                    state.edit(SceneOps.set(d.o.index, d.o.name, listOf("collision" to DataValue.Str(p))))
+                    nav.push(Route.CollisionEditor(projectId, p))
+                }
+            },
+            onDismiss = { dialog = null },
+        )
         null -> Unit
     }
 }
@@ -879,7 +901,7 @@ private fun SceneTopBar(
     onGridSize: (Int) -> Unit,
     onProblems: () -> Unit,
     onCode: () -> Unit,
-    onRun: () -> Unit,
+    onRun: (Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     TopAppBar(
@@ -965,11 +987,7 @@ private fun SceneTopBar(
                 onClick = { scope.launch { session.save() } },
                 enabled = session.dirty && !session.saving,
             ) { Icon(icon(R.drawable.ic_save), null) }
-            val runLabel = stringResource(R.string.workspace_run)
-            FilledIconButton(
-                onClick = onRun,
-                modifier = Modifier.padding(end = 8.dp).semantics { contentDescription = runLabel },
-            ) { Icon(Icons.Filled.PlayArrow, null) }
+            RunButton(onRun = onRun, modifier = Modifier.padding(start = 4.dp, end = 8.dp))
         },
     )
 }

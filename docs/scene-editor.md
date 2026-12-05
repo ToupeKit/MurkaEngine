@@ -158,7 +158,7 @@ that is the **first** coin, not the one above the line. So:
 
   The rotation handle is hidden for these objects. Its existing attached lines (written by hand)
   are still shown as opaque lines of its block and move with it.
-- **Paste** of a `Coin` writes only the create line (with the copied create-line values) and no
+- **Paste** of a `Coin` whose copy has no non-default line values stays in the group; if it has some, it gets a new name (`Coin2`) and keeps them (a copy must not lose values). Otherwise it writes only the create line (with the copied create-line values) and no
   property lines (they would change the first Coin). If the copied object had line values that
   are not the defaults, the snackbar says "Pasted as another Coin; rotation and alpha are not
   copied (they would change the first Coin)". Class objects keep everything that their class body
@@ -305,7 +305,7 @@ Result (JSON, `murka-core/src/json.rs` writer, Kotlin `MiniJson`):
 |----|-------------|
 | `set` | per prop: replace the source literal's span; add a property line; or delete a line (§4.3). Several props = one edit = one undo step. Size of a Text = its `scale`. A class object's width/height = a `size` line. Line values of a later group member are refused (§2.4). |
 | `add` | a new block at the insertion point. Defaults: Square `create.Square("Square1", x, y, 100, 100)`; Circle `create.Circle("Circle1", x, y, 50)`; Text `create.Text("Text1", x, y, 1, RGB(255, 255, 255), "Text")`; Picture `create.Picture("Cat", x, y, "pictures/cat.png")` (name from the file name); class `create.class.Player("Player", x, y)` plus `nil` for each `init` parameter without a default (the panel then says "Player needs init values: set them in code"). New names are unique (§4.5). |
-| `paste` | like `add`, with the copied object's **same name** (58b) and its literal values; when that name already exists in the scene, only create-line values are written (§2.4). Locked/code values are never copied (the note says so). Works across scenes; in another scene without that name it is a normal object with its line values. |
+| `paste` | like `add`, with the copied object's **same name** (58b) and its literal values; when that name already exists and the copy has line values (flipX, rotation, alpha, ...), the copy gets a free name (`Cat2`) and all its lines (decision 69a, 2026-12-04); a copy without line values keeps the name and joins the group (§2.4). Locked/code values are never copied (the note says so). Works across scenes; in another scene without that name it is a normal object with its line values. |
 | `delete` | removes the block's lines (leading comments, create, attached lines) and one blank line if the block was surrounded by blank lines. If the object is the first of a group, its line values would move to the next member: the delete dialog says "Coin's other lines will then change the next Coin". |
 | `order` | moves the block in the file (§4.6). |
 | `rename` | §4.7. |
@@ -835,6 +835,8 @@ Layers sections are design choices of this document and can be changed without o
 | 58 | (b) paste keeps the name (a group); later group members' line values are locked with an explanation (§2.4) |
 | 59 | (b) rename also renames the exact uses in all scripts after showing the list; ambiguous ones are listed as not changed; verified, all or nothing (§4.7) |
 | 60 | (a) Run in the scene editor runs the game from the main scene |
+
+- **69a (2026-12-04):** paste of a copy whose name is taken and which has line values (`Cat.flipX = true`, rotation, alpha, visible, type, fixed, ...) gives it a free name (`Cat2`) with all its lines, because a `Cat.flipX` line would change the first `Cat`. A copy without line values still keeps the name (58b).
 
 ## 15. Implementation notes (M14)
 

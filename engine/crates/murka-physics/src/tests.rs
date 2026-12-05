@@ -187,10 +187,73 @@ fn rounded_boxes_capsules_and_circles() {
             radius: 20.0,
         }),
     );
-    w.add_shape(b, &ShapeSettings::new(Geometry::Circle { radius: 0.0 }));
+    w.add_shape(
+        b,
+        &ShapeSettings::new(Geometry::Circle {
+            center: [0.0, 0.0],
+            radius: 0.0,
+        }),
+    );
     assert_eq!(w.shape_count(b), 4);
     w.clear_shapes(b);
     assert_eq!(w.shape_count(b), 0);
+}
+
+fn polygon(corners: &[[f64; 2]]) -> Geometry {
+    let mut points = [[0.0; 2]; 8];
+    points[..corners.len()].copy_from_slice(corners);
+    Geometry::Polygon {
+        points,
+        count: corners.len() as u8,
+    }
+}
+
+#[test]
+fn polygons_capsules_and_offset_circles() {
+    let mut w = world();
+    let b = body(&mut w, BodyKind::Static, [0.0, 0.0], 5);
+    // Any order of the corners (a mirrored piece is clockwise).
+    let tri = polygon(&[[0.0, 0.0], [0.0, 30.0], [40.0, 0.0]]);
+    assert!(w.add_shape(b, &ShapeSettings::new(tri)));
+    // Degenerate: all corners within Box2D's slop, or on one line.
+    let tiny = polygon(&[[0.0, 0.0], [0.1, 0.0], [0.0, 0.1]]);
+    assert!(!w.add_shape(b, &ShapeSettings::new(tiny)));
+    let line = polygon(&[[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]);
+    assert!(!w.add_shape(b, &ShapeSettings::new(line)));
+    assert!(!w.add_shape(b, &ShapeSettings::new(polygon(&[[0.0, 0.0], [5.0, 5.0]]))));
+    let pill = Geometry::Capsule {
+        a: [-20.0, 0.0],
+        b: [20.0, 0.0],
+        radius: 5.0,
+    };
+    assert!(w.add_shape(b, &ShapeSettings::new(pill)));
+    // A capsule without length is a circle.
+    let dot = Geometry::Capsule {
+        a: [3.0, 3.0],
+        b: [3.0, 3.0],
+        radius: 5.0,
+    };
+    assert!(w.add_shape(b, &ShapeSettings::new(dot)));
+    let offset = Geometry::Circle {
+        center: [100.0, 0.0],
+        radius: 10.0,
+    };
+    assert!(w.add_shape(b, &ShapeSettings::new(offset)));
+    assert_eq!(w.shape_count(b), 4);
+    // The offset circle is where it was put: a ball dropped above it lands on it.
+    let ball = body(&mut w, BodyKind::Dynamic, [100.0, 60.0], 6);
+    assert!(w.add_shape(
+        ball,
+        &ShapeSettings::new(Geometry::Circle {
+            center: [0.0, 0.0],
+            radius: 5.0
+        })
+    ));
+    for _ in 0..120 {
+        w.step(1.0 / 60.0);
+    }
+    let (p, _) = w.transform(ball).unwrap();
+    assert!(p[1] > 10.0 && p[1] < 20.0, "{p:?}");
 }
 
 #[test]
@@ -204,7 +267,13 @@ fn debug_lines_outline_the_shapes() {
     let max = xs.iter().cloned().fold(f64::MIN, f64::max);
     assert!((max - 100.0).abs() < 1e-3, "{max}");
     let ball = body(&mut w, BodyKind::Dynamic, [0.0, 100.0], 2);
-    w.add_shape(ball, &ShapeSettings::new(Geometry::Circle { radius: 20.0 }));
+    w.add_shape(
+        ball,
+        &ShapeSettings::new(Geometry::Circle {
+            center: [0.0, 0.0],
+            radius: 20.0,
+        }),
+    );
     assert!(w.debug_lines().len() > 20);
 }
 

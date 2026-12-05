@@ -31,6 +31,7 @@ use murka_lang::{Diagnostic, Severity, SourceMap, render_diagnostics};
 use crate::animation::AnimationLibrary;
 use crate::audio::AudioState;
 use crate::classdb::ClassRegistry;
+use crate::collision::CollisionStore;
 use crate::draw::{
     DrawCmd, DrawColor, DrawHooks, DrawItem, DrawList, DrawSink, Space, build_draw_list_with,
     shown_position,
@@ -38,7 +39,7 @@ use crate::draw::{
 use crate::input::{InputState, ViewMapping};
 use crate::manifest::{GameDefaults, MANIFEST_FILE, Manifest};
 use crate::node::{NodeKind, ObjectData, Shape, TextData};
-use crate::physics::ScenePhysics;
+use crate::physics::{ScenePhysics, ShapeSource, shape_source};
 use crate::scene::{InstantiateOptions, SceneError, SceneLibrary, instantiate};
 use crate::script::ScriptState;
 use crate::text::TextSystem;
@@ -235,6 +236,11 @@ pub struct World {
     pub input: InputState,
     /// The Box2D world of the running scene and the bodies of its objects.
     pub physics: ScenePhysics,
+    /// Collision files and traced pictures of the run (M14.1), shared by every object.
+    pub collisions: CollisionStore,
+    /// Objects already warned about their body (rounding of an outline, no picture to
+    /// trace), so the console says it once.
+    body_warnings: std::collections::HashSet<(NodeId, &'static str)>,
     /// Loaded sounds, volumes and the mixer's controller (`audio` module, M11).
     pub audio: AudioState,
     /// Frame animations made with `create.Animation` (M12), for the whole game run.
@@ -351,15 +357,27 @@ impl World {
         .map_err(|e| scene_error(e, &self.library))?;
         let mut pictures = Vec::new();
         let mut fonts = Vec::new();
+        let mut outlines = Vec::new();
+        let mut files = Vec::new();
         let entered = scratch.set_root(made.root)?;
         for id in entered {
-            match scratch.get(id).map(|n| &n.kind) {
-                Some(NodeKind::Text(o, t)) => {
-                    pictures.extend(o.texture.clone());
-                    fonts.extend(t.font.clone());
+            let Some(kind) = scratch.get(id).map(|n| &n.kind) else {
+                continue;
+            };
+            if let NodeKind::Text(_, t) = kind {
+                fonts.extend(t.font.clone());
+            }
+            if let Some(o) = kind.object() {
+                pictures.extend(o.texture.clone());
+                // The outlines and collision files of physics objects, so the first step
+                // after the switch does not trace (`docs/collision-editor.md` §4.3).
+                if let Some(body) = crate::physics::kind_of(o) {
+                    match shape_source(o, body) {
+                        ShapeSource::Outline(p) => outlines.push(p.clone()),
+                        ShapeSource::File(p) => files.push(p.clone()),
+                        ShapeSource::Plain | ShapeSource::NoPicture => {}
+                    }
                 }
-                Some(NodeKind::GameObject(o)) => pictures.extend(o.texture.clone()),
-                _ => {}
             }
         }
         drop(scratch);
@@ -368,6 +386,12 @@ impl World {
         }
         for path in fonts {
             let _ = self.text.load_font(self.vfs.as_ref(), &path);
+        }
+        for path in outlines {
+            let _ = self.collisions.trace(self.vfs.as_ref(), &path);
+        }
+        for path in files {
+            let _ = self.collisions.load(self.vfs.as_ref(), &path);
         }
         Ok(())
     }
@@ -399,6 +423,15 @@ impl World {
 
     /// Shows a picture of an animation on an object (its `texture`, decoded already by
     /// `create.Animation`; a picture that cannot be decoded is reported once).
+    /// Shows the first frame of an animation that starts: an outline body is built from
+    /// it, and the next frames do not rebuild the body (68a).
+    pub fn show_first_frame(&mut self, id: NodeId, path: &ResPath) {
+        self.show_frame(id, path);
+        if let Some(o) = self.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
+            o.body_picture = Some(path.clone());
+        }
+    }
+
     pub fn show_frame(&mut self, id: NodeId, path: &ResPath) {
         let info = match self.textures.load(self.vfs.as_ref(), path) {
             Ok(info) => Some(info),
@@ -471,6 +504,103 @@ impl World {
             o.texture_size = Some([f64::from(info.width), f64::from(info.height)]);
         }
         Ok(())
+    }
+
+    /// Reads the collision file of an object (if it has one that was not read yet). A broken
+    /// file is an error with the line of the problem.
+    pub fn resolve_collision(&mut self, id: NodeId) -> Result<(), String> {
+        let Some(path) = self
+            .tree
+            .get(id)
+            .and_then(|n| n.kind.object())
+            .and_then(|o| o.collision.clone())
+        else {
+            return Ok(());
+        };
+        if self.collisions.has_file(&path) {
+            return Ok(());
+        }
+        self.collisions
+            .load(self.vfs.as_ref(), &path)
+            .map(|_| ())
+            .map_err(|e| e.message)
+    }
+
+    /// Loads or traces what the body of `id` is made of before physics builds it, and says
+    /// once per object (or picture) when it cannot be what was asked
+    /// (`docs/collision-editor.md` §3.4).
+    pub fn prepare_body(&mut self, id: NodeId) {
+        let Some(node) = self.tree.get(id) else {
+            return;
+        };
+        let Some(o) = node.kind.object() else {
+            return;
+        };
+        let Some(kind) = crate::physics::kind_of(o) else {
+            return;
+        };
+        let name = node.name().to_owned();
+        let rounded = o.rounding > 0.0 || o.body_rounding > 0.0;
+        let source = match shape_source(o, kind) {
+            ShapeSource::File(p) => Some((true, p.clone())),
+            ShapeSource::Outline(p) => Some((false, p.clone())),
+            ShapeSource::NoPicture => {
+                self.warn_body(id, "no picture", || {
+                    format!("{name} has no picture to trace; it uses a rectangle")
+                });
+                None
+            }
+            ShapeSource::Plain => None,
+        };
+        match source {
+            Some((true, path)) => {
+                if !self.collisions.has_file(&path) {
+                    if let Err(e) = self.collisions.load(self.vfs.as_ref(), &path) {
+                        self.warnings
+                            .push(format!("warning: {}; {name} uses a rectangle\n", e.message));
+                    }
+                }
+            }
+            Some((false, path)) => {
+                if !self.collisions.has_trace(&path) {
+                    if let Err(e) = self.collisions.trace(self.vfs.as_ref(), &path) {
+                        let tip = if e.contains("too big") {
+                            "; draw its shapes in the Collision editor"
+                        } else {
+                            ""
+                        };
+                        self.warnings
+                            .push(format!("warning: {e}; {name} uses a rectangle{tip}\n"));
+                    }
+                }
+                if rounded {
+                    self.warn_body(id, "rounding", || {
+                        format!(
+                            "{name}'s body follows its picture's outline, so rounding does not \
+                             round the body; write {name}.body.shape = \"box\" for a rounded \
+                             rectangle"
+                        )
+                    });
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn warn_body(&mut self, id: NodeId, what: &'static str, message: impl FnOnce() -> String) {
+        if self.body_warnings.insert((id, what)) {
+            self.warnings.push(format!("warning: {}\n", message()));
+        }
+    }
+
+    /// [`World::prepare_body`] of every physics object (before each physics sync).
+    fn prepare_bodies(&mut self) {
+        let ids = self
+            .tree
+            .find_all(|_, n| n.kind.object().is_some_and(|o| o.body_type.is_some()));
+        for id in ids {
+            self.prepare_body(id);
+        }
     }
 
     /// Decodes the textures that are set but not decoded yet (set through paths that cannot
@@ -639,7 +769,9 @@ impl World {
     /// One fixed physics step: bodies follow the objects, Box2D steps, moved bodies write
     /// back (`crate::physics`). The `collision` handlers run after it.
     pub(crate) fn step_physics(&mut self, dt: f64) {
-        self.physics.sync(&self.tree, self.game.gravity);
+        self.prepare_bodies();
+        self.physics
+            .sync(&self.tree, self.game.gravity, &self.collisions);
         self.physics.step(&mut self.tree, dt);
         if let Some(message) = self.physics.take_failure() {
             self.warnings.push(format!("warning: {message}\n"));
@@ -752,6 +884,7 @@ impl World {
             y: finite_or_zero(y),
             size: size.map(|[w, h]| [finite_or_zero(w).max(0.0), finite_or_zero(h).max(0.0)]),
             texture: Some(path.clone()),
+            body_picture: Some(path.clone()),
             texture_id: Some(info.id),
             texture_size: Some([f64::from(info.width), f64::from(info.height)]),
             ..ObjectData::default()
@@ -903,6 +1036,8 @@ impl Engine {
                 device: DeviceInfo::default(),
                 input: InputState::default(),
                 physics: ScenePhysics::new(manifest.physics.pixels_per_meter),
+                collisions: CollisionStore::new(),
+                body_warnings: std::collections::HashSet::new(),
                 audio: AudioState::new(),
                 animations: AnimationLibrary::new(),
                 manifest,
@@ -1010,7 +1145,11 @@ impl Engine {
         let entered = w.tree.set_root(root)?;
         // Pictures and fonts of placed objects are loaded now, so `ready()` sees their sizes.
         for &id in &entered {
-            if let Err(message) = w.resolve_texture(id).and_then(|()| w.resolve_text(id)) {
+            let resolved = w
+                .resolve_texture(id)
+                .and_then(|()| w.resolve_text(id))
+                .and_then(|()| w.resolve_collision(id));
+            if let Err(message) = resolved {
                 if w.options.missing_resource == Severity::Error {
                     let _ = w.tree.clear_root();
                     let _ = w.tree.free_run(run);
@@ -1021,6 +1160,11 @@ impl Engine {
                 }
                 w.warnings.push(format!("warning: {message}\n"));
             }
+        }
+        // Outlines and collision files of placed physics objects, so the first step does
+        // not trace (a few ms per picture, once per run).
+        for &id in &entered {
+            w.prepare_body(id);
         }
         w.current = Some(CurrentScene {
             name: name.to_owned(),

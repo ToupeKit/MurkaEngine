@@ -2765,9 +2765,30 @@ impl Compiler<'_> {
                 continue;
             };
             if !lines.get(i).copied().unwrap_or(false) {
+                // A part line whose property the class does not have (`look.flipX = 1`).
+                if let Some((head, _)) = name.name.split_once('.') {
+                    errors.push((
+                        name.span,
+                        format!(
+                            "cannot set '{}' in the class body: '{head}' is not a property of \
+                             class {}",
+                            name.name, class.name.name
+                        ),
+                    ));
+                }
                 continue;
             }
+            // `collision = ...` beside the handler `func collision(other)`: the line sets
+            // the engine property (an event method is never read as a member).
+            let event = self
+                .resolver
+                .env()
+                .host()
+                .handler_events
+                .iter()
+                .any(|e| e.name == name.name);
             let what = match members.get(&name.name) {
+                Some(k) if k.is_method() && event => continue,
                 Some(k) if k.is_method() => "a method",
                 Some(k) if k.is_constant() => "a constant",
                 Some(MemberKind::Property { settable: false }) => "a read-only property",
@@ -2845,8 +2866,18 @@ impl Compiler<'_> {
                 ClassMember::Method { name, .. } => ("method", name),
                 ClassMember::Handler(_) => continue,
             };
+            // An event method (`func collision(other)`) is called by the host, never read as
+            // a member: it may share its name with an engine property (`obj.collision`).
+            let event = kind == "method"
+                && env
+                    .host()
+                    .handler_events
+                    .iter()
+                    .any(|e| e.name == name.name);
             let native_kind = info.member_kind(&name.name);
-            if let Some(native_kind) = native_kind.filter(|&k| !(kind == "method" && k == "method"))
+            if let Some(native_kind) = native_kind
+                .filter(|&k| !(kind == "method" && k == "method"))
+                .filter(|_| !event)
             {
                 let message =
                     native_clash(kind, &name.name, &class.name.name, native_kind, &info.name);
@@ -2974,7 +3005,15 @@ impl Compiler<'_> {
                 self.static_check_only(&field.name, lock, value);
             }
             self.emit(Instr::GetLocal(0), value.span);
-            let k = self.string_constant(&field.name);
+            // A part line (`texture.flipX = true`): read the part, then set its member, as
+            // `self.texture.flipX = true` in a method does.
+            let mut path: Vec<&str> = field.name.split('.').collect();
+            let last = path.pop().unwrap_or_default();
+            for part in path {
+                let k = self.string_constant(part);
+                self.emit(Instr::GetField(k), field.span);
+            }
+            let k = self.string_constant(last);
             self.emit(Instr::SetField(k), value.span);
         }
         self.finish_function(0, 0, span, true)

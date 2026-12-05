@@ -1186,23 +1186,23 @@ impl Parser {
                 };
                 if let StmtKind::Assign { targets, values } = stmt.kind {
                     if let ([target], false) = (targets.as_slice(), values.is_empty()) {
-                        if let ExprKind::Field { object, name } = &target.kind {
-                            if matches!(object.kind, ExprKind::SelfRef) {
-                                let name = name.clone();
-                                let mut values = values;
-                                let value = if values.len() == 1 {
-                                    values.remove(0)
-                                } else {
-                                    pack(values)
-                                };
-                                return Ok(ClassMember::Field {
-                                    name,
-                                    ty: None,
-                                    value: Some(value),
-                                    span: stmt.span,
-                                    form: FieldForm::SelfAssign,
-                                });
-                            }
+                        // `self.p = v`, and part lines `texture.flipX = v` /
+                        // `self.texture.flipX = v` (the member name keeps its dots; the
+                        // compiler sets the part through the property).
+                        if let Some((name, form)) = class_line_target(target) {
+                            let mut values = values;
+                            let value = if values.len() == 1 {
+                                values.remove(0)
+                            } else {
+                                pack(values)
+                            };
+                            return Ok(ClassMember::Field {
+                                name,
+                                ty: None,
+                                value: Some(value),
+                                span: stmt.span,
+                                form,
+                            });
                         }
                     }
                 }
@@ -1969,6 +1969,56 @@ fn smooth_base(target: &Expr) -> Option<SmoothBase> {
         ExprKind::Name(_) | ExprKind::SelfRef | ExprKind::Global(_) => SmoothBase::Name,
         _ => SmoothBase::Other,
     })
+}
+
+/// The member a class-body assignment target sets: `self.p` (a self line), `a.b` or
+/// `self.a.b` (a part line, the name joined with dots: `texture.flipX`). `None` for any
+/// other target (then the line is an error).
+fn class_line_target(target: &Expr) -> Option<(Ident, FieldForm)> {
+    let mut parts: Vec<&Ident> = Vec::new();
+    let mut head: Option<&str> = None;
+    let mut e = target;
+    loop {
+        match &e.kind {
+            ExprKind::Field { object, name } => {
+                parts.push(name);
+                e = object;
+            }
+            ExprKind::SelfRef => break,
+            ExprKind::Name(n) if !parts.is_empty() => {
+                head = Some(n);
+                break;
+            }
+            _ => return None,
+        }
+    }
+    parts.reverse();
+    match (head, parts.as_slice()) {
+        // `self.p = v`: the member's own name and span.
+        (None, [one]) => Some(((*one).clone(), FieldForm::SelfAssign)),
+        (None, [first, ..]) => {
+            let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+            Some((
+                Ident {
+                    name: names.join("."),
+                    span: first.span.to(target.span),
+                },
+                FieldForm::SelfAssign,
+            ))
+        }
+        (Some(head), [_, ..]) => {
+            let mut names = vec![head];
+            names.extend(parts.iter().map(|p| p.name.as_str()));
+            Some((
+                Ident {
+                    name: names.join("."),
+                    span: target.span,
+                },
+                FieldForm::Assign,
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// `a, b, c` as one list expression.

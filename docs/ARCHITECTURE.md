@@ -15,6 +15,9 @@ architecture. Focused designs live next to it:
 - `docs/editor-ui.md` — the editor app's UI decisions; `docs/scene-editor.md` — design of the
   visual scene editor (M14): scene-script round trip in `murka-core::scenecode`, preview by the
   Rust renderer (`murka-runtime::ScenePreview`) in a `GLSurfaceView` in the editor.
+- `docs/collision-editor.md` — design of the collision editor (M14.1; Rust part and JNI
+  implemented, editor UI next): `.mcol` files, `load.collision`, traced outlines and convex
+  pieces in `murka-core::collision`.
 
 ---
 
@@ -655,6 +658,25 @@ same with and without the loss (GL 3.3 and GL ES 3.0).
   - Debug overlay: `Engine` appends the outlines as `DrawCmd::Line` items (world space,
     2 screen pixels wide) at the end of the `DrawList` when `world.physics.debug_draw` is set
     (`GameConfig::physics_debug`, `murka run --debug-physics`, F2 in the window).
+- **Implemented (M14.1, collision shapes; `docs/collision-editor.md` §4):**
+  - `murka-physics::Geometry` gained `Polygon` (up to 8 points, through `b2ComputeHull`),
+    `Capsule { a, b, radius }` and an offset `Circle { center, radius }`; `add_shape` returns
+    `false` for degenerate geometry (Box2D asserts are never reached).
+  - `murka-core::collision`: the `.mcol` format (`mcol`), the convex split (`decompose`: ear
+    clipping + Hertel–Mehlhorn, ≤ 8 corners), picture tracing (`trace`: alpha mask, pixel-edge
+    contours, Douglas–Peucker), the per-run `CollisionStore` in `World::collisions` (files and
+    traces cached per path for the whole run, warmed at scene start and by `scene.preload`) and
+    the editor JSON (`json`). Physics never reads files: `World::prepare_body` loads or traces
+    what an object needs before each sync and before `move`/`jump`/`isTouching`/`isGrounded`.
+  - `ScenePhysics` builds each body from a `ShapePlan` (none, one box/circle, or a shared
+    `ConvexSet` with its scale and mirror; pieces compare by identity, so a body is rebuilt only
+    when the file, the traced picture, the size/scale or the effective mirror change). The
+    choice is the table of collision-editor §4.6 (`physics::shape_source`). When every piece is
+    too small for Box2D the rectangle is used.
+  - Collision events: touching shape pairs are counted per object pair
+    (`ScenePhysics::touching`; begins counted before ends in a step), so a body of several
+    pieces reports one `collision` per start of touching; a body's entries are dropped when it
+    is removed or its shapes are rebuilt.
 
 ---
 
@@ -1031,6 +1053,14 @@ layout direction. Native libraries are stored uncompressed and 16 KB-aligned
   The planned `parseScene`/`writeScene`/`classRegistry` are **replaced** by the M14 design
   (`docs/scene-editor.md` §5.3): the scene editor writes the scene script, not `.mscn`
   (`sceneEdit`, `sceneUses` on any thread; `preview*` functions on the preview's GL thread).
+- **Implemented (M14.1, `docs/collision-editor.md` §7):** `collisionRead(projectDir, text)`,
+  `collisionWrite(projectDir, model)` (the model is `.mcol` text), `collisionAnalyze(model)`,
+  `collisionTraceOpen(projectDir, picture): Long` (a boxed trace handle; throws with the reason
+  instead of returning 0 silently), `collisionTrace(h, detail)`, `collisionTraceClose(h)`; all
+  stateless or handle-based and callable on any thread, serialized by `EngineBridge`'s
+  `collisionLock`. `create`/`createFromDir` gained a last `physicsDebug: Boolean` (intent extra
+  `PlayerActivity.EXTRA_PHYSICS_DEBUG`, "Run with collision outlines"; honored in editor runs
+  only).
 - Every JNI entry point wraps its body in `catch_unwind` and converts panics into a Java
   `RuntimeException`. Release builds keep `panic = "unwind"` for this reason.
 - No global mutable state in Rust except the panic hook (logs panics to logcat, set in
@@ -1379,12 +1409,13 @@ has a concrete demo or test.
 | M12 | **Animation** (built; device checks pending) **(v1 scope: frame animations via `create.Animation`/`obj.animation`, `.smooth` tweens; no keyframe tracks), saves (`save`/`load.data`), scene switching and preloading, `game.restart`.** Example `examples/catgame`; details in `engine-api.md` §22.8. | Example game using all v1 runtime features runs on desktop and device. **Runtime feature-complete for v1.** |
 | M13 | **Editor skeleton** (Compose M3): project registry and new-project dialog (name, extension, orientation, storage backend), `ProjectStorage` with internal and shared-folder (SAF) backends + run-mirror sync, project zip import/export, file browser, asset import, code editor with diagnostics from Rust, run in `:game` process with error screen, log console. **M13.1 done** (app shell); **M13.2 built** (code editor, file tree, import, save/autosave, runs, console; `docs/editor-ui.md`); project zip import/export moves to M15 with export. | Create one internal and one shared-folder project on the phone, write a script, run it, see errors with line numbers; export a project to zip and import it back. |
 | M14 | **Visual scene editor** (redesigned, `docs/scene-editor.md`; user decision 31б: changes are written into the scene script's top-level `create.*` lines, not `.mscn`): `create.Picture`, scene-code reader/editor in Rust with verified minimal text edits, preview by `murka-render` in a `GLSurfaceView`, move/resize/rotate handles, grid and snapping, properties panel, add/copy/paste/delete/draw order, camera frame, undo/redo, scenes in the drawer. | Build the example game's scene entirely on the phone. |
+| M14.1 | **Collision editor** (`docs/collision-editor.md`; Rust part C1–C6 built): `.mcol` files, `load.collision`, `obj.collision`, `texture.flipX`/`collision.flipX`, `body.shape` `"auto"` = picture outline (62b), convex pieces, `murka collision`, JNI; then the Compose editor (C7) and scene-editor integration (C8). | A concave `.mcol` shape and a traced picture hold a ball (`tests/projects/collision`); the editor edits and traces on the phone. |
 | M15 | **Export**: player template in editor assets, asset injection, manifest/icon patch, alignment (incl. 16 KB `.so`), v2/v3 signing, keystore management, license notices. | An exported APK installs and runs on a device without the editor. **Version 1.** |
 
 The visual drag-and-drop scene viewport (the Rust renderer in a GL view inside the editor, with
 selection and move/rotate/scale handles), planned for right after v1, moved into M14.
 
-Later (unordered): exact collision outlines from textures (first after v1, E10), keyframe property
+Later (unordered): keyframe property
 animation tracks, Unicode identifiers, syntax highlighting, hot reload, `.mbc` bytecode, physics
 interpolation, UI nodes (buttons, panels), particles, tilemaps, visual scripting.
 

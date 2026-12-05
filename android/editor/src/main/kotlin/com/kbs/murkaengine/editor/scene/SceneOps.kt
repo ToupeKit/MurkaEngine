@@ -77,7 +77,7 @@ data class CopiedObject(
         /** Keys a paste may carry (positions come from the paste place). */
         private val KEYS = listOf(
             "width", "height", "radius", "scale", "text", "color", "picture",
-            "rotation", "alpha", "visible", "flipX", "type",
+            "rotation", "alpha", "visible", "flipX", "type", "fixed", "collision",
         )
 
         fun of(o: SceneObject): CopiedObject {
@@ -94,6 +94,8 @@ data class CopiedObject(
                     "color" -> o.color()?.let { SceneOps.color(it, withAlpha = it.a != 100.0) }
                     "type" -> (o.props[k] as? String)?.let(DataValue::Str) ?: DataValue.Nil
                     "picture" -> (o.props[k] as? String)?.let(DataValue::Str)
+                    // `body.shape = "collision"` without a file is not a choice of the panel.
+                    "collision" -> (o.props[k] as? String)?.takeIf { it != "collision" }?.let(DataValue::Str)
                     else -> when (val p = o.props[k]) {
                         is Number -> SceneOps.num(p.toDouble())
                         is String -> DataValue.Str(p)

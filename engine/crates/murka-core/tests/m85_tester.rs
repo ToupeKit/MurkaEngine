@@ -45,6 +45,12 @@ fn open(main: &str) -> Game {
         .unwrap()
         .with_file("e.murka", "")
         .unwrap()
+        // A collision file for the `collision` examples (M14.1).
+        .with_file(
+            "collisions/cat.mcol",
+            "mcol 1\nsize = [50, 50]\nshapes = [{circle: [0, 0, 25]}]\n",
+        )
+        .unwrap()
         // Frames for the animation examples (M12).
         .with_file("cat1.png", PNG)
         .unwrap()
@@ -93,6 +99,7 @@ fn is_asset_error(text: &str) -> bool {
         || text.contains("needs physics, which is not available yet")
         // the example needs a texture / a finger / an `other` object that the test lacks
         || text.contains("has no texture")
+        || text.contains("has no collision file")
         || text.contains("has no finger")
         || text.contains("nil has no field")
         || text.contains("destroy.object needs an object or its name, got nil")

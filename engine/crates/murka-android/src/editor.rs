@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
+use murka_core::collision::{self, json::TraceHandle};
 use murka_core::{
     CheckReport, DefaultFont, DirVfs, OverlayVfs, ResPath, Vfs, check_project, scenecode,
 };
@@ -78,6 +79,25 @@ pub fn open_preview(dir: &Path, font: DefaultFont) -> Result<ScenePreview, Strin
     Ok(preview)
 }
 
+// ---- collision editor (M14.1, docs/collision-editor.md §7) ---------------------------------
+
+/// `collisionRead`: the collision document JSON (§7.1) of the `.mcol` text `text`; its
+/// picture is looked up in the project in `dir` (the project itself, or the run mirror).
+pub fn collision_read_json(dir: &Path, text: &str) -> String {
+    match DirVfs::new(dir) {
+        Ok(vfs) => collision::json::doc_json(&vfs, text),
+        Err(e) => scene_error(&format!("cannot open the project folder: {e}")),
+    }
+}
+
+/// `collisionTraceOpen`: decodes and traces the picture `picture` of the project in `dir`
+/// once; the handle then gives outlines for any detail without decoding again.
+pub fn collision_trace_open(dir: &Path, picture: &str) -> Result<TraceHandle, String> {
+    let vfs = DirVfs::new(dir).map_err(|e| format!("cannot open the project folder: {e}"))?;
+    let path = ResPath::new(picture).map_err(|e| format!("'{picture}': {e}"))?;
+    TraceHandle::open(&vfs, &path)
+}
+
 /// Pairs the `paths` and `texts` arrays of a JNI call (a missing text is empty).
 pub fn pair_texts(paths: Vec<String>, texts: Vec<String>) -> Vec<(String, String)> {
     let mut texts = texts.into_iter();
@@ -90,6 +110,32 @@ pub fn pair_texts(paths: Vec<String>, texts: Vec<String>) -> Vec<(String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collision_calls() {
+        let dir =
+            std::env::temp_dir().join(format!("murka-editor-collision-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pictures")).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/projects/collision/pictures/bowl.png");
+        std::fs::copy(fixture, dir.join("pictures/bowl.png")).unwrap();
+        let json = collision_read_json(
+            &dir,
+            "mcol 1\npicture = res(\"pictures/bowl.png\")\nsize = [64, 48]\nshapes = [{circle: [0, 0, 5]}]\n",
+        );
+        assert!(
+            json.contains("\"pictureFound\":true,\"pictureSize\":[64,48]"),
+            "{json}"
+        );
+        let handle = collision_trace_open(&dir, "pictures/bowl.png").unwrap();
+        let traced = handle.trace_json(50);
+        assert!(traced.contains("\"points\":8"), "{traced}");
+        let e = collision_trace_open(&dir, "pictures/nope.png")
+            .err()
+            .unwrap();
+        assert!(e.contains("nope.png"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn checks_the_folder_with_unsaved_texts() {

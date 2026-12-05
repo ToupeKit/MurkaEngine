@@ -125,6 +125,7 @@ class GameView(
                         options.ramMb,
                         options.dpi,
                         options.editorRun,
+                        options.physicsDebug,
                     )
                 } else {
                     NativeBridge.create(
@@ -134,6 +135,7 @@ class GameView(
                         options.ramMb,
                         options.dpi,
                         options.editorRun,
+                        options.physicsDebug,
                     )
                 }
             } catch (e: RuntimeException) {

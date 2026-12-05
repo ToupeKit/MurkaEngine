@@ -22,6 +22,7 @@ import com.kbs.murkaengine.editor.ui.home.HomeScreen
 import com.kbs.murkaengine.editor.ui.projects.CreateProjectScreen
 import com.kbs.murkaengine.editor.ui.projects.ProjectListScreen
 import com.kbs.murkaengine.editor.ui.projects.ProjectSettingsScreen
+import com.kbs.murkaengine.editor.ui.collision.CollisionEditorScreen
 import com.kbs.murkaengine.editor.ui.scene.SceneEditorScreen
 import com.kbs.murkaengine.editor.ui.settings.AppSettingsScreen
 import com.kbs.murkaengine.editor.ui.workspace.WorkspaceScreen
@@ -34,6 +35,7 @@ sealed interface Route {
     data class Workspace(val projectId: String) : Route
     data class ProjectSettings(val projectId: String) : Route
     data class SceneEditor(val projectId: String, val scene: String) : Route
+    data class CollisionEditor(val projectId: String, val path: String) : Route
     data object AppSettings : Route
     data object About : Route
     data object AiChat : Route
@@ -47,6 +49,8 @@ sealed interface Route {
             is ProjectSettings -> "projectSettings:${r.projectId}"
             // Scene names have no ':' (letters, digits, _), project ids may.
             is SceneEditor -> "scene:${r.scene}:${r.projectId}"
+            // Both parts may hold any character: the path goes first with its length.
+            is CollisionEditor -> "collision:${r.path.length}:${r.path}${r.projectId}"
             AppSettings -> "settings"
             About -> "about"
             AiChat -> "ai"
@@ -59,10 +63,18 @@ sealed interface Route {
             s.startsWith("workspace:") -> Workspace(s.substringAfter(':'))
             s.startsWith("projectSettings:") -> ProjectSettings(s.substringAfter(':'))
             s.startsWith("scene:") -> s.removePrefix("scene:").let { SceneEditor(it.substringAfter(':'), it.substringBefore(':')) }
+            s.startsWith("collision:") -> decodeCollision(s.removePrefix("collision:"))
             s == "settings" -> AppSettings
             s == "about" -> About
             s == "ai" -> AiChat
             else -> null
+        }
+
+        private fun decodeCollision(s: String): Route? {
+            val n = s.substringBefore(':').toIntOrNull() ?: return null
+            val rest = s.substringAfter(':')
+            if (n < 0 || n > rest.length) return null
+            return CollisionEditor(rest.substring(n), rest.substring(0, n))
         }
     }
 }
@@ -80,6 +92,11 @@ class Navigator(private val stack: SnapshotStateList<Route>) {
 
     fun back() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
+
+    /** Goes back to the project's workspace (the code editor) from an editor opened over it. */
+    fun backToWorkspace() {
+        while (stack.size > 1 && stack.last() !is Route.Workspace) stack.removeAt(stack.lastIndex)
     }
 
     /** Replaces the top screen (create project -> the new project). */
@@ -118,6 +135,7 @@ fun EditorApp(app: EditorApplication) {
                     is Route.Workspace -> WorkspaceScreen(app, nav, route.projectId)
                     is Route.ProjectSettings -> ProjectSettingsScreen(app, nav, route.projectId)
                     is Route.SceneEditor -> SceneEditorScreen(app, nav, route.projectId, route.scene)
+                    is Route.CollisionEditor -> CollisionEditorScreen(app, nav, route.projectId, route.path)
                     Route.AppSettings -> AppSettingsScreen(app, nav)
                     Route.About -> AboutScreen(nav)
                     Route.AiChat -> AiChatScreen(nav)

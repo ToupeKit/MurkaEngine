@@ -256,6 +256,28 @@ pub(crate) fn own_members(
     let mut out: Vec<(String, MemberKind, bool)> = Vec::with_capacity(entry.members.len());
     let mut own: HashMap<&str, MemberKind> = HashMap::new();
     for (name, form) in &entry.members {
+        // A part line (`texture.flipX = v`) sets a part of the property before the dot; it
+        // never declares a member. It is a line when that property is inherited (or, for
+        // `self.a.b`, any member); otherwise the compiler reports it.
+        if let Some((head, _)) = name.split_once('.') {
+            let kind = match form {
+                MemberForm::Field(FieldForm::Assign) => inherited.get(head),
+                MemberForm::Field(FieldForm::SelfAssign) => {
+                    inherited.get(head).or_else(|| own.get(head))
+                }
+                _ => None,
+            };
+            // The part's member is settable even when the property itself is read-only
+            // (`body.shape` of `body`); the native part says no at run time otherwise.
+            let line = kind.is_some();
+            let kind = if line {
+                MemberKind::Property { settable: true }
+            } else {
+                MemberKind::Field
+            };
+            out.push((name.clone(), kind, line));
+            continue;
+        }
         let item = match form {
             MemberForm::Field(FieldForm::Var) => (MemberKind::Field, false),
             MemberForm::Field(FieldForm::Assign) => match inherited.get(name) {

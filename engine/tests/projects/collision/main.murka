@@ -1,0 +1,4 @@
+# The cup reports touching the floor once, although its two bottom corners touch it.
+func collision("Cup", "Floor")
+    print("cup landed")
+end

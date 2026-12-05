@@ -45,6 +45,8 @@ pub enum Lit {
     Picture(String),
     /// `dynamic`, `static`, `kinematic`.
     Body(String),
+    /// `load.collision("path")`: a `.mcol` file of the collision editor.
+    Collision(String),
     /// Two numbers (`Cat.size = 64, 64`).
     Pair([f64; 2]),
 }
@@ -79,6 +81,10 @@ impl Lit {
                 Err(_) => DataValue::Str(p.clone()),
             },
             Lit::Body(b) => DataValue::Str(b.clone()),
+            Lit::Collision(p) => match ResPath::new(p) {
+                Ok(path) => DataValue::Res(path),
+                Err(_) => DataValue::Str(p.clone()),
+            },
             Lit::Pair([a, b]) => DataValue::List(vec![number_data(*a), number_data(*b)]),
         }
     }
@@ -128,6 +134,22 @@ pub fn load_texture(e: &Expr) -> Option<(&str, Span)> {
     }
     text(&args[0]).map(|t| (t, args[0].span))
 }
+
+/// `load.collision("path")` with a text literal: the path and the span of the literal.
+pub fn load_collision(e: &Expr) -> Option<(&str, Span)> {
+    let ExprKind::Call { callee, args, .. } = &e.kind else {
+        return None;
+    };
+    let path = super::read::callee_path(callee)?;
+    if path != ["load", "collision"] || args.len() != 1 {
+        return None;
+    }
+    text(&args[0]).map(|t| (t, args[0].span))
+}
+
+/// The `body.shape` values the scene editor's Collision choice writes and reads
+/// (`docs/collision-editor.md` §6); `nil` (no collision at all) is code.
+pub const BODY_SHAPE_CHOICES: &[&str] = &["auto", "box", "circle", "texture", "collision"];
 
 /// A color literal (`RGB(...)`, `RGBA(...)`, `"#hex"`, `[r, g, b]`), numbers only.
 pub fn color(e: &Expr) -> Option<(Color, ColorForm)> {
@@ -200,6 +222,17 @@ fn single_value(prop: &str, e: &Expr) -> Option<Lit> {
             ExprKind::Nil => Some(Lit::Nil),
             _ => load_texture(e).map(|(p, _)| Lit::Picture(p.to_owned())),
         };
+    }
+    if prop == "collision" {
+        return match &e.kind {
+            ExprKind::Nil => Some(Lit::Nil),
+            _ => load_collision(e).map(|(p, _)| Lit::Collision(p.to_owned())),
+        };
+    }
+    if prop == "body.shape" {
+        return text(e)
+            .filter(|s| BODY_SHAPE_CHOICES.contains(s))
+            .map(|s| Lit::Str(s.to_owned()));
     }
     if prop == "type" {
         return match &e.kind {

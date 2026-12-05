@@ -410,9 +410,15 @@ const PICTURE_PATH_NOTE: &str = "note: paths start at the project folder";
 /// "did you mean 'pictures/cat.png'?": a picture of the project with the same file name in
 /// another folder, or the same path in another case.
 fn similar_picture(vfs: &dyn Vfs, text: &str) -> Option<String> {
+    similar_file(vfs, text, ResKind::Texture)
+}
+
+/// A file of `kind` with the same file name in another folder, or the same path in another
+/// case.
+fn similar_file(vfs: &dyn Vfs, text: &str, kind: ResKind) -> Option<String> {
     let wanted = text.to_lowercase();
     let wanted_name = wanted.rsplit('/').next().unwrap_or(&wanted).to_owned();
-    let pictures = super::loader::list_files(vfs, ResKind::Texture.extensions());
+    let pictures = super::loader::list_files(vfs, kind.extensions());
     let same_path = pictures
         .iter()
         .find(|p| p.as_str().to_lowercase() == wanted);
@@ -643,6 +649,76 @@ pub(crate) fn project_file(
     Ok(path)
 }
 
+/// The collision file `text` names for `load.collision`, read and checked
+/// (`docs/collision-editor.md` §3.4), or why it cannot be used: the message and the hint
+/// lines under the call's usage. Shared by the call and by `murka check`.
+pub(crate) fn collision_file(vfs: &dyn Vfs, text: &str) -> Result<ResPath, (String, Vec<String>)> {
+    let path = ResPath::new(text).map_err(|e| (format!("'{text}': {e}"), Vec::new()))?;
+    let is_mcol = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mcol"));
+    if !is_mcol {
+        let picture = path.extension().is_some_and(|e| {
+            let e = e.to_ascii_lowercase();
+            ResKind::Texture.extensions().contains(&e.as_str())
+        });
+        let mut hints = Vec::new();
+        if picture {
+            hints.push(
+                "note: an object with this picture already collides by its outline \
+                 (body.shape \"auto\")"
+                    .to_owned(),
+            );
+        }
+        return Err((
+            format!("load.collision reads .mcol files made in the collision editor, not '{text}'"),
+            hints,
+        ));
+    }
+    if !vfs.exists(&path) {
+        let mut hints: Vec<String> = similar_file(vfs, text, ResKind::Collision)
+            .into_iter()
+            .map(|p| format!("did you mean '{p}'?"))
+            .collect();
+        hints.push(PICTURE_PATH_NOTE.to_owned());
+        return Err((
+            format!("there is no collision file '{text}' in the project"),
+            hints,
+        ));
+    }
+    let source = vfs.read_to_string(&path).map_err(|e| {
+        (
+            format!("cannot read the collision file '{text}': {e}"),
+            Vec::new(),
+        )
+    })?;
+    crate::collision::store::load_text(path.as_str(), &source).map_err(|e| (e.message, e.hints))?;
+    Ok(path)
+}
+
+/// `load.collision(path)`: the shared pieces of a `.mcol` file, read once per run.
+fn load_collision(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let text = vm.as_str(args[1]).ok_or_else(|| {
+        RuntimeError::bad_argument(1, "a file path in quotes", vm.type_name(args[1]))
+    })?;
+    let usage =
+        |(message, hints): (String, Vec<String>)| err(message).with_usage().with_hints(hints);
+    let path = match ResPath::new(text) {
+        // Read before: the store has it (or its error) without reading the file again.
+        Ok(p) if w.collisions.has_file(&p) => p,
+        _ => collision_file(w.vfs(), text).map_err(usage)?,
+    };
+    let vfs = w.vfs_rc();
+    w.collisions
+        .load(vfs.as_ref(), &path)
+        .map_err(|e| usage((e.message, e.hints)))?;
+    objects::collision_value(vm, w, path)
+}
+
 /// The `load.*` calls whose literal path `murka check` checks against the project's files
 /// (`HostInfo::literal_args`): the same message and hints as when the call runs.
 pub(crate) fn literal_path_checks(vfs: Rc<dyn Vfs>) -> Vec<(String, LiteralArgCheck)> {
@@ -666,6 +742,12 @@ pub(crate) fn literal_path_checks(vfs: Rc<dyn Vfs>) -> Vec<(String, LiteralArgCh
     let check = LiteralArgCheck::new(4, move |text| picture_file(pictures.as_ref(), text).err())
         .with_typed(picture_literal_problem);
     checks.push(("create.Picture".to_owned(), check));
+    // `load.collision("collisions/cat.mcol")`: the file exists and has no error.
+    let collisions = Rc::clone(&vfs);
+    let check = LiteralArgCheck::new(1, move |text| {
+        collision_file(collisions.as_ref(), text).err()
+    });
+    checks.push(("load.collision".to_owned(), check));
     // `create.Animation("Run", "cat1.png", "cat2.png")`: every frame after the name, also
     // inside a list (`create.Animation("Run", ["cat1.png", "cat2.png"])`).
     let frames = Rc::clone(&vfs);
@@ -1762,6 +1844,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
     let load = NativeClassDesc::<World>::new("load")
         .method("texture", 1, Some(1), load_texture)
         .method("font", 1, Some(1), load_font)
+        .method("collision", 1, Some(1), load_collision)
         .method("audio", 2, Some(2), super::sound::load_audio)
         .method("data", 1, Some(2), load_data)
         .method("scene", 1, Some(1), |_, _, _| {

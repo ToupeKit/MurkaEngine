@@ -62,6 +62,8 @@ data class SceneObject(
     val props: Map<String, Any?>,
     val locked: Map<String, LockInfo>,
     val warnings: List<String>,
+    /** The collision outline of a physics object (docs/collision-editor.md §6), or null. */
+    val outline: CollisionOutline? = null,
 ) {
     fun isLocked(key: String) = key in locked
     fun num(key: String): Double? = (props[key] as? Number)?.toDouble()
@@ -96,6 +98,37 @@ data class SceneObject(
     val kindLabel: String get() = className ?: kind.name
 }
 
+/**
+ * What a physics object's body is made of, in its own frame (game pixels, y up, centered on
+ * the object, before its rotation): convex [pieces], [circles] (x, y, r) and [capsules]
+ * (ax, ay, bx, by, r). [kind]: `file`, `outline`, `box` or `circle`.
+ */
+data class CollisionOutline(
+    val kind: String,
+    val pieces: List<List<Pt>>,
+    val circles: List<DoubleArray>,
+    val capsules: List<DoubleArray>,
+) {
+    companion object {
+        private fun nums(v: Any?): DoubleArray? =
+            (v as? List<*>)?.map { (it as? Number)?.toDouble() ?: return null }?.toDoubleArray()
+
+        fun parse(v: Any?): CollisionOutline? {
+            @Suppress("UNCHECKED_CAST")
+            val m = v as? Map<String, Any?> ?: return null
+            val pieces = (m["pieces"] as? List<*>).orEmpty().map { piece ->
+                (piece as? List<*>).orEmpty().mapNotNull { p -> nums(p)?.takeIf { it.size == 2 }?.let { Pt(it[0], it[1]) } }
+            }
+            return CollisionOutline(
+                kind = m["kind"] as? String ?: "",
+                pieces = pieces.filter { it.size >= 3 },
+                circles = (m["circles"] as? List<*>).orEmpty().mapNotNull { nums(it)?.takeIf { a -> a.size == 3 } },
+                capsules = (m["capsules"] as? List<*>).orEmpty().mapNotNull { nums(it)?.takeIf { a -> a.size == 5 } },
+            )
+        }
+    }
+}
+
 /** A drawn box: center, size in game pixels (y up), rotation in degrees clockwise. */
 data class Box(val x: Double, val y: Double, val w: Double, val h: Double, val rotation: Double = 0.0, val circle: Boolean = false)
 
@@ -125,6 +158,8 @@ data class SceneDoc(
     val mscn: List<MscnObject>,
     val classes: List<ClassInfo>,
     val pictures: List<String>,
+    /** The project's `.mcol` files (the Collision field, docs/collision-editor.md §6). */
+    val collisions: List<String> = emptyList(),
 ) {
     /** The camera frame: the design size divided by the zoom, centered on the camera. */
     val frame: Box
@@ -194,6 +229,7 @@ data class SceneDoc(
                     props = obj(o, "props"),
                     locked = locked,
                     warnings = o.strings("warnings"),
+                    outline = CollisionOutline.parse(o["collision"]),
                 )
             }
             return SceneDoc(
@@ -209,6 +245,7 @@ data class SceneDoc(
                 mscn = m.objects("mscnObjects").map { MscnObject(it.str("name"), d(it, "x"), d(it, "y")) },
                 classes = m.objects("classes").map { ClassInfo(it.str("name"), it.str("base"), it.str("file"), it.strings("initParams")) },
                 pictures = m.strings("pictures"),
+                collisions = m.strings("collisions"),
             )
         }
     }

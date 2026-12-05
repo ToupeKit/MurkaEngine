@@ -31,10 +31,15 @@ pub enum BodyType {
 /// `body.shape`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyShape {
+    /// The picture's outline for objects with a picture (not `create.Circle`), else a
+    /// rectangle (circle) of the size; none for kinematic objects.
     Auto,
     Box,
     Circle,
+    /// Always the picture's outline.
     Texture,
+    /// The shapes of the object's `collision` file (M14.1).
+    Collision,
 }
 
 macro_rules! str_enum {
@@ -52,7 +57,13 @@ macro_rules! str_enum {
 
 str_enum!(Shape { Square = "Square", Circle = "Circle" });
 str_enum!(BodyType { Dynamic = "dynamic", Static = "static", Kinematic = "kinematic" });
-str_enum!(BodyShape { Auto = "auto", Box = "box", Circle = "circle", Texture = "texture" });
+str_enum!(BodyShape {
+    Auto = "auto",
+    Box = "box",
+    Circle = "circle",
+    Texture = "texture",
+    Collision = "collision"
+});
 
 /// Data of every `GameObject` (and of `Text`).
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +81,8 @@ pub struct ObjectData {
     pub texture: Option<ResPath>,
     pub texture_scale: f64,
     pub texture_rounding: f64,
+    /// `texture.flipX`: mirrors only the drawn picture (on top of `flipX`, exclusive or).
+    pub texture_flip_x: bool,
     pub rounding: f64,
     pub shape: Option<Shape>,
     pub fixed: bool,
@@ -81,6 +94,10 @@ pub struct ObjectData {
     pub body_type: Option<BodyType>,
     /// Percent of the world gravity.
     pub gravity: f64,
+    /// `collision`: a `.mcol` file of the project (`docs/collision-editor.md` §3.1).
+    pub collision: Option<ResPath>,
+    /// `collision.flipX`: mirrors only the collision (on top of `flipX`, exclusive or).
+    pub collision_flip_x: bool,
     pub body_rounding: f64,
     pub body_shape: Option<BodyShape>,
     pub body_can_rotate: bool,
@@ -101,6 +118,10 @@ pub struct ObjectData {
     pub text_size: Option<[f64; 2]>,
     /// `obj.animation` (M12): what frame animation plays (not a property).
     pub animation: AnimState,
+    /// The picture a `"auto"` / `"texture"` body traces (not a property): set when
+    /// `texture` is set or an animation starts, kept while animation frames change, so the
+    /// frames do not rebuild the body (68a).
+    pub body_picture: Option<ResPath>,
 }
 
 /// The size of an object without an explicit size or texture (`engine-api.md` §5.1).
@@ -119,6 +140,7 @@ impl Default for ObjectData {
             texture: None,
             texture_scale: 1.0,
             texture_rounding: 0.0,
+            texture_flip_x: false,
             rounding: 0.0,
             shape: None,
             fixed: false,
@@ -126,6 +148,8 @@ impl Default for ObjectData {
             flip_x: false,
             body_type: None,
             gravity: 100.0,
+            collision: None,
+            collision_flip_x: false,
             body_rounding: 0.0,
             body_shape: Some(BodyShape::Auto),
             body_can_rotate: true,
@@ -137,6 +161,7 @@ impl Default for ObjectData {
             texture_size: None,
             text_size: None,
             animation: AnimState::default(),
+            body_picture: None,
         }
     }
 }
@@ -149,6 +174,24 @@ impl ObjectData {
             .or(self.text_size)
             .or(self.texture_size)
             .unwrap_or(DEFAULT_OBJECT_SIZE)
+    }
+
+    /// The picture an outline body is traced from: the one set by a script or scene (or the
+    /// first frame of a started animation), else the shown one.
+    pub fn outline_picture(&self) -> Option<&ResPath> {
+        self.body_picture.as_ref().or(self.texture.as_ref())
+    }
+
+    /// Sets `collision`; a file also sets `body.shape = "collision"`, and `nil` while
+    /// `body.shape` is `"collision"` sets it back to `"auto"` (`docs/collision-editor.md`
+    /// §3.1, last write wins).
+    pub fn set_collision(&mut self, collision: Option<ResPath>) {
+        if collision.is_some() {
+            self.body_shape = Some(BodyShape::Collision);
+        } else if self.body_shape == Some(BodyShape::Collision) {
+            self.body_shape = Some(BodyShape::Auto);
+        }
+        self.collision = collision;
     }
 }
 
@@ -289,6 +332,7 @@ impl NodeKind {
             "texture" => opt_res(&o.texture),
             "texture.scale" => V::Float(o.texture_scale),
             "texture.rounding" => V::Float(o.texture_rounding),
+            "texture.flipX" => V::Bool(o.texture_flip_x),
             "rounding" => V::Float(o.rounding),
             "shape" => o.shape.map_or(V::Nil, |s| V::Str(s.as_str().to_owned())),
             "fixed" => V::Bool(o.fixed),
@@ -298,6 +342,8 @@ impl NodeKind {
                 .body_type
                 .map_or(V::Nil, |t| V::Str(t.as_str().to_owned())),
             "gravity" => V::Float(o.gravity),
+            "collision" => opt_res(&o.collision),
+            "collision.flipX" => V::Bool(o.collision_flip_x),
             "body.rounding" => V::Float(o.body_rounding),
             "body.shape" => o
                 .body_shape
@@ -420,10 +466,12 @@ impl NodeKind {
                     o.texture_id = None;
                     o.texture_size = None;
                 }
+                o.body_picture = texture.clone();
                 o.texture = texture;
             }
             "texture.scale" => o.texture_scale = float(&value)?,
             "texture.rounding" => o.texture_rounding = float(&value)?,
+            "texture.flipX" => o.texture_flip_x = boolean(&value)?,
             "rounding" => o.rounding = float(&value)?,
             "shape" => o.shape = opt_choice(&value, Shape::parse)?,
             "fixed" => o.fixed = boolean(&value)?,
@@ -431,6 +479,11 @@ impl NodeKind {
             "flipX" => o.flip_x = boolean(&value)?,
             "type" => o.body_type = opt_choice(&value, BodyType::parse)?,
             "gravity" => o.gravity = float(&value)?,
+            "collision" => {
+                let collision = opt_res(value)?;
+                o.set_collision(collision);
+            }
+            "collision.flipX" => o.collision_flip_x = boolean(&value)?,
             "body.rounding" => o.body_rounding = float(&value)?,
             "body.shape" => o.body_shape = opt_choice(&value, BodyShape::parse)?,
             "body.canRotate" => o.body_can_rotate = boolean(&value)?,
@@ -460,6 +513,9 @@ mod tests {
             PropType::Pair => PropValue::Pair([3.0, 4.0]),
             PropType::Color => PropValue::Color(Color::rgb(1.0, 2.0, 3.0)),
             PropType::Resource(ResKind::Font) => PropValue::Res(ResPath::new("f.ttf").unwrap()),
+            PropType::Resource(ResKind::Collision) => {
+                PropValue::Res(ResPath::new("c.mcol").unwrap())
+            }
             PropType::Resource(_) => PropValue::Res(ResPath::new("a.png").unwrap()),
             PropType::Choice(options) => PropValue::Str(options[options.len() - 1].to_owned()),
         }

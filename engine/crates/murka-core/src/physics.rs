@@ -30,18 +30,28 @@
 //!   always see the real values. An object whose values changed since the step (a script
 //!   put it somewhere, a smooth change runs) is drawn where it really is, so a teleport is
 //!   never smeared; the next step starts from there.
+//! - **Shapes** (`docs/collision-editor.md` §4.6): a box or circle, or the convex pieces of
+//!   a `.mcol` file or of the traced outline of the object's picture ([`ShapePlan`]), fitted
+//!   to the object's size and mirror. The pieces come from the world's
+//!   [`CollisionStore`], which the world fills before the sync (physics never reads files).
 //! - **Events.** Contact begin events of each step become pairs of objects
-//!   ([`ScenePhysics::take_collisions`]) for the `collision` handlers.
+//!   ([`ScenePhysics::take_collisions`]) for the `collision` handlers. A body of several
+//!   pieces starts touching once: touching shape pairs are counted per object pair, and only
+//!   the first one reports a collision.
 //!
 //! Units are the engine's (pixels, y up, clockwise degrees); `murka-physics` converts to
 //! meters with the project's `physics.pixelsPerMeter`.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
+/// The shapes of [`BodyOutline`] (re-exported for crates without `murka-physics`).
+pub use murka_physics::Geometry;
 use murka_physics::{
-    Body, BodyKind, BodySettings, DebugLine, Geometry, PhysicsWorld, ShapeSettings, WorldSettings,
+    Body, BodyKind, BodySettings, DebugLine, PhysicsWorld, ShapeSettings, WorldSettings,
 };
 
+use crate::collision::{CollisionStore, ConvexSet};
 use crate::draw::{RenderPoses, Xform, global_xform};
 use crate::node::{BodyShape, BodyType, ObjectData, Shape};
 use crate::tree::{NodeId, SceneTree};
@@ -114,14 +124,56 @@ fn lerp_local(a: Local, b: Local, t: f64) -> Local {
     ]
 }
 
+/// The collision shapes of a body.
+#[derive(Clone, Debug)]
+enum ShapePlan {
+    /// No collision shape.
+    None,
+    /// A box or a circle.
+    One(Geometry),
+    /// Convex pieces (of a collision file or a traced picture) in file units, stretched by
+    /// `scale` and mirrored; `fallback` is used when every piece is too small for Box2D.
+    Set {
+        set: Rc<ConvexSet>,
+        scale: [f64; 2],
+        flip_x: bool,
+        fallback: Geometry,
+    },
+}
+
+impl PartialEq for ShapePlan {
+    /// Pieces compare by identity: a body is rebuilt only when the file, the traced
+    /// picture, the object's size or scale, or the effective mirror change.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (ShapePlan::None, ShapePlan::None) => true,
+            (ShapePlan::One(a), ShapePlan::One(b)) => a == b,
+            (
+                ShapePlan::Set {
+                    set: a,
+                    scale: sa,
+                    flip_x: fa,
+                    fallback: ba,
+                },
+                ShapePlan::Set {
+                    set: b,
+                    scale: sb,
+                    flip_x: fb,
+                    fallback: bb,
+                },
+            ) => Rc::ptr_eq(a, b) && sa == sb && fa == fb && ba == bb,
+            _ => false,
+        }
+    }
+}
+
 /// What a body is made from; a change rebuilds that part of the body.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct BodyConfig {
     kind: BodyKind,
     gravity_scale: f64,
     fixed_rotation: bool,
-    /// `None`: no collision shape.
-    geometry: Option<Geometry>,
+    shapes: ShapePlan,
     /// Box2D friction (`body.friction / 100`).
     friction: f64,
     /// Box2D restitution (`body.bounce / 100`).
@@ -134,6 +186,31 @@ impl BodyConfig {
             friction: self.friction,
             restitution: self.restitution,
             ..ShapeSettings::new(geometry)
+        }
+    }
+
+    /// Adds the planned shapes to a body without shapes.
+    fn add_shapes(&self, w: &mut PhysicsWorld, body: Body) {
+        match &self.shapes {
+            ShapePlan::None => {}
+            ShapePlan::One(g) => {
+                w.add_shape(body, &self.shape(*g));
+            }
+            ShapePlan::Set {
+                set,
+                scale,
+                flip_x,
+                fallback,
+            } => {
+                let mut added = false;
+                for g in set.place(*scale, *flip_x) {
+                    added |= w.add_shape(body, &self.shape(g));
+                }
+                // Pieces too small for Box2D (a tiny scale): never a body without shapes.
+                if !added {
+                    w.add_shape(body, &self.shape(*fallback));
+                }
+            }
         }
     }
 }
@@ -178,6 +255,9 @@ pub struct ScenePhysics {
     free_slots: Vec<u32>,
     overrides: Vec<Override>,
     collisions: Vec<(NodeId, NodeId)>,
+    /// Touching shape pairs per object pair (the older object first by id order), so a
+    /// body of several pieces reports a collision once per start of touching.
+    touching: HashMap<(NodeId, NodeId), u32>,
     /// Draw the outlines of the bodies over the game (`murka run --debug-physics`).
     pub debug_draw: bool,
     /// The world could not be made (reported once).
@@ -196,7 +276,7 @@ impl std::fmt::Debug for ScenePhysics {
 }
 
 /// The type of an object's body (`None`: no physics).
-fn kind_of(o: &ObjectData) -> Option<BodyKind> {
+pub(crate) fn kind_of(o: &ObjectData) -> Option<BodyKind> {
     Some(match o.body_type? {
         BodyType::Dynamic => BodyKind::Dynamic,
         BodyType::Static => BodyKind::Static,
@@ -204,38 +284,146 @@ fn kind_of(o: &ObjectData) -> Option<BodyKind> {
     })
 }
 
-/// The collision shape of an object (`engine-api.md` §10.2) at world scale `scale`.
-fn geometry_of(o: &ObjectData, kind: BodyKind, scale: f64) -> Option<Geometry> {
+/// Where the pieces of an object come from (`docs/collision-editor.md` §4.6), without
+/// placing them: the collision file, the picture to trace, or neither. The world uses it
+/// to load and trace before the sync.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShapeSource<'a> {
+    /// A box, a circle or nothing.
+    Plain,
+    /// The pieces of this collision file.
+    File(&'a crate::vfs::ResPath),
+    /// The traced outline of this picture.
+    Outline(&'a crate::vfs::ResPath),
+    /// `body.shape = "texture"` without a picture: a rectangle.
+    NoPicture,
+}
+
+/// The table of §4.6: what an object's body is made of.
+pub fn shape_source(o: &ObjectData, kind: BodyKind) -> ShapeSource<'_> {
+    match o.body_shape {
+        Some(BodyShape::Collision) => o
+            .collision
+            .as_ref()
+            .map_or(ShapeSource::Plain, ShapeSource::File),
+        Some(BodyShape::Auto) => {
+            if kind == BodyKind::Kinematic || o.shape == Some(Shape::Circle) {
+                return ShapeSource::Plain;
+            }
+            o.outline_picture()
+                .map_or(ShapeSource::Plain, ShapeSource::Outline)
+        }
+        Some(BodyShape::Texture) => o
+            .outline_picture()
+            .map_or(ShapeSource::NoPicture, ShapeSource::Outline),
+        Some(BodyShape::Box | BodyShape::Circle) | None => ShapeSource::Plain,
+    }
+}
+
+/// The collision shapes of an object (`engine-api.md` §10.2, `docs/collision-editor.md`
+/// §4.6) at world scale `scale`. Pieces that are not in `store` (not loaded, or broken) give
+/// the rectangle.
+fn plan_of(o: &ObjectData, kind: BodyKind, scale: f64, store: &CollisionStore) -> ShapePlan {
     let scale = if scale.is_finite() { scale.abs() } else { 0.0 };
     let [w, h] = o.effective_size();
     let half = [w * scale / 2.0, h * scale / 2.0];
     let rounding = o.rounding.max(o.body_rounding) * scale;
-    let circle = || Geometry::Circle {
+    let circle = Geometry::Circle {
+        center: [0.0, 0.0],
         radius: half[0].min(half[1]),
     };
-    let rect = || Geometry::Box {
+    let rect = Geometry::Box {
         half,
         radius: rounding,
     };
-    Some(match o.body_shape? {
-        // "texture" (exact outlines) comes after v1; scripts get an error when they set
-        // it, scene files fall back to the automatic shape.
-        BodyShape::Auto | BodyShape::Texture => {
-            if kind == BodyKind::Kinematic {
-                return None;
-            }
-            if o.shape == Some(Shape::Circle) {
-                circle()
+    let fit = |set: Rc<ConvexSet>, flip_x: bool| {
+        let factor = |size: f64, of: f64| {
+            if of > 0.0 && of.is_finite() {
+                size * scale / of
             } else {
-                rect()
+                0.0
             }
+        };
+        let scale = [factor(w, set.size[0]), factor(h, set.size[1])];
+        ShapePlan::Set {
+            set,
+            scale,
+            flip_x,
+            fallback: rect,
         }
-        BodyShape::Box => rect(),
-        BodyShape::Circle => circle(),
-    })
+    };
+    let Some(shape) = o.body_shape else {
+        return ShapePlan::None;
+    };
+    match shape_source(o, kind) {
+        ShapeSource::File(path) => match store.file(path) {
+            Some(set) => fit(set, o.flip_x ^ o.collision_flip_x),
+            None => ShapePlan::One(rect),
+        },
+        // The outline matches the drawn picture, so it follows texture.flipX too (§3.2).
+        ShapeSource::Outline(picture) => match store.traced(picture) {
+            Some(set) => fit(set, o.flip_x ^ o.texture_flip_x),
+            None => ShapePlan::One(rect),
+        },
+        ShapeSource::NoPicture => ShapePlan::One(rect),
+        ShapeSource::Plain => match shape {
+            BodyShape::Auto if kind == BodyKind::Kinematic => ShapePlan::None,
+            BodyShape::Circle => ShapePlan::One(circle),
+            BodyShape::Auto if o.shape == Some(Shape::Circle) => ShapePlan::One(circle),
+            _ => ShapePlan::One(rect),
+        },
+    }
 }
 
-fn config_of(o: &ObjectData, kind: BodyKind, scale: f64) -> BodyConfig {
+/// What the editor shows of an object's body (`docs/collision-editor.md` §6).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyOutline {
+    /// `"file"` (a `.mcol` file), `"outline"` (the traced picture), `"box"` or `"circle"`.
+    pub kind: &'static str,
+    /// The shapes in the body's frame (game pixels, y up, before the object's rotation).
+    pub shapes: Vec<Geometry>,
+}
+
+/// The collision shapes of a physics object as the game builds them at world scale `scale`
+/// (pieces placed, mirrored and stretched; a body whose pieces are all too small gets its
+/// rectangle). `None`: no physics, or no shape (a kinematic `"auto"` body). Files and
+/// traces must be in `store` already ([`crate::engine::World::prepare_body`]).
+pub fn body_outline(o: &ObjectData, scale: f64, store: &CollisionStore) -> Option<BodyOutline> {
+    let kind = kind_of(o)?;
+    let source = shape_source(o, kind);
+    match plan_of(o, kind, scale, store) {
+        ShapePlan::None => None,
+        ShapePlan::One(g) => Some(BodyOutline {
+            kind: if matches!(g, Geometry::Circle { .. }) {
+                "circle"
+            } else {
+                "box"
+            },
+            shapes: vec![g],
+        }),
+        ShapePlan::Set {
+            set,
+            scale,
+            flip_x,
+            fallback,
+        } => {
+            let mut shapes = set.place(scale, flip_x);
+            if shapes.is_empty() {
+                shapes.push(fallback);
+            }
+            Some(BodyOutline {
+                kind: if matches!(source, ShapeSource::File(_)) {
+                    "file"
+                } else {
+                    "outline"
+                },
+                shapes,
+            })
+        }
+    }
+}
+
+fn config_of(o: &ObjectData, kind: BodyKind, scale: f64, store: &CollisionStore) -> BodyConfig {
     BodyConfig {
         kind,
         gravity_scale: if o.gravity.is_finite() {
@@ -244,7 +432,7 @@ fn config_of(o: &ObjectData, kind: BodyKind, scale: f64) -> BodyConfig {
             0.0
         },
         fixed_rotation: !o.body_can_rotate,
-        geometry: geometry_of(o, kind, scale),
+        shapes: plan_of(o, kind, scale, store),
         // Scripts and scene files already keep them in range; this guards the Box2D asserts.
         friction: percent_of(o.body_friction, BODY_FRICTION_MAX),
         restitution: percent_of(o.body_bounce, 100.0),
@@ -290,6 +478,7 @@ impl ScenePhysics {
             free_slots: Vec::new(),
             overrides: Vec::new(),
             collisions: Vec::new(),
+            touching: HashMap::new(),
             debug_draw: false,
             failure: None,
             render_alpha: 1.0,
@@ -357,7 +546,14 @@ impl ScenePhysics {
         self.slots.get(user as usize).copied().flatten()
     }
 
+    /// Forgets the touching pairs of an object whose shapes are gone (Box2D's end events of
+    /// destroyed shapes cannot be read any more).
+    fn forget_touching(&mut self, id: NodeId) {
+        self.touching.retain(|&(a, b), _| a != id && b != id);
+    }
+
     fn remove(&mut self, id: NodeId) {
+        self.forget_touching(id);
         if let Some(entry) = self.bodies.remove(&id) {
             if let Some(w) = self.world.as_mut() {
                 w.destroy_body(entry.body);
@@ -378,12 +574,12 @@ impl ScenePhysics {
 
     /// Makes or updates the body of one object, or removes it when the object should have
     /// none. Returns whether it has a body now.
-    fn sync_node(&mut self, tree: &SceneTree, id: NodeId) -> bool {
+    fn sync_node(&mut self, tree: &SceneTree, store: &CollisionStore, id: NodeId) -> bool {
         let wanted = tree.get(id).filter(|n| n.is_in_tree()).and_then(|n| {
             let o = n.kind.object()?;
             let kind = kind_of(o)?;
             let xf = global_xform(tree, id)?;
-            Some((config_of(o, kind, xf.scale), Pose::of(xf)))
+            Some((config_of(o, kind, xf.scale, store), Pose::of(xf)))
         });
         let Some((config, pose)) = wanted else {
             self.remove(id);
@@ -395,7 +591,7 @@ impl ScenePhysics {
             };
             let body = entry.body;
             if config != entry.config {
-                let old = entry.config;
+                let old = entry.config.clone();
                 if config.kind != old.kind {
                     w.set_kind(body, config.kind);
                 }
@@ -405,19 +601,26 @@ impl ScenePhysics {
                 if config.fixed_rotation != old.fixed_rotation {
                     w.set_fixed_rotation(body, config.fixed_rotation);
                 }
-                if config.geometry != old.geometry {
+                let rebuilt = config.shapes != old.shapes;
+                if rebuilt {
                     w.clear_shapes(body);
-                    if let Some(g) = config.geometry {
-                        w.add_shape(body, &config.shape(g));
-                    }
+                    config.add_shapes(w, body);
                     w.wake(body);
                 } else if (config.friction, config.restitution) != (old.friction, old.restitution) {
                     w.set_material(body, config.friction, config.restitution);
                 }
                 entry.config = config;
+                if rebuilt {
+                    self.forget_touching(id);
+                }
             }
+            let Some(entry) = self.bodies.get_mut(&id) else {
+                return false;
+            };
             if pose != entry.pose {
-                w.set_transform(body, [pose.x, pose.y], pose.rotation);
+                if let Some(w) = self.world.as_mut() {
+                    w.set_transform(entry.body, [pose.x, pose.y], pose.rotation);
+                }
                 entry.pose = pose;
             }
             return true;
@@ -436,9 +639,7 @@ impl ScenePhysics {
             fixed_rotation: config.fixed_rotation,
             user: slot,
         });
-        if let Some(g) = config.geometry {
-            w.add_shape(body, &config.shape(g));
-        }
+        config.add_shapes(w, body);
         self.bodies.insert(
             id,
             BodyEntry {
@@ -455,7 +656,7 @@ impl ScenePhysics {
     }
 
     /// Brings the bodies in line with the objects before a step (see the module docs).
-    pub fn sync(&mut self, tree: &SceneTree, gravity_percent: f64) {
+    pub fn sync(&mut self, tree: &SceneTree, gravity_percent: f64, store: &CollisionStore) {
         let gravity_changed = gravity_percent != self.gravity_percent;
         self.gravity_percent = gravity_percent;
         let mut seen: HashSet<NodeId> = HashSet::new();
@@ -464,7 +665,7 @@ impl ScenePhysics {
                 .get(id)
                 .and_then(|n| n.kind.object())
                 .is_some_and(|o| o.body_type.is_some());
-            if (has_type || self.bodies.contains_key(&id)) && self.sync_node(tree, id) {
+            if (has_type || self.bodies.contains_key(&id)) && self.sync_node(tree, store, id) {
                 seen.insert(id);
             }
         }
@@ -617,13 +818,21 @@ impl ScenePhysics {
         for (&id, entry) in self.bodies.iter_mut() {
             entry.after_step = local_of(tree, id);
         }
-        // New contacts → pairs of objects, the older object first.
+        // New contacts → pairs of objects, the older object first. Begins are counted
+        // before ends, so a body that rolls from one piece onto the next (one pair ends, one
+        // begins in the same step) does not report a new collision.
         let begins = w.contact_begins().to_vec();
+        let ends = w.contact_ends().to_vec();
         for pair in begins {
             let (Some(a), Some(b)) = (self.node_of(pair.a), self.node_of(pair.b)) else {
                 continue;
             };
             if a == b {
+                continue;
+            }
+            let count = self.touching.entry((a.min(b), a.max(b))).or_insert(0);
+            *count += 1;
+            if *count > 1 {
                 continue;
             }
             let serial = |id: NodeId| tree.get(id).map_or(u64::MAX, |n| n.serial());
@@ -633,6 +842,18 @@ impl ScenePhysics {
                 (b, a)
             };
             self.collisions.push(pair);
+        }
+        for pair in ends {
+            let (Some(a), Some(b)) = (self.node_of(pair.a), self.node_of(pair.b)) else {
+                continue;
+            };
+            let key = (a.min(b), a.max(b));
+            if let Some(count) = self.touching.get_mut(&key) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.touching.remove(&key);
+                }
+            }
         }
     }
 
@@ -688,7 +909,14 @@ impl ScenePhysics {
 
     /// `move(dx, dy)` (`engine-api.md` §10.4). Objects without a body and static ones move
     /// at once; dynamic and kinematic ones in the next step (see the module docs).
-    pub fn move_object(&mut self, tree: &mut SceneTree, id: NodeId, dx: f64, dy: f64) {
+    pub fn move_object(
+        &mut self,
+        tree: &mut SceneTree,
+        store: &CollisionStore,
+        id: NodeId,
+        dx: f64,
+        dy: f64,
+    ) {
         let (dx, dy) = (finite(dx), finite(dy));
         let kind = tree
             .get(id)
@@ -696,7 +924,7 @@ impl ScenePhysics {
             .and_then(|n| n.kind.object())
             .and_then(kind_of);
         let has_body = match kind {
-            Some(BodyKind::Dynamic | BodyKind::Kinematic) => self.sync_node(tree, id),
+            Some(BodyKind::Dynamic | BodyKind::Kinematic) => self.sync_node(tree, store, id),
             _ => false,
         };
         if !has_body {
@@ -732,7 +960,7 @@ impl ScenePhysics {
             BodyKind::Kinematic => false,
             BodyKind::Static => return delta,
         };
-        if entry.config.geometry.is_none() {
+        if entry.config.shapes == ShapePlan::None {
             return delta;
         }
         let Some(o) = tree.get(id).and_then(|n| n.kind.object()) else {
@@ -840,8 +1068,14 @@ impl ScenePhysics {
     }
 
     /// `jump(speed)`: sets the upward speed (pixels per second) of a dynamic object.
-    pub fn jump(&mut self, tree: &SceneTree, id: NodeId, speed: f64) -> Result<(), JumpError> {
-        if !self.sync_node(tree, id) {
+    pub fn jump(
+        &mut self,
+        tree: &SceneTree,
+        store: &CollisionStore,
+        id: NodeId,
+        speed: f64,
+    ) -> Result<(), JumpError> {
+        if !self.sync_node(tree, store, id) {
             return Err(JumpError::NotDynamic);
         }
         let Some(entry) = self.bodies.get(&id) else {
@@ -860,8 +1094,13 @@ impl ScenePhysics {
     }
 
     /// The objects this one touches now (`isTouching`), in the order Box2D keeps them.
-    pub fn touching(&mut self, tree: &SceneTree, id: NodeId) -> Vec<NodeId> {
-        if !self.sync_node(tree, id) {
+    pub fn touching(
+        &mut self,
+        tree: &SceneTree,
+        store: &CollisionStore,
+        id: NodeId,
+    ) -> Vec<NodeId> {
+        if !self.sync_node(tree, store, id) {
             return Vec::new();
         }
         let (Some(entry), Some(w)) = (self.bodies.get(&id), self.world.as_ref()) else {
@@ -883,12 +1122,12 @@ impl ScenePhysics {
 
     /// `isGrounded`: the object stands on something no steeper than `groundCheck.angle`:
     /// it touches it from above, or its shape cast `groundCheck.distance` down hits it.
-    pub fn is_grounded(&mut self, tree: &SceneTree, id: NodeId) -> bool {
+    pub fn is_grounded(&mut self, tree: &SceneTree, store: &CollisionStore, id: NodeId) -> bool {
         let Some(o) = tree.get(id).and_then(|n| n.kind.object()) else {
             return false;
         };
         let (distance, angle) = (o.ground_check_distance, o.ground_check_angle);
-        if !self.sync_node(tree, id) {
+        if !self.sync_node(tree, store, id) {
             return false;
         }
         let (Some(entry), Some(w)) = (self.bodies.get(&id), self.world.as_ref()) else {
@@ -930,6 +1169,14 @@ impl ScenePhysics {
     pub fn material(&self, id: NodeId) -> Option<(f64, f64)> {
         let entry = self.bodies.get(&id)?;
         self.world.as_ref()?.material(entry.body)
+    }
+
+    /// How many Box2D shapes an object's body has (tests, debugging).
+    pub fn shape_count(&self, id: NodeId) -> usize {
+        match (self.bodies.get(&id), self.world.as_ref()) {
+            (Some(entry), Some(w)) => w.shape_count(entry.body),
+            _ => 0,
+        }
     }
 
     /// The speed of an object's body in pixels per second (tests, debugging).
@@ -994,37 +1241,89 @@ mod tests {
 
     #[test]
     fn automatic_shapes() {
+        let store = CollisionStore::new();
+        let plan = |o: &ObjectData, kind, scale| plan_of(o, kind, scale, &store);
         let mut o = ObjectData {
             size: Some([100.0, 40.0]),
             ..ObjectData::default()
         };
         assert_eq!(
-            geometry_of(&o, BodyKind::Dynamic, 2.0),
-            Some(Geometry::Box {
+            plan(&o, BodyKind::Dynamic, 2.0),
+            ShapePlan::One(Geometry::Box {
                 half: [100.0, 40.0],
                 radius: 0.0
             })
         );
         // Kinematic objects have no automatic shape.
-        assert_eq!(geometry_of(&o, BodyKind::Kinematic, 1.0), None);
+        assert_eq!(plan(&o, BodyKind::Kinematic, 1.0), ShapePlan::None);
         o.body_shape = Some(BodyShape::Box);
-        assert!(geometry_of(&o, BodyKind::Kinematic, 1.0).is_some());
+        assert_ne!(plan(&o, BodyKind::Kinematic, 1.0), ShapePlan::None);
         o.body_shape = Some(BodyShape::Auto);
         o.rounding = 5.0;
         o.body_rounding = 8.0;
         assert_eq!(
-            geometry_of(&o, BodyKind::Static, 1.0),
-            Some(Geometry::Box {
+            plan(&o, BodyKind::Static, 1.0),
+            ShapePlan::One(Geometry::Box {
                 half: [50.0, 20.0],
                 radius: 8.0
             })
         );
         o.shape = Some(Shape::Circle);
         assert_eq!(
-            geometry_of(&o, BodyKind::Static, 1.0),
-            Some(Geometry::Circle { radius: 20.0 })
+            plan(&o, BodyKind::Static, 1.0),
+            ShapePlan::One(Geometry::Circle {
+                center: [0.0, 0.0],
+                radius: 20.0
+            })
         );
         o.body_shape = None;
-        assert_eq!(geometry_of(&o, BodyKind::Dynamic, 1.0), None);
+        assert_eq!(plan(&o, BodyKind::Dynamic, 1.0), ShapePlan::None);
+    }
+
+    #[test]
+    fn shape_sources() {
+        let pic = crate::vfs::ResPath::new("cat.png").unwrap();
+        let file = crate::vfs::ResPath::new("cat.mcol").unwrap();
+        let mut o = ObjectData {
+            texture: Some(pic.clone()),
+            ..ObjectData::default()
+        };
+        assert_eq!(
+            shape_source(&o, BodyKind::Dynamic),
+            ShapeSource::Outline(&pic)
+        );
+        assert_eq!(shape_source(&o, BodyKind::Kinematic), ShapeSource::Plain);
+        o.body_shape = Some(BodyShape::Texture);
+        assert_eq!(
+            shape_source(&o, BodyKind::Kinematic),
+            ShapeSource::Outline(&pic)
+        );
+        o.shape = Some(Shape::Circle);
+        assert_eq!(
+            shape_source(&o, BodyKind::Static),
+            ShapeSource::Outline(&pic)
+        );
+        o.body_shape = Some(BodyShape::Auto);
+        assert_eq!(shape_source(&o, BodyKind::Static), ShapeSource::Plain);
+        o.body_shape = Some(BodyShape::Box);
+        assert_eq!(shape_source(&o, BodyKind::Static), ShapeSource::Plain);
+        o.set_collision(Some(file.clone()));
+        assert_eq!(o.body_shape, Some(BodyShape::Collision));
+        assert_eq!(
+            shape_source(&o, BodyKind::Kinematic),
+            ShapeSource::File(&file)
+        );
+        o.set_collision(None);
+        assert_eq!(o.body_shape, Some(BodyShape::Auto));
+        o.texture = None;
+        o.body_shape = Some(BodyShape::Texture);
+        assert_eq!(shape_source(&o, BodyKind::Static), ShapeSource::NoPicture);
+        // A body that was built from a picture keeps it while animation frames change.
+        o.texture = Some(crate::vfs::ResPath::new("frame2.png").unwrap());
+        o.body_picture = Some(pic.clone());
+        assert_eq!(
+            shape_source(&o, BodyKind::Static),
+            ShapeSource::Outline(&pic)
+        );
     }
 }

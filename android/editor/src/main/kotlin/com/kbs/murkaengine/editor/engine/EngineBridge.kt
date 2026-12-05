@@ -20,6 +20,10 @@ object EngineBridge {
     // Scene edits run one at a time, and never wait behind a check.
     private val sceneLock = Mutex()
 
+    // Collision editor calls run one at a time (a trace handle must never be used by two
+    // threads at once), and never wait behind a check or a scene edit.
+    private val collisionLock = Mutex()
+
     /**
      * Checks the project in [projectDir] (a real folder: the project, or its run mirror) with
      * [overlays] (project path -> unsaved text) in place of the files on disk.
@@ -80,6 +84,77 @@ object EngineBridge {
         withContext(Dispatchers.Default) {
             val paths = texts.keys.toTypedArray()
             native { NativeBridge.sceneEdit(projectDir.absolutePath, paths, paths.map { texts.getValue(it) }.toTypedArray(), scene, op) }
+        }
+    }
+
+    // ---- collision editor (docs/collision-editor.md §7) --------------------------------------
+
+    /**
+     * The collision document JSON (§7.1) of the `.mcol` [text]; its picture is looked up in
+     * [projectDir] (pass `WorkspaceSession.rustProjectDir()`, which syncs the run mirror of a
+     * folder project first). Raw JSON (`status` "ok" / "parseError", or `ok` false).
+     */
+    suspend fun collisionRead(projectDir: File, text: String): String = collisionLock.withLock {
+        withContext(Dispatchers.Default) {
+            native { NativeBridge.collisionRead(projectDir.absolutePath, text) }
+        }
+    }
+
+    /** The editor's [model] (`.mcol` text) as canonical text with its analysis, as raw JSON. */
+    suspend fun collisionWrite(projectDir: File, model: String): String = collisionLock.withLock {
+        withContext(Dispatchers.Default) {
+            native { NativeBridge.collisionWrite(projectDir.absolutePath, model) }
+        }
+    }
+
+    /** The pieces and problems of [model] (during drags), as raw JSON. */
+    suspend fun collisionAnalyze(model: String): String = collisionLock.withLock {
+        withContext(Dispatchers.Default) {
+            native { NativeBridge.collisionAnalyze(model) }
+        }
+    }
+
+    /** A picture traced once by [collisionTraceOpen]: a handle, or why there is none. */
+    class TraceOpen(val handle: Long, val error: String?)
+
+    /**
+     * Decodes and traces [picture] of [projectDir] (pass `WorkspaceSession.rustProjectDir()`).
+     * The handle must be closed with [collisionTraceClose] (when the Auto sheet closes and in
+     * `onCleared`).
+     */
+    suspend fun collisionTraceOpen(projectDir: File, picture: String): TraceOpen = collisionLock.withLock {
+        withContext(Dispatchers.Default) {
+            try {
+                TraceOpen(NativeBridge.collisionTraceOpen(projectDir.absolutePath, picture), null)
+            } catch (e: UnsatisfiedLinkError) {
+                TraceOpen(0L, "the engine library is missing: ${e.message}")
+            } catch (e: ExceptionInInitializerError) {
+                TraceOpen(0L, "the engine library cannot be loaded: ${e.cause?.message ?: e.message}")
+            } catch (e: NoClassDefFoundError) {
+                TraceOpen(0L, "the engine library cannot be loaded: ${e.message}")
+            } catch (e: RuntimeException) {
+                TraceOpen(0L, e.message ?: e.toString())
+            }
+        }
+    }
+
+    /** The outlines and pieces of an open trace at [detail] (0..100), as raw JSON. */
+    suspend fun collisionTrace(handle: Long, detail: Int): String = collisionLock.withLock {
+        withContext(Dispatchers.Default) {
+            native { NativeBridge.collisionTrace(handle, detail.coerceIn(0, 100)) }
+        }
+    }
+
+    /** Frees a trace handle (0 is ignored); the caller forgets its copy. */
+    suspend fun collisionTraceClose(handle: Long) {
+        if (handle == 0L) return
+        collisionLock.withLock {
+            withContext(Dispatchers.Default) {
+                native {
+                    NativeBridge.collisionTraceClose(handle)
+                    ""
+                }
+            }
         }
     }
 

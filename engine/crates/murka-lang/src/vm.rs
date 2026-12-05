@@ -2732,8 +2732,12 @@ impl<H> Vm<H> {
                     owner(self, k.owner)
                 ));
             }
-            // A method may override a script or engine method (§9.3).
-            if let Some(message) = property_clash(self, "method", sym, name) {
+            // A method may override a script or engine method (§9.3). An event method
+            // (`func collision(other)`) is called by the host, not read as a member, so it
+            // may share its name with an engine property (`obj.collision`).
+            if let Some(message) =
+                property_clash(self, "method", sym, name).filter(|_| !self.is_event_name(name))
+            {
                 return Err(message);
             }
             let f = self.method_closure(module, &proto, *function)?;
@@ -3234,6 +3238,14 @@ impl<H> Vm<H> {
                     let class = inst.class;
                     return match self.lookup_instance(r, name) {
                         Lookup::Field(v) | Lookup::Constant(v) => Ok(v),
+                        Lookup::Method(_) if self.property_over_event_method(object, name) => {
+                            match self.native_ref(object) {
+                                Some(target) => {
+                                    Ok(self.native_get(host, target, name)?.unwrap_or(Value::Nil))
+                                }
+                                None => Ok(Value::Nil),
+                            }
+                        }
                         Lookup::Method(method) => Ok(self.bind(object, method)),
                         Lookup::Missing => {
                             if let Some(target) = self.native_ref(object) {
@@ -3283,6 +3295,23 @@ impl<H> Vm<H> {
             return Err(self.missing_builtin_method(owner, &name_text).into());
         }
         Ok(self.module_member(object, &name_text)?)
+    }
+
+    /// True if `name` is an event of the host (`pressed`, `collision`): a class method of
+    /// that name is the object's handler.
+    fn is_event_name(&self, name: &str) -> bool {
+        self.host_info.handler_events.iter().any(|e| e.name == name)
+    }
+
+    /// `obj.collision` on an object whose class has the handler `func collision(other)`
+    /// and whose engine class has the property `collision`: the property wins (the handler
+    /// is only called by the host).
+    fn property_over_event_method(&self, object: Value, name: Value) -> bool {
+        let (Some(target), Some(sym)) = (self.native_ref(object), name.as_obj()) else {
+            return false;
+        };
+        self.has_native_property(target.class, sym)
+            && self.as_str(name).is_some_and(|n| self.is_event_name(n))
     }
 
     /// A method value bound to its receiver.
@@ -3365,7 +3394,7 @@ impl<H> Vm<H> {
                             || c.constants.contains_key(&n)
                     })
                 });
-                if !is_script_member {
+                if !is_script_member || self.property_over_event_method(object, name) {
                     if let Some(target) = self.native_ref(object) {
                         if self.native_set(host, target, name, value)? {
                             return Ok(());

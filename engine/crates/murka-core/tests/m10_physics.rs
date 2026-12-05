@@ -506,13 +506,28 @@ end\n";
 }
 
 #[test]
-fn texture_shapes_are_not_available_yet() {
-    let e = error_of("create.Square(\"A\", 0, 0, 1, 1).body.shape = \"texture\"\n");
+fn texture_shapes_without_a_picture_are_rectangles_with_a_warning() {
+    let (mut game, _) = run(
+        "var a = create.Square(\"A\", 0, 0, 10, 10)\na.type = static\na.body.shape = \"texture\"\n",
+        3,
+    );
+    let out = game.take_log().concat();
+    let warning = "warning: A has no picture to trace; it uses a rectangle";
+    // Said once, not every step.
+    assert_eq!(out.matches(warning).count(), 1, "{out}");
+    let id = game.world().tree.find_by_name("A").unwrap();
+    assert_eq!(game.world().physics.shape_count(id), 1);
+    let e = error_of("create.Square(\"A\", 0, 0, 1, 1).body.shape = \"collision\"\n");
     assert!(
-        e.contains("not available yet (right after version 1)"),
+        e.contains(
+            "A has no collision file; set it first: A.collision = load.collision(\"cat.mcol\")"
+        ),
         "{e}"
     );
-    assert!(e.contains("\"box\" or \"circle\""), "{e}");
+    assert!(
+        e.contains("usage: obj.collision = load.collision(path)"),
+        "{e}"
+    );
 }
 
 #[test]

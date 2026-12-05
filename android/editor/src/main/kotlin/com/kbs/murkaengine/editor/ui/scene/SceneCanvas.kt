@@ -27,6 +27,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.editor.scene.Box
+import com.kbs.murkaengine.editor.scene.CollisionOutline
+import com.kbs.murkaengine.editor.scene.Rot
 import com.kbs.murkaengine.editor.scene.GridLines
 import com.kbs.murkaengine.editor.scene.Handle
 import com.kbs.murkaengine.editor.scene.Handles
@@ -325,6 +327,7 @@ fun SceneCanvas(
         val sel = (selection as? Selection.Object)?.let { s -> doc.objects.firstOrNull { it.index == s.index } }
         if (sel != null) {
             val box = if (live != null && live.index == sel.index) live.box else sel.box
+            sel.outline?.let { drawOutline(it, box, ::sp, view.s, dp, colors.tertiary) }
             drawSelection(sel, box, view, w, h, ::sp, dp, colors.primary, colors.surface, measurer, labelStyle, colors.onPrimaryContainer, colors.primaryContainer, density)
         }
     }
@@ -430,6 +433,44 @@ private fun tap(
         }
     }
     act.select(null)
+}
+
+/**
+ * The collision outline of the selected physics object (docs/collision-editor.md §6): a thin
+ * dashed line around every piece, in the object's frame placed at [box] (position, rotation).
+ */
+private fun DrawScope.drawOutline(o: CollisionOutline, box: Box, sp: (Pt) -> Offset, scale: Double, dp: Float, color: Color) {
+    val center = Pt(box.x, box.y)
+    fun at(x: Double, y: Double) = sp(center + Rot.toWorld(Pt(x, y), box.rotation))
+    val stroke = Stroke(width = 1.5f * dp, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5 * dp, 4 * dp)))
+    val c = color.copy(alpha = 0.9f)
+    for (piece in o.pieces) {
+        val path = Path()
+        piece.forEachIndexed { i, p ->
+            val q = at(p.x, p.y)
+            if (i == 0) path.moveTo(q.x, q.y) else path.lineTo(q.x, q.y)
+        }
+        path.close()
+        drawPath(path, c, style = stroke)
+    }
+    for (circle in o.circles) {
+        drawCircle(c, radius = (circle[2] * scale).toFloat(), center = at(circle[0], circle[1]), style = stroke)
+    }
+    for (cap in o.capsules) {
+        // A capsule: its two end circles and the two side lines.
+        val a = Pt(cap[0], cap[1])
+        val b = Pt(cap[2], cap[3])
+        val r = cap[4]
+        val d = b - a
+        val len = hypot(d.x, d.y)
+        drawCircle(c, radius = (r * scale).toFloat(), center = at(a.x, a.y), style = stroke)
+        drawCircle(c, radius = (r * scale).toFloat(), center = at(b.x, b.y), style = stroke)
+        if (len > 1e-9) {
+            val n = Pt(-d.y / len * r, d.x / len * r)
+            drawLine(c, at(a.x + n.x, a.y + n.y), at(b.x + n.x, b.y + n.y), strokeWidth = 1.5f * dp)
+            drawLine(c, at(a.x - n.x, a.y - n.y), at(b.x - n.x, b.y - n.y), strokeWidth = 1.5f * dp)
+        }
+    }
 }
 
 private fun DrawScope.drawHandle(at: Offset, dp: Float, fill: Color, ring: Color) {

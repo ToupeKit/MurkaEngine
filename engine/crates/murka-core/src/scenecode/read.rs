@@ -186,7 +186,7 @@ pub struct Object {
     pub attached: Vec<Attached>,
     /// Panel values with their sources (keys: `x`, `y`, `width`, `height`, `radius`,
     /// `scale`, `text`, `color`, `picture`, `rotation`, `alpha`, `visible`, `flipX`,
-    /// `type`, `fixed`).
+    /// `type`, `fixed`, `collision`).
     pub values: BTreeMap<&'static str, (Value, Source)>,
     /// Objects with this literal name in the scene script (shown and hidden).
     pub group: usize,
@@ -390,6 +390,8 @@ pub struct SceneCode {
     pub mscn_file: Option<String>,
     pub mscn: Vec<MscnObject>,
     pub pictures: Vec<String>,
+    /// The project's `.mcol` files (the Collision choice, `docs/collision-editor.md` §6).
+    pub collisions: Vec<String>,
     pub(crate) parsed: Option<Script>,
     pub(crate) top: Vec<Top>,
     /// Every create with a literal name: the name, the call's span, the name literal's span.
@@ -640,6 +642,8 @@ fn panel_keys(prop: &str, kind: Kind) -> &'static [&'static str] {
         "type" => &["type"],
         "text" => &["text"],
         "fixed" => &["fixed"],
+        // The Collision choice (`docs/collision-editor.md` §6): both lines set it.
+        "collision" | "body.shape" => &["collision"],
         _ => &[],
     }
 }
@@ -647,7 +651,7 @@ fn panel_keys(prop: &str, kind: Kind) -> &'static [&'static str] {
 /// True if `key` of an object of `kind` lives in a property line (not in the create call).
 pub(crate) fn is_line_value(kind: Kind, key: &str) -> bool {
     match (kind, key) {
-        (_, "rotation" | "alpha" | "visible" | "flipX" | "type" | "fixed") => true,
+        (_, "rotation" | "alpha" | "visible" | "flipX" | "type" | "fixed" | "collision") => true,
         (Kind::Text, "color" | "text" | "scale") => false,
         (Kind::Picture, "picture" | "width" | "height") => false,
         (Kind::Square, "width" | "height") => false,
@@ -668,6 +672,8 @@ pub(crate) fn default_value(key: &str) -> Option<Lit> {
         "type" => Lit::Nil,
         "picture" => Lit::Nil,
         "fixed" => Lit::Bool(false),
+        // Automatic (`body.shape = "auto"`).
+        "collision" => Lit::Nil,
         "color" => Lit::Color(Color::WHITE, ColorForm::Rgb),
         "scale" => Lit::Num(1.0),
         _ => return None,
@@ -689,8 +695,57 @@ pub(crate) fn panel_keys_of(kind: Kind, base: &str) -> Vec<&'static str> {
             }
         }
     }
-    keys.extend(["rotation", "alpha", "visible", "flipX", "type", "fixed"]);
+    keys.extend([
+        "rotation",
+        "alpha",
+        "visible",
+        "flipX",
+        "type",
+        "fixed",
+        "collision",
+    ]);
     keys
+}
+
+/// The Collision choice the class body of `class` (and its parents) makes (`Nil`: none,
+/// or Automatic).
+pub(crate) fn class_collision(classes: &[ClassSummary], class: Option<&str>) -> Lit {
+    let mut choice = Lit::Nil;
+    let mut file = None;
+    if let Some(class) = class {
+        for (prop, value) in class_props(classes, class) {
+            if matches!(prop.as_str(), "collision" | "body.shape") {
+                // A computed class value counts as a choice (it is not Automatic for sure).
+                let value = value.unwrap_or_else(|| Lit::Str("box".to_owned()));
+                choice = collision_after(&choice, &mut file, &prop, &value);
+            }
+        }
+    }
+    choice
+}
+
+/// The Collision choice after one `collision` or `body.shape` line (or class-body line),
+/// given the choice before it and the last collision file set (`docs/collision-editor.md`
+/// §3.1, §6): Automatic is `Nil`, a file is [`Lit::Collision`], other `body.shape` values
+/// are texts. `body.shape = "collision"` shows the file it switches back to.
+pub(crate) fn collision_after(prev: &Lit, file: &mut Option<Lit>, prop: &str, value: &Lit) -> Lit {
+    match (prop, value) {
+        ("collision", Lit::Collision(_)) => {
+            *file = Some(value.clone());
+            value.clone()
+        }
+        // `collision = nil` sets body.shape back to "auto" only when it was "collision".
+        ("collision", _) => {
+            *file = None;
+            match prev {
+                Lit::Collision(_) => Lit::Nil,
+                other => other.clone(),
+            }
+        }
+        (_, Lit::Str(s)) if s == "auto" => Lit::Nil,
+        (_, Lit::Str(s)) if s == "collision" => file.clone().unwrap_or_else(|| value.clone()),
+        (_, v) => v.clone(),
+    }
 }
 
 /// Reads the scene `scene` of the project.
@@ -720,6 +775,7 @@ pub fn read_scene(
         mscn_file: entry.file.as_ref().map(|p| p.as_str().to_owned()),
         mscn: Vec::new(),
         pictures: crate::script::list_project_files(vfs, &["png", "jpg", "jpeg"]),
+        collisions: crate::script::list_project_files(vfs, &["mcol"]),
         parsed: None,
         top: Vec::new(),
         named_creates: Vec::new(),
@@ -1232,10 +1288,17 @@ fn fill_values(o: &mut Object, classes: &[ClassSummary]) {
         }
     };
     // Class body values.
+    // The Collision choice is made by two kinds of lines, in order.
+    let mut collision = Lit::Nil;
+    let mut collision_file: Option<Lit> = None;
     if let Some(class) = &o.class {
         for (prop, value) in class_props(classes, class) {
             for (part, key) in panel_keys(&prop, o.kind).iter().enumerate() {
                 let v = match &value {
+                    Some(l) if *key == "collision" => {
+                        collision = collision_after(&collision, &mut collision_file, &prop, l);
+                        Value::Lit(collision.clone())
+                    }
                     Some(l) => Value::Lit(part_of(l, part, key)),
                     None => Value::Locked {
                         line: classes
@@ -1278,7 +1341,17 @@ fn fill_values(o: &mut Object, classes: &[ClassSummary]) {
     for (k, a) in o.attached.iter().enumerate() {
         if let Some(applied) = &a.applied {
             for (part, key) in panel_keys(&applied.prop, o.kind).iter().enumerate() {
-                let v = part_of(&applied.value, part, key);
+                let v = if *key == "collision" {
+                    collision = collision_after(
+                        &collision,
+                        &mut collision_file,
+                        &applied.prop,
+                        &applied.value,
+                    );
+                    collision.clone()
+                } else {
+                    part_of(&applied.value, part, key)
+                };
                 values.insert(key, (Value::Lit(v), Source::Line(k, part)));
             }
         }

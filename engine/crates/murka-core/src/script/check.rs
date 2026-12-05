@@ -545,6 +545,23 @@ pub fn check_project(vfs: Box<dyn Vfs>) -> CheckReport {
         }
     }
 
+    // Every collision file, with its problems at their lines (`docs/collision-editor.md`
+    // §3.5), also those no script loads yet: the editor lists them under "Errors".
+    let mut collision_sources = SourceMap::new();
+    for path in list_files(world.vfs(), &["mcol"]) {
+        match world.vfs().read_to_string(&path) {
+            Ok(text) => {
+                let diagnostics = crate::collision::store::file_diagnostics(
+                    &mut collision_sources,
+                    path.as_str(),
+                    &text,
+                );
+                report.add(&diagnostics, &collision_sources);
+            }
+            Err(e) => report.problem(format!("cannot read the collision file '{path}': {e}")),
+        }
+    }
+
     let mut hooks = ScriptHooks::new(world, &GameConfig::default());
     // Literal paths of `load.texture("...")` / `load.font("...")` must name project files:
     // the run would stop at that line (only here: a game reports it when the line runs).

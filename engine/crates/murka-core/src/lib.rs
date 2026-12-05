@@ -19,6 +19,7 @@
 pub mod animation;
 pub mod audio;
 pub mod classdb;
+pub mod collision;
 pub mod draw;
 pub mod engine;
 pub mod format;

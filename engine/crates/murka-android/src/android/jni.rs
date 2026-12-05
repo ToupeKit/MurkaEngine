@@ -21,6 +21,7 @@ use jni_sys::{
     JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jclass, jdouble,
     jfloat, jint, jlong, jobject, jobjectArray, jsize, jstring,
 };
+use murka_core::collision::json::TraceHandle;
 use murka_core::manifest::Orientation;
 use murka_core::{DefaultFont, DeviceInfo, DirVfs, Vfs};
 use murka_runtime::{EditorGrid, Override, ScenePreview};
@@ -245,6 +246,7 @@ unsafe fn open_player(
     ram_mb: jlong,
     dpi: jfloat,
     editor_run: jboolean,
+    physics_debug: jboolean,
 ) -> Result<jlong, String> {
     if asset_manager.is_null() {
         return Err("create: no AssetManager".to_owned());
@@ -293,6 +295,7 @@ unsafe fn open_player(
         };
         let config = HostConfig {
             editor_run,
+            physics_debug,
             save_dir: (!save_dir.is_empty()).then(|| PathBuf::from(save_dir)),
             device,
             dpi: f64::from(dpi),
@@ -359,7 +362,8 @@ unsafe fn open_player(
 }
 
 /// `create(assets, saveDir, device: [model, manufacturer, osVersion, cpu], ramMb, dpi,
-/// editorRun): Long` for the game packed in the APK. Called on the GL thread; the player
+/// editorRun, physicsDebug): Long` for the game packed in the APK (`physicsDebug` draws the
+/// collision outlines in editor runs only). Called on the GL thread; the player
 /// must then be used on that thread only.
 extern "system" fn create(
     env: *mut JNIEnv,
@@ -370,6 +374,7 @@ extern "system" fn create(
     ram_mb: jlong,
     dpi: jfloat,
     editor_run: jboolean,
+    physics_debug: jboolean,
 ) -> jlong {
     // SAFETY: the JVM passes a valid env and live references for the duration of the call.
     unsafe {
@@ -384,12 +389,14 @@ extern "system" fn create(
                 ram_mb,
                 dpi,
                 editor_run,
+                physics_debug,
             )
         })
     }
 }
 
-/// `createFromDir(assets, projectDir, saveDir, logFile, device, ramMb, dpi, editorRun): Long`
+/// `createFromDir(assets, projectDir, saveDir, logFile, device, ramMb, dpi, editorRun,
+/// physicsDebug): Long`
 /// for a project folder (editor runs, `docs/ARCHITECTURE.md` §13.1). `assets` still gives
 /// the default font; `logFile` ("" = none) receives the run log ([`crate::run_log`]).
 #[allow(clippy::too_many_arguments)]
@@ -404,6 +411,7 @@ extern "system" fn create_from_dir(
     ram_mb: jlong,
     dpi: jfloat,
     editor_run: jboolean,
+    physics_debug: jboolean,
 ) -> jlong {
     // SAFETY: the JVM passes a valid env and live references for the duration of the call.
     unsafe {
@@ -423,6 +431,7 @@ extern "system" fn create_from_dir(
                 ram_mb,
                 dpi,
                 editor_run,
+                physics_debug,
             )
         })
     }
@@ -525,6 +534,126 @@ extern "system" fn scene_uses(
             ))
         });
         new_string(env, &json)
+    }
+}
+
+// ---- collision editor (M14.1, docs/collision-editor.md §7) ---------------------------------
+
+/// `collisionRead(projectDir, text): String`: the collision document JSON of a `.mcol` text.
+/// Stateless; any thread.
+extern "system" fn collision_read(
+    env: *mut JNIEnv,
+    _class: jclass,
+    project_dir: jstring,
+    text: jstring,
+) -> jstring {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        let json = guard(env, "collisionRead", || {
+            let dir = string(env, project_dir);
+            Ok(crate::editor::collision_read_json(
+                std::path::Path::new(&dir),
+                &string(env, text),
+            ))
+        });
+        new_string(env, &json)
+    }
+}
+
+/// `collisionWrite(projectDir, model): String`: the canonical `.mcol` text of the editor's
+/// model (`.mcol` text) with its analysis, or an error, as JSON. Stateless; any thread.
+extern "system" fn collision_write(
+    env: *mut JNIEnv,
+    _class: jclass,
+    _project_dir: jstring,
+    model: jstring,
+) -> jstring {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        let json = guard(env, "collisionWrite", || {
+            Ok(murka_core::collision::json::write_json(&string(env, model)))
+        });
+        new_string(env, &json)
+    }
+}
+
+/// `collisionAnalyze(model): String`: the pieces and problems of the editor's model.
+/// Stateless; any thread.
+extern "system" fn collision_analyze(env: *mut JNIEnv, _class: jclass, model: jstring) -> jstring {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        let json = guard(env, "collisionAnalyze", || {
+            Ok(murka_core::collision::json::analyze_json(&string(
+                env, model,
+            )))
+        });
+        new_string(env, &json)
+    }
+}
+
+/// `collisionTraceOpen(projectDir, picture): Long`: a trace handle (the decoded outlines of
+/// a picture), or 0 with a Java exception that says why. Any thread; the editor serializes
+/// the calls of one handle.
+extern "system" fn collision_trace_open(
+    env: *mut JNIEnv,
+    _class: jclass,
+    project_dir: jstring,
+    picture: jstring,
+) -> jlong {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        guard(env, "collisionTraceOpen", || {
+            let dir = string(env, project_dir);
+            let handle = crate::editor::collision_trace_open(
+                std::path::Path::new(&dir),
+                &string(env, picture),
+            )?;
+            Ok(Box::into_raw(Box::new(handle)) as usize as jlong)
+        })
+    }
+}
+
+/// The trace handle behind `handle`.
+///
+/// # Safety
+/// `handle` is 0 or a value returned by `collisionTraceOpen` and not yet passed to
+/// `collisionTraceClose`, and no other call uses it at the same time.
+unsafe fn trace_handle<'a>(handle: jlong) -> Result<&'a TraceHandle, String> {
+    let ptr = handle as usize as *const TraceHandle;
+    // SAFETY: by the caller's contract `ptr` is null or a live `Box<TraceHandle>`.
+    unsafe { ptr.as_ref() }.ok_or_else(|| "the picture trace is closed".to_owned())
+}
+
+/// `collisionTrace(h, detail): String`: the outlines and pieces at `detail` (0..100) as JSON.
+extern "system" fn collision_trace(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    detail: jint,
+) -> jstring {
+    // SAFETY: valid env; `handle` follows the contract of `trace_handle` (the editor holds
+    // `collisionLock` around every call of a handle).
+    unsafe {
+        let json = guard(env, "collisionTrace", || {
+            let detail = u8::try_from(detail.clamp(0, 100)).unwrap_or(50);
+            Ok(trace_handle(handle)?.trace_json(detail))
+        });
+        new_string(env, &json)
+    }
+}
+
+/// `collisionTraceClose(h)`: frees a trace handle; the handle is invalid afterwards.
+extern "system" fn collision_trace_close(env: *mut JNIEnv, _class: jclass, handle: jlong) {
+    // SAFETY: valid env; `handle` came from `collisionTraceOpen` and the Kotlin side zeroes
+    // its copy, so it is freed once.
+    unsafe {
+        guard(env, "collisionTraceClose", || {
+            let ptr = handle as usize as *mut TraceHandle;
+            if !ptr.is_null() {
+                drop(Box::from_raw(ptr));
+            }
+            Ok(())
+        })
     }
 }
 
@@ -985,7 +1114,7 @@ fn natives() -> Vec<JNINativeMethod> {
     vec![
         method(
             c"create",
-            c"(Landroid/content/res/AssetManager;Ljava/lang/String;[Ljava/lang/String;JFZ)J",
+            c"(Landroid/content/res/AssetManager;Ljava/lang/String;[Ljava/lang/String;JFZZ)J",
             create as *mut c_void,
         ),
         method(c"orientation", c"(J)I", orientation as *mut c_void),
@@ -1006,7 +1135,7 @@ fn natives() -> Vec<JNINativeMethod> {
         method(c"destroy", c"(J)V", destroy as *mut c_void),
         method(
             c"createFromDir",
-            c"(Landroid/content/res/AssetManager;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;JFZ)J",
+            c"(Landroid/content/res/AssetManager;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;JFZZ)J",
             create_from_dir as *mut c_void,
         ),
         method(
@@ -1067,6 +1196,36 @@ fn natives() -> Vec<JNINativeMethod> {
         method(c"previewDraw", c"(JDDD)V", preview_draw as *mut c_void),
         method(c"previewSetGrid", c"(JDDIIIDD)V", preview_set_grid as *mut c_void),
         method(c"previewDestroy", c"(J)V", preview_destroy as *mut c_void),
+        method(
+            c"collisionRead",
+            c"(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            collision_read as *mut c_void,
+        ),
+        method(
+            c"collisionWrite",
+            c"(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            collision_write as *mut c_void,
+        ),
+        method(
+            c"collisionAnalyze",
+            c"(Ljava/lang/String;)Ljava/lang/String;",
+            collision_analyze as *mut c_void,
+        ),
+        method(
+            c"collisionTraceOpen",
+            c"(Ljava/lang/String;Ljava/lang/String;)J",
+            collision_trace_open as *mut c_void,
+        ),
+        method(
+            c"collisionTrace",
+            c"(JI)Ljava/lang/String;",
+            collision_trace as *mut c_void,
+        ),
+        method(
+            c"collisionTraceClose",
+            c"(J)V",
+            collision_trace_close as *mut c_void,
+        ),
     ]
 }
 

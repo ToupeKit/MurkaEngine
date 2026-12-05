@@ -32,6 +32,7 @@ import com.kbs.murkaengine.editor.project.writeText
 import com.kbs.murkaengine.editor.scene.CopiedObject
 import com.kbs.murkaengine.editor.scene.EditVersions
 import com.kbs.murkaengine.editor.scene.FileChange
+import com.kbs.murkaengine.editor.collision.CollisionEditorState
 import com.kbs.murkaengine.editor.scene.SceneEditorState
 import com.kbs.murkaengine.editor.scene.TextDiff
 import com.kbs.murkaengine.player.core.PlayerActivity
@@ -148,6 +149,12 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
 
     /** The scene editor's state per scene; it keeps selection and undo while the screen is away. */
     val sceneEditors = HashMap<String, SceneEditorState>()
+
+    /** Collision editors by `.mcol` path (docs/collision-editor.md §5.5): undo survives visits. */
+    val collisionEditors = HashMap<String, CollisionEditorState>()
+
+    /** The `.mcol` file the collision editor showed last (the drawer item opens it). */
+    var lastCollision: String? = null
 
     /** The scene editor's clipboard (works across scenes). */
     var sceneClipboard by mutableStateOf<CopiedObject?>(null)
@@ -548,6 +555,56 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
         afterTreeChange()
     }
 
+    /**
+     * Every visible project file whose extension is in [extensions] (lower case), sorted by
+     * path; `export/` and hidden folders are skipped.
+     */
+    suspend fun listProjectFiles(extensions: Set<String>): List<String> {
+        val s = storage ?: return emptyList()
+        val out = ArrayList<String>()
+        suspend fun walk(dir: String, depth: Int) {
+            val entries = try {
+                s.list(dir)
+            } catch (_: IOException) {
+                return
+            }
+            for (e in entries) {
+                if (!ProjectFiles.isVisible(e)) continue
+                if (e.isDirectory) {
+                    if (depth < 16) walk(e.path, depth + 1)
+                } else if (ProjectFiles.extension(e.name) in extensions) {
+                    out += e.path
+                }
+            }
+        }
+        walk("", 0)
+        return out.sorted()
+    }
+
+    /**
+     * Creates the text file [path] with [text] (its folder too, when missing); false when a
+     * file of that name exists (case ignored) or the write failed (the user is told).
+     */
+    suspend fun createTextFile(path: String, text: String): Boolean {
+        val s = storage ?: return false
+        val dir = ProjectPaths.parent(path)
+        val name = ProjectPaths.name(path)
+        return try {
+            if (dir.isNotEmpty()) s.createDirectory(dir)
+            if (exists(dir, name)) {
+                message(Message.FileExists, name)
+                return false
+            }
+            s.writeText(path, text)
+            if (dir.isNotEmpty()) expanded = expanded + dir
+            afterTreeChange()
+            true
+        } catch (e: Exception) {
+            message(Message.OpFailed, e.message ?: e.javaClass.simpleName)
+            false
+        }
+    }
+
     private suspend fun exists(dir: String, name: String): Boolean =
         storage?.list(dir)?.any { it.name.equals(name, ignoreCase = true) } == true
 
@@ -797,7 +854,7 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
      * project, like export would), syncs the run mirror of a folder project, and returns the
      * Intent of PlayerActivity in the `:game` process. Null when saving failed.
      */
-    suspend fun prepareRun(): Intent? {
+    suspend fun prepareRun(physicsDebug: Boolean = false): Intent? {
         if (!save(quiet = true)) return null
         return try {
             // Project settings may have changed the orientation since the project opened.
@@ -822,6 +879,7 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
                 .putExtra(PlayerActivity.EXTRA_SAVE_DIR, saves.absolutePath)
                 .putExtra(PlayerActivity.EXTRA_LOG_FILE, runLog.absolutePath)
                 .putExtra(PlayerActivity.EXTRA_ORIENTATION, orientation.id)
+                .putExtra(PlayerActivity.EXTRA_PHYSICS_DEBUG, physicsDebug)
         } catch (e: Exception) {
             message(Message.RunFailed, e.message ?: e.javaClass.simpleName)
             null

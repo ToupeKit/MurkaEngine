@@ -39,6 +39,8 @@ pub(crate) const PART_MODULE_LIMIT: u32 = 6;
 pub(crate) const PART_TOUCHING: u32 = 7;
 /// `obj.animation` (M12).
 pub(crate) const PART_ANIMATION: u32 = 8;
+/// `obj.collision` (M14.1): the object's own collision, with its own `flipX`.
+pub(crate) const PART_COLLISION: u32 = 9;
 
 pub(crate) fn ids(w: &World) -> Result<NativeIds, RuntimeError> {
     w.script
@@ -48,11 +50,6 @@ pub(crate) fn ids(w: &World) -> Result<NativeIds, RuntimeError> {
 
 pub(crate) fn handle(id: NodeId) -> NativeHandle {
     NativeHandle(id.to_bits())
-}
-
-/// "... is not available yet (M10)": features of later milestones.
-pub(crate) fn not_yet(what: &str, milestone: &str) -> RuntimeError {
-    err(format!("{what} not available yet ({milestone})"))
 }
 
 /// The node of an object (or the owner of a part).
@@ -208,6 +205,14 @@ fn get_node_prop(
                 Ok(Value::Nil)
             };
         }
+        "collision" => {
+            let has_collision = kind.object().is_some_and(|o| o.collision.is_some());
+            return if has_collision {
+                vm.new_native_part(ids.collision, r, PART_COLLISION)
+            } else {
+                Ok(Value::Nil)
+            };
+        }
         "font" => {
             let font = match kind {
                 NodeKind::Text(_, t) => t.font.clone(),
@@ -229,7 +234,14 @@ fn get_node_prop(
             }
         }
         "animation" => return super::anim::part(vm, w, r),
-        "isGrounded" => return Ok(Value::Bool(w.physics.is_grounded(&w.tree, id))),
+        "isGrounded" => {
+            w.prepare_body(id);
+            return Ok(Value::Bool(w.physics.is_grounded(
+                &w.tree,
+                &w.collisions,
+                id,
+            )));
+        }
         "isTouching" => return vm.new_native_part(ids.is_touching, r, PART_TOUCHING),
         _ => {}
     }
@@ -270,9 +282,23 @@ fn set_node_prop(
                 object.texture_id = None;
                 object.texture_size = None;
             }
+            // A script's picture is the one an outline body follows (68a).
+            object.body_picture = path.clone();
             object.texture = path;
             super::anim::texture_set(w, id);
             w.resolve_texture(id).map_err(err)?;
+        }
+        "collision" => {
+            let path = collision_arg(vm, w, v)?;
+            let object = w
+                .tree
+                .get_mut(id)
+                .and_then(|n| n.kind.object_mut())
+                .ok_or_else(|| err("only objects have a collision"))?;
+            object.set_collision(path);
+            w.resolve_collision(id).map_err(|m| {
+                err(m).with_hints([super::super::collision::store::FIX_NOTE.to_owned()])
+            })?;
         }
         "font" => {
             let path = font_arg(vm, w, v)?;
@@ -370,6 +396,20 @@ fn part_node(
     node_of(w, r).map(Some)
 }
 
+/// `load.texture(...).scale` / `load.collision(...).flipX`: a value, not an object's part.
+fn not_on_object(full: &str) -> RuntimeError {
+    if full.starts_with("collision.") {
+        err(format!(
+            "this collision is not on an object; use obj.{full} to change an object's collision"
+        ))
+        .with_hints(super::docs::doc_hints("Collision.flipX"))
+    } else {
+        err(format!(
+            "this picture is not on an object; use obj.{full} to change how an object shows it"
+        ))
+    }
+}
+
 fn get_part_prop(
     vm: &mut Vm<World>,
     w: &mut World,
@@ -377,9 +417,7 @@ fn get_part_prop(
     full: &str,
 ) -> Result<Value, RuntimeError> {
     if r.part.is_none() {
-        return Err(err(format!(
-            "this picture is not on an object; use obj.{full} to change how an object shows it"
-        )));
+        return Err(not_on_object(full));
     }
     let Some(id) = part_node(vm, w, r, false)? else {
         // No camera yet: the defaults.
@@ -401,24 +439,27 @@ fn set_part_prop(
     v: Value,
 ) -> Result<(), RuntimeError> {
     if r.part.is_none() {
-        return Err(err(format!(
-            "this picture is not on an object; use obj.{full} to change how an object shows it"
-        )));
+        return Err(not_on_object(full));
     }
     check_not_drawing(w, &format!("changing '{full}'"))?;
     let Some(id) = part_node(vm, w, r, true)? else {
         return Err(err("there is no scene to put a camera in"));
     };
     let data = to_property_data(vm, v).map_err(err)?;
-    if full == "body.shape" && data == DataValue::Str("texture".to_owned()) {
-        return Err(not_yet(
-            "body.shape = \"texture\" (the exact outline of the picture) is",
-            "right after version 1",
-        )
-        .with_hints([
-            "note: use \"auto\" (a rectangle of the object's size), \"box\" or \"circle\""
-                .to_owned(),
-        ]));
+    if full == "body.shape" && data == DataValue::Str("collision".to_owned()) {
+        let has_file = w
+            .tree
+            .get(id)
+            .and_then(|n| n.kind.object())
+            .is_some_and(|o| o.collision.is_some());
+        if !has_file {
+            let name = w.tree.name_any(id).unwrap_or("obj").to_owned();
+            return Err(err(format!(
+                "{name} has no collision file; set it first: {name}.collision = \
+                 load.collision(\"cat.mcol\")"
+            ))
+            .with_hints(super::docs::doc_hints("GameObject.collision")));
+        }
     }
     check_property_range(w, id, full, &data)?;
     w.tree
@@ -558,15 +599,37 @@ fn object_to_string(
     }))
 }
 
-/// `A.texture.scale = 2` on an object without a texture (`obj.texture` is `nil` then).
+/// `A.texture.scale = 2` on an object without a texture (`obj.texture` is `nil` then), and
+/// `A.collision.flipX` without a collision file.
 fn object_nil_hint(w: &World, _: NativeClassId, h: NativeHandle, name: &str) -> Option<String> {
-    if name != "texture" {
-        return None;
-    }
     let object = w.tree.name_any(NodeId::from_bits(h.0))?;
-    Some(format!(
-        "object '{object}' has no texture: set {object}.texture = load.texture(...) first"
-    ))
+    // A class-body line runs before the object gets its name (`texture.flipX = true` above
+    // the `texture` line).
+    if object.is_empty() {
+        return match name {
+            "texture" => Some(
+                "this object has no texture yet: set texture = load.texture(...) on a line \
+                 above"
+                    .to_owned(),
+            ),
+            "collision" => Some(
+                "this object has no collision file yet: set collision = \
+                 load.collision(\"collisions/cat.mcol\") on a line above"
+                    .to_owned(),
+            ),
+            _ => None,
+        };
+    }
+    match name {
+        "texture" => Some(format!(
+            "object '{object}' has no texture: set {object}.texture = load.texture(...) first"
+        )),
+        "collision" => Some(format!(
+            "{object} has no collision file, so {object}.collision is nil: set \
+             {object}.collision = load.collision(\"collisions/cat.mcol\") first"
+        )),
+        _ => None,
+    }
 }
 
 /// `event.touch.x` when the event has no finger, `event.other.x` without another object.
@@ -744,6 +807,116 @@ fn texture_operator(
         _ => false,
     };
     Ok(Some(Value::Bool(same)))
+}
+
+// ---- collisions ---------------------------------------------------------------------------
+
+/// The value of `load.collision(path)` (the file is loaded by the caller).
+pub(crate) fn collision_value(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    path: ResPath,
+) -> Result<Value, RuntimeError> {
+    let class = ids(w)?.collision;
+    let h = intern_path(&mut w.script.collisions, path);
+    vm.new_native_object(class, NativeHandle(h))
+}
+
+/// The file of a collision value or of an object's collision part.
+fn collision_path(w: &World, r: NativeRef) -> Result<Option<ResPath>, RuntimeError> {
+    match r.part {
+        None => Ok(w
+            .script
+            .collisions
+            .get(usize::try_from(r.handle.0).unwrap_or(usize::MAX))
+            .cloned()),
+        Some(_) => {
+            let id = node_of(w, r)?;
+            Ok(w.tree
+                .get(id)
+                .and_then(|n| n.kind.object())
+                .and_then(|o| o.collision.clone()))
+        }
+    }
+}
+
+/// What `obj.collision = v` stores: a `load.collision` value or another object's
+/// collision (its file, not its `flipX`), or `nil`.
+fn collision_arg(vm: &Vm<World>, w: &World, v: Value) -> Result<Option<ResPath>, RuntimeError> {
+    if v.is_nil() {
+        return Ok(None);
+    }
+    let ids = ids(w)?;
+    let hints = || super::docs::doc_hints("GameObject.collision");
+    if let Some(r) = vm.native_ref(v).filter(|r| r.class == ids.collision) {
+        return collision_path(w, r);
+    }
+    if let Some(text) = vm.as_str(v) {
+        return Err(err(format!(
+            "collision needs a value from load.collision: write Cat.collision = \
+             load.collision(\"{text}\")"
+        ))
+        .with_hints(hints()));
+    }
+    if vm.native_ref(v).is_some_and(|r| r.class == ids.texture) {
+        return Err(err(
+            "a picture is not a collision; an object with a picture already collides by its \
+             outline (body.shape \"auto\")",
+        )
+        .with_hints(hints()));
+    }
+    Err(err(format!(
+        "collision needs load.collision(...), got {}",
+        vm.type_name(v)
+    ))
+    .with_hints(hints()))
+}
+
+/// `collision.path`.
+fn get_collision_path(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+) -> Result<Value, RuntimeError> {
+    match collision_path(w, r)? {
+        Some(p) => vm.new_string(p.as_str().to_owned()),
+        None => Ok(Value::Nil),
+    }
+}
+
+/// `print(collision)`: `collision("collisions/cat.mcol")`.
+fn collision_to_string(
+    _: &mut Vm<World>,
+    w: &mut World,
+    r: NativeRef,
+) -> Result<Option<String>, RuntimeError> {
+    Ok(Some(match collision_path(w, r)? {
+        Some(p) => format!("collision({:?})", p.as_str()),
+        None => "collision(nil)".to_owned(),
+    }))
+}
+
+/// `a == b` for collisions: the same file, whether a value or an object's part.
+fn collision_operator(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    op: NativeOp,
+    a: Value,
+    b: Value,
+) -> Result<Option<Value>, RuntimeError> {
+    if op != NativeOp::Eq {
+        return Ok(None);
+    }
+    let class = ids(w)?.collision;
+    let file = |v: Value| {
+        vm.native_ref(v)
+            .filter(|r| r.class == class)
+            .map(|r| collision_path(w, r).ok().flatten())
+    };
+    match (file(a), file(b)) {
+        (Some(fa), Some(fb)) => Ok(Some(Value::Bool(fa.is_some() && fa == fb))),
+        _ => Ok(None),
+    }
 }
 
 /// `a == b` for fonts: the same file (`load.font` keeps one font per path), like textures.
@@ -969,8 +1142,9 @@ fn object_move(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Valu
     let dy = arg_number(vm, args, 2)?;
     check_not_drawing(w, "move")?;
     let id = node_of(w, r)?;
+    w.prepare_body(id);
     w.physics
-        .move_object(&mut w.tree, id, finite(dx), finite(dy));
+        .move_object(&mut w.tree, &w.collisions, id, finite(dx), finite(dy));
     Ok(Value::Nil)
 }
 
@@ -980,7 +1154,8 @@ fn object_jump(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Valu
     let speed = arg_number(vm, args, 1)?;
     check_not_drawing(w, "jump")?;
     let id = node_of(w, r)?;
-    match w.physics.jump(&w.tree, id, finite(speed)) {
+    w.prepare_body(id);
+    match w.physics.jump(&w.tree, &w.collisions, id, finite(speed)) {
         Ok(()) => Ok(Value::Nil),
         Err(JumpError::NotDynamic) => {
             let name = w.tree.get(id).map_or("?", |n| n.name()).to_owned();
@@ -1020,7 +1195,8 @@ fn touching_matches(
     query: TouchQuery,
 ) -> Result<Value, RuntimeError> {
     let id = node_of(w, r)?;
-    let others = w.physics.touching(&w.tree, id);
+    w.prepare_body(id);
+    let others = w.physics.touching(&w.tree, &w.collisions, id);
     let found = others.into_iter().any(|other| match &query {
         TouchQuery::Name(name) => w.tree.get(other).is_some_and(|n| n.name() == name),
         TouchQuery::Object(o) => other == *o,
@@ -1196,8 +1372,24 @@ macro_rules! part_props {
 /// through their part classes). A test checks this list against the registry.
 #[cfg(test)]
 pub(crate) const GAME_OBJECT_PROPERTIES: &[&str] = &[
-    "name", "x", "y", "xy", "rotation", "scale", "size", "alpha", "color", "texture", "rounding",
-    "shape", "fixed", "visible", "flipX", "type", "gravity",
+    "name",
+    "x",
+    "y",
+    "xy",
+    "rotation",
+    "scale",
+    "size",
+    "alpha",
+    "color",
+    "texture",
+    "rounding",
+    "shape",
+    "fixed",
+    "visible",
+    "flipX",
+    "type",
+    "gravity",
+    "collision",
 ];
 #[cfg(test)]
 pub(crate) const TEXT_PROPERTIES: &[&str] = &["text", "font"];
@@ -1215,7 +1407,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
     };
     let game_object = props!(NativeClassDesc::<World>::new("GameObject");
         "name", "x", "y", "xy", "rotation", "scale", "size", "alpha", "color", "texture",
-        "rounding", "shape", "fixed", "visible", "flipX", "type", "gravity");
+        "rounding", "shape", "fixed", "visible", "flipX", "type", "gravity", "collision");
     let game_object = read_only!(game_object; "body", "groundCheck", "isGrounded", "isTouching")
         .property(
             "animation",
@@ -1240,7 +1432,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
     let camera = vm.register_native_class(camera)?;
 
     let texture = part_props!(NativeClassDesc::<World>::new("Texture");
-        "scale" => "texture.scale", "rounding" => "texture.rounding")
+        "scale" => "texture.scale", "rounding" => "texture.rounding", "flipX" => "texture.flipX")
     .hooks(NativeHooks {
         operator: Some(texture_operator),
         ..NativeHooks::default()
@@ -1388,6 +1580,15 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
     )?;
     let sound = vm.register_native_class(super::sound::sound_class())?;
     let animation = vm.register_native_class(super::anim::animation_class())?;
+    let collision =
+        part_props!(NativeClassDesc::<World>::new("Collision"); "flipX" => "collision.flipX")
+            .property("path", LockType::Any, get_collision_path, None)
+            .hooks(NativeHooks {
+                to_string: Some(collision_to_string),
+                operator: Some(collision_operator),
+                ..NativeHooks::default()
+            });
+    let collision = vm.register_native_class(collision)?;
     Ok(NativeIds {
         game_object,
         text,
@@ -1406,6 +1607,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         shape_factory,
         sound,
         animation,
+        collision,
     })
 }
 
@@ -1421,6 +1623,8 @@ mod tests {
         let parts = [
             "texture.scale",
             "texture.rounding",
+            "texture.flipX",
+            "collision.flipX",
             "body.rounding",
             "body.shape",
             "body.canRotate",

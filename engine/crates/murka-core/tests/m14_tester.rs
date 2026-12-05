@@ -1393,3 +1393,36 @@ fn empty_and_whitespace_only_scripts() {
         status_ok(&project(&new3, &[]));
     }
 }
+
+#[test]
+fn paste_of_a_copy_keeps_flip_and_other_line_values() {
+    let main = "create.Picture(\"Cat\", 0, 0, \"pictures/cat.png\")\nCat.flipX = true\nCat.rotation = 15\nCat.alpha = 50\nCat.visible = false\nCat.type = dynamic\nCat.fixed = true\n";
+    let op = "{op: \"paste\", object: {kind: \"Picture\", name: \"Cat\", props: {picture: \"pictures/cat.png\", flipX: true, rotation: 15, alpha: 50, visible: false, fixed: true}}, x: 40, y: 0}";
+    let new = new_main(main, &[], op).unwrap();
+    let c = status_ok(&project(&new, &[]));
+    assert_eq!(c.objects.len(), 2, "{new}");
+    let copy = &c.objects[1];
+    assert_ne!(copy.name, "Cat", "{new}");
+    for (k, v) in [
+        ("flipX", "true"),
+        ("rotation", "15"),
+        ("alpha", "50"),
+        ("visible", "false"),
+    ] {
+        let line = format!("{}.{k} = {v}", copy.name);
+        assert!(new.contains(&line), "missing {line}: {new}");
+    }
+    assert!(
+        new.contains(&format!("{}.fixed = true", copy.name)),
+        "{new}"
+    );
+}
+
+#[test]
+fn paste_of_a_copy_without_line_values_stays_in_the_group() {
+    let main = "create.Picture(\"Cat\", 0, 0, \"pictures/cat.png\")\n";
+    let op = "{op: \"paste\", object: {kind: \"Picture\", name: \"Cat\", props: {picture: \"pictures/cat.png\"}}, x: 40, y: 0}";
+    let new = new_main(main, &[], op).unwrap();
+    let c = status_ok(&project(&new, &[]));
+    assert_eq!(c.objects[1].name, "Cat", "{new}");
+}

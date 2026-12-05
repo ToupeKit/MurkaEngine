@@ -433,8 +433,22 @@ pub(crate) fn run(project: &Project, scene: &str, op: &Op) -> Result<EditResult,
 
 /// The panel keys an operation may set.
 const KEYS: &[&str] = &[
-    "x", "y", "width", "height", "radius", "scale", "text", "color", "picture", "rotation",
-    "alpha", "visible", "flipX", "type", "fixed",
+    "x",
+    "y",
+    "width",
+    "height",
+    "radius",
+    "scale",
+    "text",
+    "color",
+    "picture",
+    "rotation",
+    "alpha",
+    "visible",
+    "flipX",
+    "type",
+    "fixed",
+    "collision",
 ];
 
 fn static_key(key: &str) -> Option<&'static str> {
@@ -487,6 +501,20 @@ pub(crate) fn lit_for(key: &str, v: &DataValue) -> Result<Lit, EditError> {
                 _ => bad("dynamic, static, kinematic or nil"),
             },
             _ => bad("dynamic, static, kinematic or nil"),
+        },
+        // The Collision choice (`docs/collision-editor.md` §6): a `.mcol` path, a
+        // `body.shape` word, or nil (Automatic).
+        "collision" => match v {
+            DataValue::Nil => Ok(Lit::Nil),
+            DataValue::Res(p) => Ok(Lit::Collision(p.as_str().to_owned())),
+            DataValue::Str(s) if s.to_ascii_lowercase().ends_with(".mcol") => {
+                Ok(Lit::Collision(s.clone()))
+            }
+            DataValue::Str(s) if s == "auto" => Ok(Lit::Nil),
+            DataValue::Str(s) if matches!(s.as_str(), "box" | "circle" | "texture") => {
+                Ok(Lit::Str(s.clone()))
+            }
+            _ => bad("a .mcol file, \"box\", \"circle\", \"texture\" or nil (automatic)"),
         },
         "color" => {
             let color = match v {
@@ -557,6 +585,7 @@ fn value_text(key: &str, l: &Lit, old: Option<&Lit>) -> String {
         Lit::Nil => "nil".to_owned(),
         Lit::Body(b) => b.clone(),
         Lit::Picture(p) => format!("load.texture({})", quoted(p)),
+        Lit::Collision(p) => format!("load.collision({})", quoted(p)),
         Lit::Pair([a, b]) => format!("{}, {}", whole(*a), whole(*b)),
         Lit::Color(c, _) => match old {
             Some(Lit::Color(old_c, form)) => {
@@ -603,14 +632,33 @@ fn line_prop(key: &str) -> &'static str {
     }
 }
 
+/// The property a line value is written to; the Collision choice writes `collision` for a
+/// file and `body.shape` otherwise (`docs/collision-editor.md` §6).
+fn line_prop_of(key: &str, value: &Lit) -> &'static str {
+    match (key, value) {
+        ("collision", Lit::Collision(_)) => "collision",
+        ("collision", _) => "body.shape",
+        _ => line_prop(key),
+    }
+}
+
 /// The order of new property lines (§4.3); others come after.
 fn line_rank(prop: &str) -> usize {
     [
-        "size", "rotation", "color", "texture", "alpha", "visible", "flipX", "type",
+        "size",
+        "rotation",
+        "color",
+        "texture",
+        "alpha",
+        "visible",
+        "flipX",
+        "type",
+        "body.shape",
+        "collision",
     ]
     .iter()
     .position(|p| *p == prop)
-    .unwrap_or(8)
+    .unwrap_or(10)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -883,6 +931,82 @@ fn picture_arg_span(script: &Script, o: &Object) -> Option<Span> {
     }
 }
 
+/// The lines of the Collision choice (`docs/collision-editor.md` §6): the object's
+/// `collision` and `body.shape` lines are one choice, the last one wins at run time. The
+/// last line is rewritten to hold the new choice and the earlier ones are removed (they no
+/// longer change anything); Automatic removes them all, unless the class body makes another
+/// choice, which `body.shape = "auto"` then overrides. Lines with a comment at their end are
+/// kept: an earlier one stays as it is, and Automatic writes `nil` / `"auto"` into it.
+fn collision_edit(
+    o: &Object,
+    text: &Text,
+    new: &Lit,
+    class: &Lit,
+    edits: &mut Vec<Edit>,
+    new_lines: &mut Vec<(&'static str, Lit)>,
+    delete_lines: &mut Vec<usize>,
+) {
+    let lines: Vec<usize> = o
+        .attached
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| {
+            a.applied
+                .as_ref()
+                .is_some_and(|ap| matches!(ap.prop.as_str(), "collision" | "body.shape"))
+        })
+        .map(|(k, _)| k)
+        .collect();
+    // What the choice is written as (`None`: no line at all).
+    let written = match new {
+        Lit::Nil if matches!(class, Lit::Nil) => None,
+        Lit::Nil => Some(Lit::Str("auto".to_owned())),
+        other => Some(other.clone()),
+    };
+    let rewrite = |k: usize, value: &Lit, edits: &mut Vec<Edit>| {
+        let a = &o.attached[k];
+        let Some(applied) = &a.applied else { return };
+        let prop = line_prop_of("collision", value);
+        let end = applied.value_spans.last().copied().unwrap_or(a.span);
+        edits.push(Edit::replace(
+            text.range(a.span.to(end)),
+            format!(
+                "{}.{prop} = {}",
+                o.name,
+                value_text("collision", value, None)
+            ),
+        ));
+    };
+    let mut keep_last = false;
+    if let (Some(value), Some(&last)) = (&written, lines.last()) {
+        rewrite(last, value, edits);
+        keep_last = true;
+    } else if let Some(value) = &written {
+        new_lines.push(("collision", value.clone()));
+    }
+    for (i, &k) in lines.iter().enumerate() {
+        if keep_last && i + 1 == lines.len() {
+            continue;
+        }
+        let a = &o.attached[k];
+        if text.has_trailing_comment(a.span) {
+            if written.is_none() {
+                let Some(applied) = &a.applied else { continue };
+                let value = if applied.prop == "collision" {
+                    "nil".to_owned()
+                } else {
+                    quoted("auto")
+                };
+                let first = applied.value_spans.first().copied().unwrap_or(a.span);
+                let end = applied.value_spans.last().copied().unwrap_or(a.span);
+                edits.push(Edit::replace(text.range(first.to(end)), value));
+            }
+            continue;
+        }
+        delete_lines.push(k);
+    }
+}
+
 fn set(
     project: &Project,
     code: &SceneCode,
@@ -942,6 +1066,26 @@ fn set(
             other => normalized(key, other),
         };
         if current.is_some_and(|c| same_lit(c, &new)) {
+            continue;
+        }
+        if key == "collision" {
+            if !o.ident {
+                return Err(locked_error(o, key, o.span.line, LockReason::Name));
+            }
+            if !o.group_first {
+                return Err(group_banner(o));
+            }
+            let class = read::class_collision(&code.classes, o.class.as_deref());
+            collision_edit(
+                o,
+                text,
+                &new,
+                &class,
+                &mut edits,
+                &mut new_lines,
+                &mut delete_lines,
+            );
+            expected.push((key, new));
             continue;
         }
         if o.kind == Kind::Picture
@@ -1130,7 +1274,7 @@ fn set(
                     }
                 }
                 _ => {
-                    let prop = line_prop(key);
+                    let prop = line_prop_of(key, l);
                     let old = o.value(key).and_then(|v| match v {
                         Value::Lit(l) => Some(l),
                         _ => None,
@@ -1379,6 +1523,29 @@ fn new_block(
             Lit::Color(c, _) => Lit::Color(lit::written_color(c, ColorForm::Rgb), ColorForm::Rgb),
             other => normalized(key, &other),
         };
+        if key == "collision" {
+            // One choice made by two kinds of lines (`docs/collision-editor.md` §6).
+            let from_class = read::class_collision(&code.classes, class);
+            if same_lit(&from_class, &l) {
+                continue;
+            }
+            if !with_lines {
+                skipped.push(key);
+                continue;
+            }
+            let written = if matches!(l, Lit::Nil) {
+                Lit::Str("auto".to_owned())
+            } else {
+                l.clone()
+            };
+            let prop = line_prop_of(key, &written);
+            expected.push((key, l));
+            lines.push((
+                line_rank(prop),
+                format!("{name}.{prop} = {}", value_text(key, &written, None)),
+            ));
+            continue;
+        }
         let prop = line_prop(key);
         let differs_from_class = match class_value(prop) {
             Some(Some(v)) => !same_lit(&v, &l),
@@ -1546,7 +1713,30 @@ fn paste(
             name = new;
         }
     }
-    let in_group = is_taken(&name);
+    let mut in_group = is_taken(&name);
+    if in_group && plain {
+        // A later member of a group cannot carry property lines (they would change the
+        // first object of the name). When the copy has such values, it gets a new name
+        // instead, so that nothing is lost.
+        let mut probe = Vec::new();
+        new_block(
+            code,
+            object.kind,
+            object.class.as_deref(),
+            &name,
+            &object.props,
+            false,
+            &mut probe,
+        )?;
+        if !probe.is_empty() {
+            let new = free_name(&name, true, &is_taken, &modules);
+            notes.push(format!(
+                "Pasted as {new}: a second {name} would lose values"
+            ));
+            name = new;
+            in_group = false;
+        }
+    }
     let with_lines = !in_group && plain;
     let mut props: Vec<(String, DataValue)> = object
         .props

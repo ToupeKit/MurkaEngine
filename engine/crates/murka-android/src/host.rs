@@ -26,6 +26,9 @@ pub struct HostConfig {
     /// Editor runs stop at the first script error and limit script calls to 5 s; exported
     /// games log errors and go on (D9, D10).
     pub editor_run: bool,
+    /// "Run with collision outlines" (`docs/collision-editor.md` §9): the outline of every
+    /// physics body is drawn over the game. Editor runs only.
+    pub physics_debug: bool,
     /// Where `save.data` keeps its file (app-private storage).
     pub save_dir: Option<PathBuf>,
     pub device: DeviceInfo,
@@ -117,6 +120,7 @@ impl Host {
         let game_config = GameConfig {
             stop_on_error: config.editor_run,
             script_timeout: config.editor_run.then_some(EDITOR_SCRIPT_TIMEOUT),
+            physics_debug: config.editor_run && config.physics_debug,
             save_dir: config.save_dir,
             default_font: config.default_font,
             ..GameConfig::default()
@@ -419,6 +423,24 @@ mod tests {
         )
         .unwrap();
         (h, out)
+    }
+
+    #[test]
+    fn collision_outlines_only_in_editor_runs() {
+        for (editor_run, wanted) in [(true, true), (false, false)] {
+            let config = HostConfig {
+                editor_run,
+                physics_debug: true,
+                ..HostConfig::default()
+            };
+            let h = Host::open(
+                Box::new(project("", "landscape")),
+                config,
+                Box::new(Capture::default()),
+            )
+            .unwrap();
+            assert_eq!(h.player().game().physics_debug(), wanted);
+        }
     }
 
     #[test]

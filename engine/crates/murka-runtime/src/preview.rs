@@ -10,9 +10,10 @@ use murka_core::DefaultFont;
 use murka_core::draw::{DrawCmd, DrawColor, DrawItem, DrawList, Space};
 use murka_core::engine::{Engine, NoHooks};
 use murka_core::node::{NodeKind, ObjectData, Shape, TextData};
+use murka_core::physics::{Geometry, body_outline};
 use murka_core::scene::InstantiateOptions;
 use murka_core::scenecode::{
-    Kind, Lit, ObjectBox, Project, SceneCode, Status, scene_doc_json_with,
+    Kind, Lit, ObjectBox, Project, SceneCode, Status, scene_doc_json_full,
 };
 use murka_core::tree::NodeId;
 use murka_core::value::{Color, DataValue};
@@ -131,6 +132,8 @@ pub struct ScenePreview {
     placeholder: Vec<bool>,
     /// Per shown object: why its picture cannot be shown (the scene document's warning).
     picture_errors: Vec<Option<String>>,
+    /// Per shown object: its collision outline JSON (`docs/collision-editor.md` §6).
+    outlines: Vec<Option<String>>,
     camera: StartCamera,
     over: Option<Override>,
     /// The object data before the override, to put back.
@@ -152,6 +155,7 @@ impl ScenePreview {
             nodes: Vec::new(),
             placeholder: Vec::new(),
             picture_errors: Vec::new(),
+            outlines: Vec::new(),
             camera: StartCamera {
                 x: 0.0,
                 y: 0.0,
@@ -195,7 +199,7 @@ impl ScenePreview {
             self.log.push(format!("warning: {e}\n"));
         }
         let boxes = self.boxes();
-        let json = scene_doc_json_with(&code, Some(&boxes), &self.picture_errors);
+        let json = scene_doc_json_full(&code, Some(&boxes), &self.picture_errors, &self.outlines);
         self.code = Some(code);
         json
     }
@@ -210,6 +214,7 @@ impl ScenePreview {
         self.nodes.clear();
         self.placeholder.clear();
         self.picture_errors.clear();
+        self.outlines.clear();
         self.camera = StartCamera {
             x: code.camera.x,
             y: code.camera.y,
@@ -236,11 +241,15 @@ impl ScenePreview {
         engine.start(&mut NoHooks).map_err(|e| e.to_string())?;
         if code.status == Status::Ok {
             for o in &code.objects {
-                let (node, placeholder, picture_error) =
+                let (node, placeholder, mut warning) =
                     make_object(&mut engine, code, o, &mut self.log);
+                let (outline, collision_error) =
+                    node.map_or((None, None), |id| outline_of(&mut engine, id, self.camera));
+                warning = warning.or(collision_error);
                 self.nodes.push(node);
                 self.placeholder.push(placeholder);
-                self.picture_errors.push(picture_error);
+                self.picture_errors.push(warning);
+                self.outlines.push(outline);
             }
         }
         for w in engine.world.take_warnings() {
@@ -583,6 +592,106 @@ fn make_object(
         }
     }
     (Some(id), placeholder, picture_error)
+}
+
+/// The collision outline of a physics object as JSON (`docs/collision-editor.md` §6):
+/// `{"kind","pieces":[[[x,y],...]],"circles":[[x,y,r]],"capsules":[[ax,ay,bx,by,r]]}` in
+/// game pixels in the object's own frame (centered on it, before its rotation), so the
+/// editor can draw it on a dragged object too. The second value is the object's warning when
+/// its collision file cannot be read.
+fn outline_of(
+    engine: &mut Engine,
+    id: NodeId,
+    camera: StartCamera,
+) -> (Option<String>, Option<String>) {
+    let world = &mut engine.world;
+    let has_body = world
+        .tree
+        .get(id)
+        .and_then(|n| n.kind.object())
+        .is_some_and(|o| o.body_type.is_some());
+    if !has_body {
+        return (None, None);
+    }
+    // Loads the file or traces the picture once (cached in the world's store).
+    world.prepare_body(id);
+    let Some(o) = world.tree.get(id).and_then(|n| n.kind.object()) else {
+        return (None, None);
+    };
+    let missing = o
+        .collision
+        .as_ref()
+        .filter(|_| o.body_shape == Some(murka_core::node::BodyShape::Collision))
+        .and_then(|p| world.collisions.file_error(p));
+    if missing.is_some() {
+        return (None, missing);
+    }
+    // `fixed` objects are drawn relative to the start camera (like their boxes).
+    let k = if o.fixed { 1.0 / camera.zoom } else { 1.0 };
+    let Some(outline) = body_outline(o, o.scale, &world.collisions) else {
+        return (None, None);
+    };
+    let p = |v: [f64; 2]| format!("[{},{}]", num(v[0] * k), num(v[1] * k));
+    let mut pieces = Vec::new();
+    let mut circles = Vec::new();
+    let mut capsules = Vec::new();
+    for g in &outline.shapes {
+        match *g {
+            Geometry::Box { half, .. } => {
+                let [w, h] = half;
+                pieces.push(format!(
+                    "[{},{},{},{}]",
+                    p([-w, -h]),
+                    p([w, -h]),
+                    p([w, h]),
+                    p([-w, h])
+                ));
+            }
+            Geometry::Polygon { points, count } => {
+                let corners: Vec<String> = points
+                    .iter()
+                    .take(usize::from(count))
+                    .map(|&v| p(v))
+                    .collect();
+                pieces.push(format!("[{}]", corners.join(",")));
+            }
+            Geometry::Circle { center, radius } => circles.push(format!(
+                "[{},{},{}]",
+                num(center[0] * k),
+                num(center[1] * k),
+                num(radius * k)
+            )),
+            Geometry::Capsule { a, b, radius } => capsules.push(format!(
+                "[{},{},{},{},{}]",
+                num(a[0] * k),
+                num(a[1] * k),
+                num(b[0] * k),
+                num(b[1] * k),
+                num(radius * k)
+            )),
+        }
+    }
+    let json = murka_core::json::Object::new()
+        .str("kind", outline.kind)
+        .raw("pieces", format!("[{}]", pieces.join(",")))
+        .raw("circles", format!("[{}]", circles.join(",")))
+        .raw("capsules", format!("[{}]", capsules.join(",")))
+        .build();
+    (Some(json), None)
+}
+
+/// A JSON number rounded to 2 decimals (whole numbers without a fraction).
+fn num(v: f64) -> String {
+    let r = if v.is_finite() {
+        (v * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+    if r.fract() == 0.0 && r.abs() < 1e15 {
+        format!("{}", r as i64)
+    } else {
+        format!("{r}")
+    }
 }
 
 /// Moves a `fixed` drawing (screen game pixels) to where it is in the world when the

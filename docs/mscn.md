@@ -145,6 +145,13 @@ font is loaded and the text measured when the scene starts: a font file that is 
 cannot be read stops the scene like a missing picture (a warning in the editor, which then uses
 Noto Sans). A `size` written for a `Text` sets only its touch box (`docs/engine-api.md` §22.5).
 
+**Implemented (M14.1, `docs/collision-editor.md` §3):** `collision = res("collisions/cat.mcol")`
+(a `.mcol` file; it also sets `body.shape` to `"collision"`), `collision.flipX = true` and
+`texture.flipX = true` (defaults are not written). A `body.shape` line wins over `collision`
+wherever it stands in the block (the loader applies `body.shape` last). A missing or broken
+collision file stops the scene like a missing picture; the collision file is read and split
+into pieces once per run.
+
 ### 3.3 Script and script fields
 
 - `script = res("scripts/player.murka")` attaches a MurkaPL script (either extension).

@@ -68,6 +68,25 @@ class SceneGeometryTest {
     }
 
     @Test
+    fun fitWithInsetsFillsTheSpaceBetweenThem() {
+        // A 2340x750 canvas at density 3; insets of 56dp and 64dp are capped at 30% of the height.
+        val frame = Box(0.0, 0.0, 1000.0, 400.0)
+        val v = SceneView.fit(2340.0, 750.0, frame, 24.0, 3.0, top = 168.0, bottom = 192.0)
+        val k = 0.3 * 750.0 / 360.0
+        val top = 168.0 * k
+        val bottom = 192.0 * k
+        val a = v.toScreen(2340.0, 750.0, Pt(-500.0, 200.0))
+        val z = v.toScreen(2340.0, 750.0, Pt(500.0, -200.0))
+        assertEquals(top + 24.0, a.y, 1e-6)
+        assertEquals(750.0 - bottom - 24.0, z.y, 1e-6)
+        assertTrue("zoom ${v.zoom(3.0)}", v.zoom(3.0) > 0.35)
+        // Small insets are used as they are.
+        val w = SceneView.fit(2340.0, 750.0, frame, 0.0, 3.0, top = 60.0, bottom = 60.0)
+        assertEquals(60.0, w.toScreen(2340.0, 750.0, Pt(0.0, 200.0)).y, 1e-6)
+        assertEquals(690.0, w.toScreen(2340.0, 750.0, Pt(0.0, -200.0)).y, 1e-6)
+    }
+
+    @Test
     fun fitShowsTheWholeFrameCentered() {
         val frame = Box(100.0, -50.0, 1280.0, 720.0)
         val v = SceneView.fit(1000.0, 1000.0, frame, 20.0, 1.0)

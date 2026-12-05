@@ -30,12 +30,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -80,12 +78,17 @@ import com.kbs.murkaengine.editor.project.ProjectPaths
 import com.kbs.murkaengine.editor.ui.Navigator
 import com.kbs.murkaengine.editor.ui.Route
 import com.kbs.murkaengine.editor.ui.components.Placeholder
+import com.kbs.murkaengine.editor.ui.components.RunButton
 import com.kbs.murkaengine.editor.ui.components.TooltipIconButton
 import com.kbs.murkaengine.editor.ui.components.icon
 import com.kbs.murkaengine.editor.ui.scene.NewSceneDialog
 import com.kbs.murkaengine.editor.workspace.Message
 import com.kbs.murkaengine.editor.workspace.UiMessage
 import com.kbs.murkaengine.editor.workspace.WorkspaceSession
+import com.kbs.murkaengine.editor.collision.NewCollision
+import com.kbs.murkaengine.editor.ui.collision.CollisionFilesSheet
+import com.kbs.murkaengine.editor.ui.collision.NewCollisionDialog
+import com.kbs.murkaengine.editor.ui.collision.isCollisionFile
 import io.github.rosemoe.sora.widget.CodeEditor
 import kotlinx.coroutines.launch
 
@@ -98,6 +101,8 @@ private sealed interface WsDialog {
     data object Leave : WsDialog
     data class Import(val request: WorkspaceSession.ImportRequest) : WsDialog
     data object NewScene : WsDialog
+    data class CollisionFiles(val files: Map<String, String?>) : WsDialog
+    data object NewCollision : WsDialog
 }
 
 private enum class Sheet { Console, Problems }
@@ -178,9 +183,9 @@ fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
         if (session.dirty) dialog = WsDialog.Leave else close()
     }
 
-    fun run() {
+    fun run(outlines: Boolean = false) {
         scope.launch {
-            val intent = session.prepareRun() ?: return@launch
+            val intent = session.prepareRun(physicsDebug = outlines) ?: return@launch
             try {
                 context.startActivity(intent)
             } catch (e: ActivityNotFoundException) {
@@ -208,7 +213,33 @@ fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
         val actions = object : DrawerActions {
             override fun openFile(path: String) {
                 closeDrawer()
+                // Collision files open in the collision editor (docs/collision-editor.md §5.1).
+                if (isCollisionFile(path)) {
+                    nav.push(Route.CollisionEditor(projectId, path))
+                } else {
+                    scope.launch { session.openFile(path) }
+                }
+            }
+
+            override fun openAsText(path: String) {
+                closeDrawer()
                 scope.launch { session.openFile(path) }
+            }
+
+            override fun collisionEditor() {
+                scope.launch {
+                    val files = NewCollision.existing(session)
+                    val last = session.lastCollision?.takeIf { it in files }
+                    dialog = when {
+                        files.isEmpty() -> WsDialog.NewCollision
+                        last != null -> {
+                            closeDrawer()
+                            nav.push(Route.CollisionEditor(projectId, last))
+                            null
+                        }
+                        else -> WsDialog.CollisionFiles(files)
+                    }
+                }
             }
 
             override fun toggleFolder(path: String) = session.toggleFolder(path)
@@ -327,12 +358,11 @@ fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
                                 onClick = { scope.launch { session.save() } },
                                 enabled = session.dirty && !session.saving,
                             ) { Icon(icon(R.drawable.ic_save), null) }
-                            val runLabel = stringResource(R.string.workspace_run)
-                            FilledIconButton(
-                                onClick = ::run,
+                            RunButton(
+                                onRun = ::run,
                                 enabled = !session.loading && session.openError == null,
-                                modifier = Modifier.padding(end = 8.dp).semantics { contentDescription = runLabel },
-                            ) { Icon(Icons.Filled.PlayArrow, null) }
+                                modifier = Modifier.padding(start = 4.dp, end = 8.dp),
+                            )
                         },
                     )
                 },
@@ -540,6 +570,27 @@ fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
                         nav.push(Route.SceneEditor(projectId, it))
                     }
                 }
+            },
+            onDismiss = { dialog = null },
+        )
+        is WsDialog.CollisionFiles -> CollisionFilesSheet(
+            session = session,
+            files = d.files,
+            onOpen = { p ->
+                dialog = null
+                closeDrawer()
+                nav.push(Route.CollisionEditor(projectId, p))
+            },
+            onNew = { dialog = WsDialog.NewCollision },
+            onDismiss = { dialog = null },
+        )
+        WsDialog.NewCollision -> NewCollisionDialog(
+            session = session,
+            initialPicture = null,
+            onReady = { p ->
+                dialog = null
+                closeDrawer()
+                nav.push(Route.CollisionEditor(projectId, p))
             },
             onDismiss = { dialog = null },
         )

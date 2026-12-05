@@ -409,7 +409,13 @@ impl Builder<'_> {
             return;
         };
         let class_name = self.registry.class(class).name;
-        for p in properties {
+        // `collision` also sets `body.shape`; a `body.shape` written in the file wins
+        // wherever it stands (`docs/collision-editor.md` §3.1).
+        let shape_last = properties
+            .iter()
+            .filter(|p| p.name != "body.shape")
+            .chain(properties.iter().filter(|p| p.name == "body.shape"));
+        for p in shape_last {
             let at = p.pos.0;
             let info = self.registry.property(class, &p.name).map(|(_, i)| i);
             let Some(info) = info.filter(|i| i.saved) else {

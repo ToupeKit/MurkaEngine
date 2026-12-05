@@ -1,0 +1,17 @@
+# Collision shapes, made with the MurkaEngine collision editor.
+# Units: pixels of the picture, (0, 0) = its center, y up. Angles: degrees, clockwise.
+mcol 1
+
+size = [100, 60]
+shapes = [
+    {polygon: [
+        [-50, 30],
+        [-50, -30],
+        [50, -30],
+        [50, 30],
+        [40, 30],
+        [40, -20],
+        [-40, -20],
+        [-40, 30],
+    ]},
+]

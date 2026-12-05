@@ -87,6 +87,8 @@ pub(crate) struct NativeIds {
     pub shape_factory: NativeClassId,
     pub sound: NativeClassId,
     pub animation: NativeClassId,
+    /// `load.collision` values and `obj.collision` parts (M14.1).
+    pub collision: NativeClassId,
 }
 
 /// The VM object of a node, rooted while the node lives.
@@ -161,6 +163,8 @@ pub struct ScriptState {
     pub(crate) adopt: Option<NodeId>,
     pub(crate) textures: Vec<ResPath>,
     pub(crate) fonts: Vec<ResPath>,
+    /// Files of `load.collision` values (a value's handle is the index).
+    pub(crate) collisions: Vec<ResPath>,
     pub(crate) colors: Slab<Color>,
     pub(crate) events: Slab<EventData>,
     /// Fingers of `touch[i]` and `event.touch` (a snapshot each).

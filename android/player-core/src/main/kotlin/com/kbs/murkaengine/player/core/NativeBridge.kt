@@ -32,7 +32,8 @@ object NativeBridge {
 
     /**
      * Opens the game packed in `assets/game/` (with its index `assets/game.index`).
-     * [device] is `[model, manufacturer, osVersion, cpu]`.
+     * [device] is `[model, manufacturer, osVersion, cpu]`. [physicsDebug] draws the
+     * collision outlines (editor runs only; the engine ignores it otherwise).
      */
     @JvmStatic
     external fun create(
@@ -42,6 +43,7 @@ object NativeBridge {
         ramMb: Long,
         dpi: Float,
         editorRun: Boolean,
+        physicsDebug: Boolean,
     ): Long
 
     /**
@@ -59,6 +61,7 @@ object NativeBridge {
         ramMb: Long,
         dpi: Float,
         editorRun: Boolean,
+        physicsDebug: Boolean,
     ): Long
 
     /**
@@ -166,4 +169,34 @@ object NativeBridge {
 
     /** Flushes saves and frees the player; the handle is invalid afterwards. */
     @JvmStatic external fun destroy(handle: Long)
+
+    // ---- collision editor (docs/collision-editor.md §7) ----------------------------------
+
+    /**
+     * Editor function (any thread, no handle): the collision document JSON (§7.1) of a
+     * `.mcol` [text]; its picture is looked up in [projectDir].
+     */
+    @JvmStatic external fun collisionRead(projectDir: String, text: String): String
+
+    /**
+     * Editor function (any thread): the editor's [model] (`.mcol` text) as canonical text with
+     * its analysis, `{"ok":true,"text":...,"pieces":...,"problems":...}`, or
+     * `{"ok":false,"message":...,"hints":[...]}`.
+     */
+    @JvmStatic external fun collisionWrite(projectDir: String, model: String): String
+
+    /** Editor function (any thread): the pieces and problems of [model] (during drags). */
+    @JvmStatic external fun collisionAnalyze(model: String): String
+
+    /**
+     * Decodes and traces [picture] of [projectDir] once (a handle); throws
+     * [RuntimeException] with the reason when it cannot. Calls of one handle must not overlap.
+     */
+    @JvmStatic external fun collisionTraceOpen(projectDir: String, picture: String): Long
+
+    /** The outlines and pieces at [detail] (0..100): `{"outlines":...,"points":n,"pieces":...}`. */
+    @JvmStatic external fun collisionTrace(handle: Long, detail: Int): String
+
+    /** Frees a trace handle; it is invalid afterwards. */
+    @JvmStatic external fun collisionTraceClose(handle: Long)
 }

@@ -66,10 +66,11 @@ class SceneTesterTest {
         // A zero or negative grid behaves like no grid.
         assertEquals(5.0, Snap.value(5.2, 0.0), 0.0)
         assertEquals(5.0, Snap.value(5.2, -3.0), 0.0)
-        // Round half: ties go away from zero in Kotlin's round? pin the behaviour for negatives.
-        assertEquals(-2.0, Snap.value(-1.5, null), 0.0) // Math.rint style (even): -2
+        // Ties go away from zero, like Rust's f64::round.
+        assertEquals(-2.0, Snap.value(-1.5, null), 0.0)
         assertEquals(2.0, Snap.value(1.5, null), 0.0)
-        assertEquals(0.0, Snap.value(0.5, null), 0.0)
+        assertEquals(1.0, Snap.value(0.5, null), 0.0)
+        assertEquals(-1.0, Snap.value(-0.5, null), 0.0)
     }
 
     @Test

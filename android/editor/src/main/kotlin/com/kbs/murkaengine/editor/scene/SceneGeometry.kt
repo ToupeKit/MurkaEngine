@@ -7,7 +7,6 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.round
 import kotlin.math.sin
 
 /** A point: world (game pixels, y up) or screen (view pixels, y down) by context. */
@@ -33,11 +32,21 @@ data class SceneView(val cx: Double, val cy: Double, val s: Double) {
 
     /**
      * Zooms by [factor] keeping the world point under the screen point ([fx], [fy]) where it
-     * is; the zoom stays within [ZOOM_MIN]…[ZOOM_MAX].
+     * is; the zoom stays within [min]…[max] (the scene editor's [ZOOM_MIN]…[ZOOM_MAX] by
+     * default; the collision editor allows more).
      */
-    fun zoomAround(w: Double, h: Double, fx: Double, fy: Double, factor: Double, density: Double): SceneView {
+    fun zoomAround(
+        w: Double,
+        h: Double,
+        fx: Double,
+        fy: Double,
+        factor: Double,
+        density: Double,
+        min: Double = ZOOM_MIN,
+        max: Double = ZOOM_MAX,
+    ): SceneView {
         val anchor = toWorld(w, h, Pt(fx, fy))
-        val ns = (s * factor).coerceIn(ZOOM_MIN * density, ZOOM_MAX * density)
+        val ns = (s * factor).coerceIn(min * density, max * density)
         return SceneView(anchor.x - (fx - w / 2) / ns, anchor.y + (fy - h / 2) / ns, ns)
     }
 
@@ -45,12 +54,28 @@ data class SceneView(val cx: Double, val cy: Double, val s: Double) {
         const val ZOOM_MIN = 0.05
         const val ZOOM_MAX = 10.0
 
-        /** The view that shows [box] (the camera frame) with [margin] screen pixels around it. */
-        fun fit(w: Double, h: Double, box: Box, margin: Double, density: Double): SceneView {
+        /** The view that shows [box] (the camera frame) with [margin] screen pixels around it (and [top]/[bottom] kept free). */
+        fun fit(
+            w: Double,
+            h: Double,
+            box: Box,
+            margin: Double,
+            density: Double,
+            zoomMin: Double = ZOOM_MIN,
+            zoomMax: Double = ZOOM_MAX,
+            top: Double = 0.0,
+            bottom: Double = 0.0,
+        ): SceneView {
+            // The insets never take more than 30% of the height (a landscape canvas is short).
+            val k = min(1.0, 0.3 * h / max(1.0, top + bottom))
+            val top = top * k
+            val bottom = bottom * k
             val aw = max(1.0, w - 2 * margin)
-            val ah = max(1.0, h - 2 * margin)
-            val s = min(aw / max(1.0, box.w), ah / max(1.0, box.h)).coerceIn(ZOOM_MIN * density, ZOOM_MAX * density)
-            return SceneView(box.x, box.y, s)
+            val ah = max(1.0, h - top - bottom - 2 * margin)
+            val s = min(aw / max(1.0, box.w), ah / max(1.0, box.h)).coerceIn(zoomMin * density, zoomMax * density)
+            // [top]/[bottom]: screen pixels the floating toolbars and buttons take; the box is
+            // centered in what is left, so its handles stay out from under them.
+            return SceneView(box.x, box.y + (top - bottom) / 2 / s, s)
         }
     }
 }
@@ -58,13 +83,13 @@ data class SceneView(val cx: Double, val cy: Double, val s: Double) {
 /** Grid snapping (§6.5). */
 object Snap {
     /** The nearest multiple of [grid] (whole numbers without a grid). */
-    fun value(v: Double, grid: Double?): Double = if (grid != null && grid > 0) round(v / grid) * grid else round(v)
+    fun value(v: Double, grid: Double?): Double = if (grid != null && grid > 0) roundHalfAway(v / grid) * grid else roundHalfAway(v)
 
-    fun angle(deg: Double, snap: Boolean): Double = normalizeAngle(if (snap) round(deg / 15.0) * 15.0 else round(deg))
+    fun angle(deg: Double, snap: Boolean): Double = normalizeAngle(if (snap) roundHalfAway(deg / 15.0) * 15.0 else roundHalfAway(deg))
 
     /** Camera zoom: 0.25 steps with snapping, else 2 decimals; never below the smallest step. */
     fun zoom(z: Double, snap: Boolean): Double =
-        if (snap) max(0.25, round(z * 4) / 4) else max(0.05, round(z * 100) / 100)
+        if (snap) max(0.25, roundHalfAway(z * 4) / 4) else max(0.05, roundHalfAway(z * 100) / 100)
 
     /** Degrees in (-180, 180]. */
     fun normalizeAngle(deg: Double): Double {
@@ -75,7 +100,7 @@ object Snap {
     }
 
     /** Text scale: 2 decimals at most, never 0. */
-    fun scale(v: Double): Double = max(0.01, round(v * 100) / 100)
+    fun scale(v: Double): Double = max(0.01, roundHalfAway(v * 100) / 100)
 }
 
 /** Rotations of boxes: clockwise degrees in a y-up world. */
@@ -269,7 +294,15 @@ object GridLines {
 
     /** Every 4th grid line (and the axes) is stronger. */
     fun strong(v: Double, grid: Double): Boolean {
-        val n = round(v / grid)
+        val n = roundHalfAway(v / grid)
         return abs(n % 4) < 1e-9
     }
+}
+
+/** Rounds half away from zero like Rust's `f64::round` (kotlin.math.round is half-even). */
+fun roundHalfAway(v: Double): Double {
+    val a = abs(v)
+    val f = floor(a)
+    val r = if (a - f >= 0.5) f + 1 else f
+    return if (v < 0) -r else r
 }

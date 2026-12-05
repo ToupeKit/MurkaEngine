@@ -448,4 +448,121 @@
     <string name="scene_toggle_visible">Show or hide %1$s</string>
     <string name="scene_layers_fixed_code">fixed is set in code</string>
     <string name="scene_layers_drag">Long-press and drag to change the drawing order</string>
+    <!-- Run button (docs/collision-editor.md §9) -->
+    <string name="run_long_press">Run (long press: more options)</string>
+    <string name="run_normal">Run</string>
+    <string name="run_with_outlines">Run with collision outlines</string>
+
+    <!-- Collision editor (docs/collision-editor.md §5) -->
+    <string name="collision_pick_file">Choose a collision file</string>
+    <string name="collision_new">New collision…</string>
+    <string name="collision_new_title">New collision</string>
+    <string name="collision_new_picture">Picture</string>
+    <string name="collision_no_picture">No picture</string>
+    <string name="collision_new_name">File name</string>
+    <string name="collision_new_name_hint">Saved as collisions/%1$s.mcol</string>
+    <string name="collision_new_name_invalid">Not a valid file name</string>
+    <string name="collision_new_exists">A collision for this picture exists: %1$s. It will be opened.</string>
+    <string name="collision_new_width">Width</string>
+    <string name="collision_new_height">Height</string>
+    <string name="collision_new_trace">Trace the outline now</string>
+    <string name="collision_new_create">Create</string>
+    <string name="collision_new_open">Open</string>
+    <string name="collision_new_import">Import…</string>
+    <string name="collision_no_pictures">No pictures in the project yet</string>
+    <string name="collision_files_title">Collision files</string>
+    <string name="collision_open_as_text">Open as text</string>
+    <string name="collision_undo_reset">The file changed; undo starts again</string>
+    <string name="collision_stale">The file changed meanwhile; it was read again</string>
+    <string name="collision_comments_dropped">The file was rewritten in the editor\'s form; its comments are gone</string>
+    <string name="collision_snap">Snap to the grid</string>
+    <string name="collision_grid">Grid</string>
+    <string name="collision_grid_show">Show grid</string>
+    <string name="collision_grid_size">%1$d px</string>
+    <string name="collision_pieces">Show the convex pieces</string>
+    <plurals name="collision_pieces_count">
+        <item quantity="one">%1$d piece</item>
+        <item quantity="other">%1$d pieces</item>
+    </plurals>
+    <string name="collision_problems">Problems: %1$d</string>
+    <string name="collision_no_problems">No problems</string>
+    <string name="collision_problems_title">Problems</string>
+    <string name="collision_problems_none">The shapes have no problems.</string>
+    <string name="collision_text">Open as text</string>
+    <string name="collision_add">Add</string>
+    <string name="collision_add_polygon">Polygon</string>
+    <string name="collision_add_rect">Rectangle</string>
+    <string name="collision_add_circle">Circle</string>
+    <string name="collision_add_capsule">Capsule</string>
+    <string name="collision_add_auto">Auto…</string>
+    <string name="collision_draw_hint">Tap to add points</string>
+    <string name="collision_draw_done">Done</string>
+    <string name="collision_draw_cancel">Cancel</string>
+    <string name="collision_draw_undo">Remove the last point</string>
+    <string name="collision_duplicate">Duplicate</string>
+    <string name="collision_delete">Delete shape</string>
+    <string name="collision_delete_point">Delete point</string>
+    <string name="collision_more">More</string>
+    <string name="collision_to_polygon">Convert to polygon</string>
+    <string name="collision_to_front">Bring to front</string>
+    <string name="collision_to_back">Send to back</string>
+    <string name="collision_min_points">A polygon needs at least 3 points; delete the shape instead</string>
+    <string name="collision_zoom_fit">Zoom %1$d%%. Tap to fit the picture</string>
+    <plurals name="collision_kind_polygon">
+        <item quantity="one">Polygon, %1$d point</item>
+        <item quantity="other">Polygon, %1$d points</item>
+    </plurals>
+    <string name="collision_kind_rect">Rectangle</string>
+    <string name="collision_kind_circle">Circle</string>
+    <string name="collision_kind_capsule">Capsule</string>
+    <string name="collision_point">Point %1$d</string>
+    <string name="collision_numbers_title">Edit numbers</string>
+    <string name="collision_x">X</string>
+    <string name="collision_y">Y</string>
+    <string name="collision_w">Width</string>
+    <string name="collision_h">Height</string>
+    <string name="collision_r">Radius</string>
+    <string name="collision_rotation">Rotation</string>
+    <string name="collision_apply">Apply</string>
+    <string name="collision_picture_missing">The picture was not found: %1$s</string>
+    <string name="collision_choose_picture">Choose picture</string>
+    <string name="collision_picture_resized">The picture is now %1$d×%2$d (the shapes were made for %3$s×%4$s)</string>
+    <string name="collision_scale_shapes">Scale shapes</string>
+    <string name="collision_keep">Keep</string>
+    <string name="collision_parse_error_title">This collision file cannot be edited here</string>
+    <string name="collision_parse_error_where">Line %1$d: %2$s</string>
+    <string name="collision_auto_title">Auto</string>
+    <string name="collision_auto_detail">Detail</string>
+    <string name="collision_auto_less">Less</string>
+    <string name="collision_auto_more">More</string>
+    <string name="collision_auto_numbers">%1$s · %2$s · %3$s</string>
+    <plurals name="collision_auto_outlines">
+        <item quantity="one">%1$d outline</item>
+        <item quantity="other">%1$d outlines</item>
+    </plurals>
+    <plurals name="collision_auto_points">
+        <item quantity="one">%1$d point</item>
+        <item quantity="other">%1$d points</item>
+    </plurals>
+    <plurals name="collision_auto_pieces">
+        <item quantity="one">%1$d piece</item>
+        <item quantity="other">%1$d pieces</item>
+    </plurals>
+    <string name="collision_auto_replace">Replace all shapes</string>
+    <string name="collision_auto_add">Add to the shapes</string>
+    <string name="collision_auto_apply">Apply</string>
+    <string name="collision_auto_no_picture">Auto needs a picture: choose one first</string>
+    <string name="collision_auto_working">Tracing…</string>
+    <string name="collision_size_box">Size %1$s×%2$s</string>
+
+    <!-- Scene editor: the Collision field (docs/collision-editor.md §6) -->
+    <string name="scene_prop_collision">Collision</string>
+    <string name="scene_collision_auto">Automatic</string>
+    <string name="scene_collision_auto_hint">Picture outline, else rectangle or circle</string>
+    <string name="scene_collision_box">Rectangle</string>
+    <string name="scene_collision_circle">Circle</string>
+    <string name="scene_collision_texture">Picture outline (always)</string>
+    <string name="scene_collision_no_file">collision (no file chosen)</string>
+    <string name="scene_collision_new">New collision…</string>
+    <string name="scene_collision_edit">Edit collision…</string>
 </resources>

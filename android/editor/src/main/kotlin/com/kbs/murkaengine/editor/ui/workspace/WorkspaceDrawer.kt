@@ -55,12 +55,17 @@ import com.kbs.murkaengine.editor.project.FileEntry
 import com.kbs.murkaengine.editor.project.ProjectFiles
 import com.kbs.murkaengine.editor.project.TreeItem
 import com.kbs.murkaengine.editor.workspace.SceneEntry
+import com.kbs.murkaengine.editor.ui.collision.isCollisionFile
 import com.kbs.murkaengine.editor.ui.components.TooltipIconButton
 import com.kbs.murkaengine.editor.ui.components.icon
 
 /** What the drawer asks the workspace to do. */
 interface DrawerActions {
     fun openFile(path: String)
+    /** A file the editor would open elsewhere (a `.mcol`), in the code editor. */
+    fun openAsText(path: String)
+    /** The drawer item "Collision editor" (docs/collision-editor.md §5.1). */
+    fun collisionEditor()
     fun toggleFolder(path: String)
     fun newFile(dir: String)
     fun newFolder(dir: String)
@@ -165,7 +170,7 @@ fun WorkspaceDrawerContent(
         item { HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp)) }
         item { DrawerAction(stringResource(R.string.workspace_import_resource), icon(R.drawable.ic_download), actions::importResource) }
         item { DrawerAction(stringResource(R.string.workspace_scene_editor), icon(R.drawable.ic_dashboard), actions::sceneEditor) }
-        item { DrawerAction(stringResource(R.string.workspace_collision_editor), icon(R.drawable.ic_shapes), actions::comingLater) }
+        item { DrawerAction(stringResource(R.string.workspace_collision_editor), icon(R.drawable.ic_shapes), actions::collisionEditor) }
         item { HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp)) }
         item { DrawerAction(stringResource(R.string.project_settings_title), icon(R.drawable.ic_tag), actions::projectSettings) }
         item {
@@ -257,6 +262,16 @@ private fun TreeRow(item: TreeItem, isExpanded: Boolean, selected: Boolean, modi
                             onClick = {
                                 menu = false
                                 actions.newFolder(e.path)
+                            },
+                        )
+                    }
+                    if (!e.isDirectory && isCollisionFile(e.path)) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.collision_open_as_text)) },
+                            leadingIcon = { Icon(icon(R.drawable.ic_code), null) },
+                            onClick = {
+                                menu = false
+                                actions.openAsText(e.path)
                             },
                         )
                     }

@@ -116,8 +116,19 @@ pub enum Geometry {
     /// (the outer size stays `2 * half`). A radius of the smaller half extent or more gives
     /// a capsule along the longer side, or a circle for a square.
     Box { half: [f64; 2], radius: f64 },
-    /// A circle centered on the body.
-    Circle { radius: f64 },
+    /// A circle around `center` (the body's origin is `[0, 0]`).
+    Circle { center: [f64; 2], radius: f64 },
+    /// The segment `a`–`b` widened by `radius` (a "pill"). Ends closer than the linear
+    /// slop give a circle.
+    Capsule {
+        a: [f64; 2],
+        b: [f64; 2],
+        radius: f64,
+    },
+    /// A convex polygon of `count` (3..=8) corners in any order: Box2D computes their hull
+    /// (corners closer than the linear slop are welded). A hull of fewer than 3 corners is
+    /// not added ([`PhysicsWorld::add_shape`] returns `false`).
+    Polygon { points: [[f64; 2]; 8], count: u8 },
 }
 
 /// A new shape.
@@ -585,11 +596,15 @@ impl PhysicsWorld {
         }
     }
 
-    /// Adds a shape that sends contact events.
-    pub fn add_shape(&mut self, body: Body, settings: &ShapeSettings) {
+    /// Adds a shape that sends contact events. Returns `false` (and adds nothing) when the
+    /// body is gone or the shape is degenerate (a polygon whose hull has no area).
+    pub fn add_shape(&mut self, body: Body, settings: &ShapeSettings) -> bool {
         if !self.is_valid(body) {
-            return;
+            return false;
         }
+        let Some(raw) = self.geometry(settings.geometry) else {
+            return false;
+        };
         // SAFETY: returns a plain struct of defaults.
         let mut def = unsafe { ffi::b2DefaultShapeDef() };
         def.density = positive_or(settings.density, 1.0) as f32;
@@ -598,10 +613,11 @@ impl PhysicsWorld {
         def.isSensor = settings.sensor;
         def.enableSensorEvents = true;
         def.enableContactEvents = true;
-        match self.geometry(settings.geometry) {
+        match raw {
             Raw::Polygon(p) => {
                 // SAFETY: the body id is valid; the polygon was made by Box2D's box helpers
-                // from extents above the linear slop.
+                // from extents above the linear slop, or from a hull Box2D computed and
+                // found valid (`b2ComputeHull` returned at least 3 corners).
                 unsafe { ffi::b2CreatePolygonShape(body.0, &def, &p) };
             }
             Raw::Circle(c) => {
@@ -613,16 +629,49 @@ impl PhysicsWorld {
                 unsafe { ffi::b2CreateCapsuleShape(body.0, &def, &c) };
             }
         }
+        true
     }
 
-    /// The Box2D geometry for a [`Geometry`] in pixels.
-    fn geometry(&self, g: Geometry) -> Raw {
+    /// The Box2D geometry for a [`Geometry`] in pixels (`None`: degenerate).
+    fn geometry(&self, g: Geometry) -> Option<Raw> {
         let min_half = MIN_HALF_EXTENT;
-        match g {
-            Geometry::Circle { radius } => Raw::Circle(ffi::b2Circle {
-                center: ffi::b2Vec2 { x: 0.0, y: 0.0 },
+        Some(match g {
+            Geometry::Circle { center, radius } => Raw::Circle(ffi::b2Circle {
+                center: self.vec(center),
                 radius: self.meters(positive_or(radius, 0.0).max(min_half)),
             }),
+            Geometry::Capsule { a, b, radius } => {
+                let radius = positive_or(radius, 0.0).max(min_half);
+                let (ma, mb) = (self.vec(a), self.vec(b));
+                let apart = f64::from(ma.x - mb.x).hypot(f64::from(ma.y - mb.y));
+                if apart < LINEAR_SLOP {
+                    let c = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                    return Some(Raw::Circle(ffi::b2Circle {
+                        center: self.vec(c),
+                        radius: self.meters(radius),
+                    }));
+                }
+                Raw::Capsule(ffi::b2Capsule {
+                    center1: ma,
+                    center2: mb,
+                    radius: self.meters(radius),
+                })
+            }
+            Geometry::Polygon { points, count } => {
+                let n = usize::from(count).min(points.len());
+                if n < 3 {
+                    return None;
+                }
+                let corners: Vec<ffi::b2Vec2> = points[..n].iter().map(|&p| self.vec(p)).collect();
+                // SAFETY: `corners` holds `n` (3..=8) finite points; the hull is a plain
+                // struct returned by value.
+                let hull = unsafe { ffi::b2ComputeHull(corners.as_ptr(), n as c_int) };
+                if hull.count < 3 {
+                    return None;
+                }
+                // SAFETY: the hull is valid (Box2D computed it and kept at least 3 corners).
+                Raw::Polygon(unsafe { ffi::b2MakePolygon(&hull, 0.0) })
+            }
             Geometry::Box { half, radius } => {
                 let hx = positive_or(half[0], 0.0).max(min_half);
                 let hy = positive_or(half[1], 0.0).max(min_half);
@@ -631,21 +680,21 @@ impl PhysicsWorld {
                 // (or a circle) of the full rounding instead.
                 if hx.min(hy) - r < min_half {
                     if (hx - hy).abs() < min_half {
-                        return Raw::Circle(ffi::b2Circle {
+                        return Some(Raw::Circle(ffi::b2Circle {
                             center: ffi::b2Vec2 { x: 0.0, y: 0.0 },
                             radius: self.meters(hx.min(hy)),
-                        });
+                        }));
                     }
                     let (c1, c2, radius) = if hx > hy {
                         ([-(hx - hy), 0.0], [hx - hy, 0.0], hy)
                     } else {
                         ([0.0, -(hy - hx)], [0.0, hy - hx], hx)
                     };
-                    return Raw::Capsule(ffi::b2Capsule {
+                    return Some(Raw::Capsule(ffi::b2Capsule {
                         center1: self.vec(c1),
                         center2: self.vec(c2),
                         radius: self.meters(radius),
-                    });
+                    }));
                 }
                 let polygon = if r > 0.0 {
                     // SAFETY: pure geometry helpers; extents and radius are positive.
@@ -662,7 +711,7 @@ impl PhysicsWorld {
                 };
                 Raw::Polygon(polygon)
             }
-        }
+        })
     }
 
     /// The shape ids of a body.

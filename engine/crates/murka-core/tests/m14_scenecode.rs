@@ -515,7 +515,7 @@ fn groups() {
     let code = read(&src);
     assert!(code.objects[0].group_first);
     assert_eq!(num(&code, 0, "alpha"), 50.0);
-    // Paste into the group: only the create line, with a note.
+    // Paste into the group of a copy with line values: a new name, so no value is lost.
     let p = project(&src, &[]);
     let op = Op::parse(
         "{op: \"paste\", object: {kind: \"Square\", name: \"Coin\", props: {width: 5, height: 5, \
@@ -525,12 +525,22 @@ fn groups() {
     let r = p.edit("Main", &op).unwrap();
     let out = &r.files["main.murka"];
     assert!(
-        out.ends_with("\"x\")\ncreate.Square(\"Coin\", 40, 0, 5, 5)\n"),
+        out.ends_with(
+            "\"x\")\ncreate.Square(\"Coin2\", 40, 0, 5, 5)\nCoin2.rotation = 10\nCoin2.alpha = 50\n"
+        ),
         "{out}"
     );
+    assert!(r.note.as_deref().unwrap_or("").contains("Coin2"), "{r:?}");
+    // Without line values the copy joins the group with the same name.
+    let op2 = Op::parse(
+        "{op: \"paste\", object: {kind: \"Square\", name: \"Coin\", props: {width: 5, height: 5}}, \
+         x: 40, y: 0}",
+    )
+    .unwrap();
+    let out2 = &p.edit("Main", &op2).unwrap().files["main.murka"];
     assert!(
-        r.note.as_deref().unwrap_or("").contains("not copied"),
-        "{r:?}"
+        out2.ends_with("create.Square(\"Coin\", 40, 0, 5, 5)\n"),
+        "{out2}"
     );
     assert_eq!(r.focus, Some(4));
     // Paste into another scene without Coin: the lines are written.
