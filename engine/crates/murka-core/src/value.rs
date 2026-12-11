@@ -5,6 +5,7 @@
 //! ([`crate::classdb::PropType::convert`]).
 
 use crate::vfs::ResPath;
+use murka_i18n::t;
 
 /// A value read from (or written to) a `.mscn`, `project.mproj` or save file.
 #[derive(Clone, Debug, PartialEq)]
@@ -173,15 +174,16 @@ impl Color {
             let mut out = [0.0f64; 4];
             out[3] = 100.0;
             if values.len() != 3 && values.len() != 4 {
-                return Err(format!(
-                    "{what} needs 3 or 4 numbers, found {}",
-                    values.len()
-                ));
+                return Err(t!(CoreColorNeedsCount, what = what, found = values.len()));
             }
             for (slot, value) in out.iter_mut().zip(values) {
-                *slot = value
-                    .as_f64()
-                    .ok_or_else(|| format!("{what} needs numbers, found {}", value.type_name()))?;
+                *slot = value.as_f64().ok_or_else(|| {
+                    t!(
+                        CoreColorNeedsNumbers,
+                        what = what,
+                        found = value.type_name()
+                    )
+                })?;
             }
             Ok(Color {
                 r: out[0],
@@ -191,23 +193,33 @@ impl Color {
             })
         };
         match value {
-            DataValue::Str(text) => Color::from_hex(text).ok_or_else(|| {
-                format!("'{text}' is not a color (use \"#rgb\", \"#rrggbb\" or \"#rrggbbaa\")")
-            }),
-            DataValue::List(values) => channels(values, "a color list"),
+            DataValue::Str(text) => {
+                Color::from_hex(text).ok_or_else(|| t!(CoreValueNotAColor, text = text))
+            }
+            DataValue::List(values) => channels(values, &t!(CoreColorListName)),
             DataValue::Typed(t) if t.named.is_empty() && t.name == "RGB" => {
                 if t.args.len() != 3 {
-                    return Err(format!("RGB needs 3 values, found {}", t.args.len()));
+                    return Err(t!(
+                        CoreColorRgbCount,
+                        name = "RGB",
+                        expected = 3,
+                        found = t.args.len()
+                    ));
                 }
                 channels(&t.args, "RGB")
             }
             DataValue::Typed(t) if t.named.is_empty() && t.name == "RGBA" => {
                 if t.args.len() != 4 {
-                    return Err(format!("RGBA needs 4 values, found {}", t.args.len()));
+                    return Err(t!(
+                        CoreColorRgbCount,
+                        name = "RGBA",
+                        expected = 4,
+                        found = t.args.len()
+                    ));
                 }
                 channels(&t.args, "RGBA")
             }
-            other => Err(format!("expected a color, found {}", other.type_name())),
+            other => Err(t!(CoreColorExpected, found = other.type_name())),
         }
     }
 }

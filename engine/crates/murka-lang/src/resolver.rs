@@ -9,6 +9,8 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use murka_i18n::t;
+
 use crate::ast::{self, Stmt, StmtKind, TypeRef};
 use crate::bytecode::{LockType, UpvalueDesc};
 use crate::diagnostic::Diagnostic;
@@ -21,6 +23,9 @@ use crate::source::{SourceId, Span};
 /// language is unchanged.
 #[derive(Clone, Debug, Default)]
 pub struct HostInfo {
+    /// Other spellings of engine modules: (alias, module), e.g. `("Camera", "camera")`. The
+    /// parser reads the alias as the module in expressions ([`crate::parse_with_aliases`]).
+    pub module_aliases: Vec<(String, String)>,
     /// Engine classes and engine modules by name.
     pub native_classes: HashMap<String, NativeClassInfo>,
     /// The parent of classes without `extends` (`GameObject` in games; none in
@@ -74,6 +79,9 @@ pub struct HostInfo {
     /// The known object names are complete (every scene and script of the project is
     /// indexed): a handler `func pressed("A")` for a name nothing defines gets a warning.
     pub object_names_complete: bool,
+    /// `Enemy[i]` on a bare known object name compiles to a call `module.member("Enemy", i)`
+    /// of this engine function (`("find", "objectAt")`); `None`: indexing a name is plain.
+    pub object_index_call: Option<(String, String)>,
     /// The argument counts of built-in functions by call path (`print`, `math.round`,
     /// `create.Text`), for the compile-time check of calls that surely mean the built-in.
     /// The VM fills it from the prelude ([`crate::Vm::set_prelude`]).
@@ -85,6 +93,16 @@ pub struct HostInfo {
     /// core library's, the host adds its own ([`crate::Vm::add_docs`]). Errors show usage
     /// and examples from it.
     pub docs: crate::docs::DocIndex,
+    /// Prelude names that a member of the class hides inside its methods and class-body
+    /// lines, unlike other built-ins (engine-api.md §2.3: members, step 2, before built-ins,
+    /// step 5). The engine's choice word `fixed` (`Move.type = fixed`) is also the property
+    /// `fixed`: inside a class, a bare `fixed` is the object's own property
+    /// (`docs/m15.1.md` §8).
+    pub member_words: HashSet<String>,
+    /// Properties whose value is a choice word written bare (`Move.type = dynamic`,
+    /// `Shop.direction = both`) → the hint lines under the error when the word is not one
+    /// (`Move.type = hello`): what the property accepts.
+    pub choice_hints: HashMap<String, Vec<String>>,
 }
 
 /// The check of one literal argument of an engine call (see [`HostInfo::literal_args`]).
@@ -255,10 +273,10 @@ impl ValueRange {
             }
         };
         match (self.min, self.max) {
-            (Some(lo), Some(hi)) => format!("{} to {}", num(lo), num(hi)),
-            (Some(lo), None) => format!("{} or more", num(lo)),
-            (None, Some(hi)) => format!("at most {}", num(hi)),
-            (None, None) => "any number".to_owned(),
+            (Some(lo), Some(hi)) => t!(LangValueRangeBetween, min = num(lo), max = num(hi)),
+            (Some(lo), None) => t!(LangValueRangeAtLeast, min = num(lo)),
+            (None, Some(hi)) => t!(LangValueRangeAtMost, max = num(hi)),
+            (None, None) => t!(LangValueRangeAny),
         }
     }
 }
@@ -477,6 +495,12 @@ impl CompileEnv {
 
     pub fn globals(&self) -> &HashMap<String, Vec<GlobalInfo>> {
         &self.globals
+    }
+
+    /// True if a class member named `name` hides the prelude name (see
+    /// [`HostInfo::member_words`]).
+    pub fn is_member_word(&self, name: &str) -> bool {
+        self.host.member_words.contains(name)
     }
 
     /// True if `name` is a bare name the host knows (see [`HostInfo::host_names`]).
@@ -712,12 +736,8 @@ impl ModuleScope {
             if kind.is_declaration() {
                 if existing.kind.is_declaration() {
                     diags.push(
-                        Diagnostic::error(
-                            source,
-                            span,
-                            format!("'{name}' is already declared in this module"),
-                        )
-                        .with_note(existing.span.loc(source), "first declared here"),
+                        Diagnostic::error(source, span, t!(LangDeclAlreadyInModule, name = name))
+                            .with_note(existing.span.loc(source), t!(LangDeclFirstHere)),
                     );
                 } else {
                     // `x = 1` followed by `var x`: the same module variable.
@@ -742,24 +762,19 @@ impl ModuleScope {
 /// segments, no leading `/`, no control characters (which are never printed back).
 pub(crate) fn check_path_syntax(path: &str) -> Result<(), String> {
     if path.is_empty() {
-        return Err("the module path is empty".to_owned());
+        return Err(t!(LangPathEmpty));
     }
     if path.chars().any(char::is_control) {
-        return Err("invalid module path: it contains a control character".to_owned());
+        return Err(t!(LangPathControlChar));
     }
     if path.contains('\\') {
-        return Err(format!(
-            "invalid module path \"{path}\": use '/' to separate folders"
-        ));
+        return Err(t!(LangPathBackslash, path = path));
     }
     if path.starts_with('/') {
-        return Err(format!(
-            "invalid module path \"{path}\": paths are relative to the file or to the project \
-             folder (remove the leading '/')"
-        ));
+        return Err(t!(LangPathLeadingSlash, path = path));
     }
     if path.split('/').any(str::is_empty) {
-        return Err(format!("invalid module path \"{path}\""));
+        return Err(t!(LangPathInvalid, path = path));
     }
     Ok(())
 }
@@ -844,7 +859,7 @@ impl FunctionScope {
         let slot = u16::try_from(self.slot_names.len())
             .ok()
             .filter(|&s| s < u16::MAX)
-            .ok_or("too many local variables in one function (the limit is 65534)")?;
+            .ok_or_else(|| t!(LangLimitLocals, limit = 65534))?;
         self.slot_names.push(debug_name.to_owned());
         Ok(slot)
     }
@@ -989,7 +1004,7 @@ impl<'e> Resolver<'e> {
             return Ok((i as u16, scope.upvalue_const[i]));
         }
         let i = u16::try_from(scope.upvalues.len())
-            .map_err(|_| "too many captured variables in one function (the limit is 65535)")?;
+            .map_err(|_| t!(LangLimitUpvalues, limit = 65535))?;
         scope.upvalues.push(desc);
         scope.upvalue_const.push(is_const);
         scope.upvalue_lock.push(lock);
@@ -1027,30 +1042,27 @@ impl<'e> Resolver<'e> {
         let cur = self.functions.len() - 1;
         if let Some(local) = self.functions[cur].locals.get(name) {
             if local.is_const {
-                return Err(format!("cannot assign to constant '{name}'"));
+                return Err(t!(LangAssignConst, name = name));
             }
             return Ok(Binding::Local(local.slot));
         }
         if let Some((index, is_const)) = self.resolve_upvalue(cur, name)? {
             if is_const {
-                return Err(format!("cannot assign to constant '{name}'"));
+                return Err(t!(LangAssignConst, name = name));
             }
             return Ok(Binding::Upvalue(index));
         }
         if self.module.is_hidden(name) {
-            return Err(format!(
-                "cannot assign to '{name}': top-level functions are constant"
-            ));
+            return Err(t!(LangAssignFunctionsConst, name = name));
         }
         if let Some((i, var)) = self.module.lookup(name) {
-            let what = match var.kind {
+            return Err(match var.kind {
                 DeclKind::Assigned | DeclKind::Var => return Ok(Binding::Module(i)),
-                DeclKind::Const => return Err(format!("cannot assign to constant '{name}'")),
-                DeclKind::Func => "top-level functions are constant",
-                DeclKind::Class => "classes are constant",
-                DeclKind::Import | DeclKind::FromImport => "imported names are constant",
-            };
-            return Err(format!("cannot assign to '{name}': {what}"));
+                DeclKind::Const => t!(LangAssignConst, name = name),
+                DeclKind::Func => t!(LangAssignFunctionsConst, name = name),
+                DeclKind::Class => t!(LangAssignClassesConst, name = name),
+                DeclKind::Import | DeclKind::FromImport => t!(LangAssignImportsConst, name = name),
+            });
         }
         if self.globals.contains(name) {
             return Ok(Binding::Global);
@@ -1080,7 +1092,7 @@ impl<'e> Resolver<'e> {
         }
         let scope = self.current();
         if scope.locals.contains_key(name) {
-            return Err(format!("'{name}' is already declared in this function"));
+            return Err(t!(LangDeclAlreadyInFunction, name = name));
         }
         let slot = scope.new_slot(name)?;
         scope.locals.insert(

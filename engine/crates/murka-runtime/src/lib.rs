@@ -62,7 +62,9 @@ impl Player {
         &self.game.world().manifest().name
     }
 
-    /// The design size from the manifest, in game pixels.
+    /// The design size from the manifest, in game pixels (for auto-orientation games the
+    /// portrait or landscape form the manifest stores; the size in effect turns with the
+    /// surface, `World::design_size`).
     pub fn design_size(&self) -> [u32; 2] {
         let d = &self.game.world().manifest().display;
         [d.width, d.height]
@@ -112,7 +114,7 @@ impl Player {
     /// The surface has a new size in real pixels (also right after it was created).
     pub fn surface_changed(&mut self, width: u32, height: u32) {
         self.surface = [width, height];
-        self.game.engine.world.set_surface_size(width, height);
+        self.game.engine.set_surface_size(width, height);
     }
 
     /// A touch in surface pixels (origin top-left, y down); handled in the next frame.

@@ -6,6 +6,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Color
+import com.kbs.murkaengine.editor.scene.SceneColor
+import com.kbs.murkaengine.editor.ui.scene.ColorDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -94,6 +100,8 @@ fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: Str
     var versionCode by remember { mutableStateOf("") }
     var fpsPosition by remember { mutableFloatStateOf(0f) }
     var orientation by remember { mutableStateOf(Orientation.Landscape) }
+    var clearColor by remember { mutableStateOf(MprojDocument.DEFAULT_CLEAR_COLOR) }
+    var colorDialog by rememberSaveable { mutableStateOf(false) }
     var iconBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var iconBusy by remember { mutableStateOf(false) }
     // A save runs after edits stop for a moment.
@@ -125,6 +133,7 @@ fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: Str
                 versionCode = (d.versionCode ?: 1L).toString()
                 fpsPosition = FpsSlider.positionOf(d.fpsLimit)
                 orientation = d.orientation
+                clearColor = d.clearColor
                 loadIcon(d)
             }
             .onFailure { loadError = it.message ?: it.javaClass.simpleName }
@@ -146,6 +155,9 @@ fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: Str
         if (codeValid) d["versionCode"] = DataValue.Int(codeValue)
         if (FpsSlider.fpsAt(fpsPosition) != d.fpsLimit) d.setFpsLimit(FpsSlider.fpsAt(fpsPosition))
         if (orientation != d.orientation) d.setOrientation(orientation)
+        if (clearColor != d.clearColor) {
+            if (clearColor == MprojDocument.DEFAULT_CLEAR_COLOR) d.resetClearColor() else d.setClearColor(clearColor)
+        }
         val text = d.text
         return app.appScope.launch {
             runCatching { app.projects.writeManifest(entry, MprojDocument.parse(text)) }
@@ -177,6 +189,18 @@ fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: Str
                 save()
             }
         }
+    }
+
+    if (colorDialog) {
+        ColorDialog(
+            initial = SceneColor.parseHex(clearColor) ?: SceneColor.White,
+            onApply = {
+                clearColor = it.hex
+                colorDialog = false
+                edited()
+            },
+            onDismiss = { colorDialog = false },
+        )
     }
 
     val iconError = stringResource(R.string.project_icon_error)
@@ -305,6 +329,39 @@ fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: Str
                         orientation = it
                         edited()
                     }
+                }
+                FieldCard(stringResource(R.string.project_background), icon(R.drawable.ic_image)) {
+                    val swatch = SceneColor.parseHex(clearColor) ?: SceneColor.White
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { colorDialog = true },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color(SceneColor.channel(swatch.r), SceneColor.channel(swatch.g), SceneColor.channel(swatch.b)))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                        )
+                        Text(clearColor, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = {
+                                clearColor = MprojDocument.DEFAULT_CLEAR_COLOR
+                                edited()
+                            },
+                            shapes = ButtonDefaults.shapes(),
+                            enabled = clearColor != MprojDocument.DEFAULT_CLEAR_COLOR,
+                        ) { Text(stringResource(R.string.project_background_reset)) }
+                    }
+                    Text(
+                        stringResource(R.string.project_background_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 FieldCard(stringResource(R.string.project_icon), icon(R.drawable.ic_image)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {

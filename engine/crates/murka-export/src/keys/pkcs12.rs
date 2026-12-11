@@ -4,6 +4,7 @@
 //! Reads the modern encoding (PBES2 with PBKDF2 and AES, MAC HMAC-SHA-256 or PBMAC1) and the
 //! legacy one (PKCS#12 PBE with 3DES or RC2, MAC HMAC-SHA-1). Writes the modern one.
 
+use murka_i18n::t;
 use zeroize::Zeroizing;
 
 use super::pbe::{self, Hash, PbeError, Pbes2};
@@ -24,7 +25,7 @@ const LOCAL_KEY_ID: &str = "1.2.840.113549.1.9.21";
 pub const ITERATIONS: u32 = 10_000;
 
 fn malformed(e: der::DerError) -> ExportError {
-    bad_file(&format!("its PKCS#12 structure is damaged ({e})"))
+    bad_file(&t!(ExportKeyWhyPkcs12Damaged, error = e.to_string()))
 }
 
 fn pbe_error(e: PbeError) -> ExportError {
@@ -32,12 +33,9 @@ fn pbe_error(e: PbeError) -> ExportError {
         PbeError::WrongPassword => wrong_password(),
         PbeError::Unsupported(what) => ExportError::new(
             ErrorKind::UnsupportedKey,
-            format!("this key file is protected with {what}, which MurkaEngine cannot read"),
+            t!(ExportKeyProtectedWith, what = &what),
         )
-        .hint(
-            "hint: convert it on a computer: keytool -importkeystore -srckeystore old.p12 \
-             -destkeystore new.p12 -deststoretype pkcs12",
-        ),
+        .hint(t!(ExportKeyConvertHint, old = "old.p12")),
         PbeError::Malformed(what) => bad_file(&what),
     }
 }
@@ -77,7 +75,7 @@ fn verify_mac(mac_data: &Tlv, password: &str, content: &[u8]) -> Result<(), Expo
         None => 1,
     };
     if iterations == 0 || iterations > 10_000_000 {
-        return Err(bad_file("its MAC iteration count is out of range"));
+        return Err(bad_file(&t!(ExportKeyWhyMacRange)));
     }
     let mut d = digest_info.reader();
     let alg = d
@@ -216,18 +214,16 @@ pub(crate) fn read(file: &[u8], password: &str) -> Result<Vec<StoreEntry>, Expor
     let mut p = pfx.reader();
     let version = p.small_uint("version").map_err(malformed)?;
     if version != 3 {
-        return Err(bad_file(&format!("PKCS#12 version {version}")));
+        return Err(bad_file(&t!(ExportKeyWhyPkcs12Version, version = version)));
     }
     let auth_safe = p.expect(der::SEQUENCE, "authSafe").map_err(malformed)?;
     let mac = p.optional(der::SEQUENCE).map_err(malformed)?;
     let (kind, content) = content_info(&auth_safe).map_err(malformed)?;
     if kind != DATA {
-        return Err(ExportError::new(
-            ErrorKind::UnsupportedKey,
-            "this key file is signed with a public key (PKCS#12 public-key integrity mode), \
-             which MurkaEngine cannot read",
-        )
-        .hint("hint: export the key again with a password from the program that made it"));
+        return Err(
+            ExportError::new(ErrorKind::UnsupportedKey, t!(ExportKeyPublicKeyMode))
+                .hint(t!(ExportKeyPublicKeyModeHint)),
+        );
     }
     let content = octet_string(&content).map_err(malformed)?;
     if let Some(mac) = &mac {

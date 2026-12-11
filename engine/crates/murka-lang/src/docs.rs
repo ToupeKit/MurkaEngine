@@ -10,6 +10,8 @@
 
 use std::collections::HashMap;
 
+use murka_i18n::{Lang, Msg, t, tr};
+
 /// Most hint lines shown under one error (usage, variants, example and notes together).
 pub const MAX_HINT_LINES: usize = 6;
 
@@ -72,6 +74,73 @@ pub struct Doc {
     /// values (a color as three numbers), so the note is shown when a call of a function
     /// with such a parameter has too many arguments.
     pub split: bool,
+}
+
+/// The hint label `usage:` in the process language. Rendered here so that a label and the
+/// indent of the continuation lines under it stay together (`Doc::usage_lines`).
+pub fn usage_label() -> String {
+    t!(DocsLabelUsage)
+}
+
+/// The hint label `example:` in the process language.
+pub fn example_label() -> String {
+    t!(DocsLabelExample)
+}
+
+/// The hint label `note:` in the process language.
+pub fn note_label() -> String {
+    t!(DocsLabelNote)
+}
+
+/// `note: text` with the translated label.
+pub fn note_line(text: &str) -> String {
+    format!("{} {text}", note_label())
+}
+
+/// The catalogue key of a text of the doc `name`: `suffix` is `summary`, `note1`, `note2`,
+/// ... (`docs.math.round.summary`). Two spellings of one name must not make the same
+/// generated `Msg` variant (`create.Text` / `create.text`, `isOnFloor` / `is_on_floor`),
+/// so a part that starts with an uppercase letter is written `cap_` + lowercase letter
+/// (`Text` becomes `cap_text`) and every `_` of the name becomes `_us_`.
+pub fn doc_key(name: &str, suffix: &str) -> String {
+    let mut key = String::from("docs");
+    for part in name.split('.') {
+        key.push('.');
+        let mut chars = part.chars();
+        match chars.next() {
+            Some(c) if c.is_ascii_uppercase() => {
+                key.push_str("cap_");
+                key.push(c.to_ascii_lowercase());
+            }
+            Some(c) => push_key_char(&mut key, c),
+            None => {}
+        }
+        chars.for_each(|c| push_key_char(&mut key, c));
+    }
+    key.push('.');
+    key.push_str(suffix);
+    key
+}
+
+fn push_key_char(key: &mut String, c: char) {
+    if c == '_' {
+        key.push_str("_us_");
+    } else {
+        key.push(c);
+    }
+}
+
+/// The text `suffix` of the doc `name` in the process language; the English constant is
+/// shown for English and when the catalogue has no such key (a doc made after the
+/// catalogue, a test table).
+fn doc_text(name: &str, suffix: &str, english: &'static str) -> String {
+    if murka_i18n::lang() == Lang::En {
+        return english.to_owned();
+    }
+    match Msg::from_key(&doc_key(name, suffix)) {
+        Some(msg) => tr(msg, &[]),
+        None => english.to_owned(),
+    }
 }
 
 impl Doc {
@@ -195,16 +264,34 @@ impl Doc {
         }
     }
 
+    /// [`Doc::summary`] in the process language.
+    pub fn summary_text(&self) -> String {
+        doc_text(self.name, "summary", self.summary)
+    }
+
+    /// Note `index` (0-based) of [`Doc::notes`] in the process language.
+    pub fn note_text(&self, index: usize) -> String {
+        let english = self.notes.get(index).copied().unwrap_or_default();
+        doc_text(self.name, &format!("note{}", index + 1), english)
+    }
+
+    /// [`Doc::notes`] in the process language.
+    pub fn notes_text(&self) -> Vec<String> {
+        (0..self.notes.len()).map(|i| self.note_text(i)).collect()
+    }
+
     /// The last part of the name (`round` for `math.round`).
     pub fn member(&self) -> &'static str {
         self.name.rsplit('.').next().unwrap_or(self.name)
     }
 
     /// The `usage:` hint lines: `usage: <usage>`, then each of [`Doc::more_usage`] lined up
-    /// under it.
+    /// under it (indented by the width of the label, which may be translated).
     pub fn usage_lines(&self) -> Vec<String> {
-        let mut lines = vec![format!("usage: {}", self.usage)];
-        lines.extend(self.more_usage.iter().map(|u| format!("       {u}")));
+        let label = usage_label();
+        let indent = " ".repeat(label.chars().count() + 1);
+        let mut lines = vec![format!("{label} {}", self.usage)];
+        lines.extend(self.more_usage.iter().map(|u| format!("{indent}{u}")));
         lines
     }
 
@@ -267,24 +354,25 @@ fn params_of(usage: &'static str) -> Vec<&'static str> {
 
 /// "4 or 6 arguments", "1, 2 or 4 arguments" (see [`Doc::arg_counts`]).
 pub fn counts_text(counts: &[usize]) -> String {
-    let words: Vec<String> = counts.iter().map(usize::to_string).collect();
-    let text = match words.split_last() {
-        None => "no".to_owned(),
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-    };
-    let plural = counts != [1];
-    format!("{text} {}", if plural { "arguments" } else { "argument" })
+    match counts.split_last() {
+        None => t!(LangCallArgsNone),
+        Some((&last, [])) => t!(LangCallArgsExact, count = last),
+        Some((&last, rest)) => {
+            let words: Vec<String> = rest.iter().map(usize::to_string).collect();
+            t!(LangCallArgsOneOf, list = words.join(", "), last = last)
+        }
+    }
 }
 
 /// "create.Picture() takes 4 or 6 arguments but 5 were given".
 pub fn wrong_count_message(name: &str, counts: &[usize], argc: usize) -> String {
-    let given = if argc == 1 {
-        "1 was given".to_owned()
-    } else {
-        format!("{argc} were given")
-    };
-    format!("{name}() takes {} but {given}", counts_text(counts))
+    let expected = counts_text(counts);
+    t!(
+        LangCallWrongCount,
+        name = name,
+        expected = expected,
+        given = argc
+    )
 }
 
 /// Every documented name, by qualified name. Later tables replace earlier entries of the
@@ -359,11 +447,11 @@ pub fn usage_hints(index: &DocIndex, doc: &Doc) -> Vec<String> {
     if shown.len() == 1 {
         lines.extend(shown[0].usage_lines());
     } else if !shown.is_empty() {
-        lines.push("usage:".to_owned());
+        lines.push(usage_label());
         lines.extend(listed(&shown[..shown.len().min(3)]));
     }
     lines.extend(example_lines(doc.example));
-    lines.extend(doc.notes.iter().map(|n| format!("note: {n}")));
+    lines.extend(doc.notes_text().iter().map(|n| note_line(n)));
     lines.truncate(MAX_HINT_LINES);
     lines
 }
@@ -375,9 +463,9 @@ pub fn example_lines(example: &str) -> Vec<String> {
         return Vec::new();
     }
     if !example.contains('\n') {
-        return vec![format!("example: {example}")];
+        return vec![format!("{} {example}", example_label())];
     }
-    let mut lines = vec!["example:".to_owned()];
+    let mut lines = vec![example_label()];
     lines.extend(example.lines().map(|l| format!("  {l}")));
     lines
 }
@@ -386,7 +474,7 @@ pub fn example_lines(example: &str) -> Vec<String> {
 pub fn mistake_hints(doc: &Doc) -> Vec<String> {
     let mut lines = doc.usage_lines();
     lines.extend(example_lines(doc.example));
-    lines.extend(doc.notes.iter().map(|n| format!("note: {n}")));
+    lines.extend(doc.notes_text().iter().map(|n| note_line(n)));
     lines.truncate(MAX_HINT_LINES);
     lines
 }
@@ -411,7 +499,7 @@ pub fn call_hints(
     for p in wanted {
         let doc = index.get(&format!("param.{p}"));
         if let Some(d) = doc.filter(|d| bad_param.is_some() || d.split) {
-            let note = format!("note: {}", d.summary);
+            let note = note_line(&d.summary_text());
             if !notes.contains(&note) {
                 notes.push(note);
             }
@@ -428,7 +516,14 @@ pub fn call_hints(
 /// Hints for close matches of a misspelled name: the usage of each (with its summary) and
 /// the example of the best one.
 pub fn suggestion_hints(docs: &[&Doc]) -> Vec<String> {
-    match docs {
+    // Spellings of one call (`create.Square` and `create.square`) show their usage once.
+    let mut unique: Vec<&Doc> = Vec::with_capacity(docs.len());
+    for &doc in docs {
+        if !unique.iter().any(|u| u.usage == doc.usage) {
+            unique.push(doc);
+        }
+    }
+    match unique.as_slice() {
         [] => Vec::new(),
         [one] => {
             let mut lines = one.usage_lines();
@@ -437,7 +532,7 @@ pub fn suggestion_hints(docs: &[&Doc]) -> Vec<String> {
             lines
         }
         many => {
-            let mut lines = vec!["usage:".to_owned()];
+            let mut lines = vec![usage_label()];
             lines.extend(listed(&many[..many.len().min(MAX_LISTED_MEMBERS)]));
             lines.extend(example_lines(many[0].example));
             lines.truncate(MAX_HINT_LINES);
@@ -454,7 +549,7 @@ fn listed(docs: &[&Doc]) -> Vec<String> {
             if d.summary.is_empty() {
                 format!("  {}", d.usage)
             } else {
-                format!("  {:width$}  # {}", d.usage, d.summary)
+                format!("  {:width$}  # {}", d.usage, d.summary_text())
             }
         })
         .collect()
@@ -486,13 +581,17 @@ pub fn close_matches<'a>(
 
 /// The hint lines of a wrong smooth change (`docs/engine-api.md` §8).
 pub(crate) fn smooth_hints() -> Vec<String> {
-    [
-        "usage: object.property.smooth = new value, seconds",
-        "example: Button.alpha.smooth = 0, 0.5        # fade out in half a second",
-        "note: for two values the time comes last: Player.xy.smooth = 100, 200, 1",
+    vec![
+        format!(
+            "{} object.property.smooth = new value, seconds",
+            usage_label()
+        ),
+        format!(
+            "{} Button.alpha.smooth = 0, 0.5        # fade out in half a second",
+            example_label()
+        ),
+        note_line(&t!(DocsHintSmoothNote)),
     ]
-    .map(str::to_owned)
-    .to_vec()
 }
 
 /// `'a', 'b' or 'c'`.
@@ -585,5 +684,32 @@ mod tests {
         assert_eq!(close_matches("opacity", names, |c| c == "alpha"), ["alpha"]);
         assert!(close_matches("zzzzzz", names, |_| false).is_empty());
         assert_eq!(quoted_list(&["a", "b", "c"]), "'a', 'b' or 'c'");
+    }
+
+    #[test]
+    fn doc_keys_keep_spellings_apart() {
+        assert_eq!(doc_key("math.round", "summary"), "docs.math.round.summary");
+        assert_eq!(
+            doc_key("create.Text", "note2"),
+            "docs.create.cap_text.note2"
+        );
+        assert_ne!(
+            doc_key("create.text", "summary"),
+            doc_key("create.Text", "summary")
+        );
+        assert_eq!(
+            doc_key("mistake.name.is_on_floor", "summary"),
+            "docs.mistake.name.is_us_on_us_floor.summary"
+        );
+    }
+
+    #[test]
+    fn english_texts_are_the_constants() {
+        let doc = Doc::function("random.int", "random.int(min, max)", "a number", "x");
+        assert_eq!(doc.summary_text(), "a number");
+        let doc = doc.notes(&["one", "two"]);
+        assert_eq!(doc.notes_text(), ["one", "two"]);
+        // No catalogue key for a test table: the English constant is the fallback.
+        assert_eq!(note_line("n"), "note: n");
     }
 }

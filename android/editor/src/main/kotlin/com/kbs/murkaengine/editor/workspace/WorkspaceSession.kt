@@ -1,5 +1,7 @@
 package com.kbs.murkaengine.editor.workspace
 
+import com.kbs.murkaengine.editor.settings.AppLocale
+import com.kbs.murkaengine.editor.util.AppStrings
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -198,7 +200,7 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
     private suspend fun open() {
         val storage = storage
         if (storage == null) {
-            openError = "not in the project list"
+            openError = AppStrings.get(R.string.workspace_not_in_list)
             loading = false
             return
         }
@@ -880,6 +882,7 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
                 .putExtra(PlayerActivity.EXTRA_LOG_FILE, runLog.absolutePath)
                 .putExtra(PlayerActivity.EXTRA_ORIENTATION, orientation.id)
                 .putExtra(PlayerActivity.EXTRA_PHYSICS_DEBUG, physicsDebug)
+                .putExtra(PlayerActivity.EXTRA_LANGUAGE, AppLocale.code)
         } catch (e: Exception) {
             message(Message.RunFailed, e.message ?: e.javaClass.simpleName)
             null

@@ -65,7 +65,7 @@ pub use io::{
     BufferSink, InputSource, LineInput, MemoryLoader, OutputSink, SourceLoader, StdinInput,
     StdoutSink,
 };
-pub use parser::parse;
+pub use parser::{parse, parse_with_aliases};
 pub use project::ProjectIndex;
 pub use resolver::{
     Arity, CallbackParams, CompileEnv, GlobalInfo, HandlerEvent, HostInfo, LiteralArgCheck,

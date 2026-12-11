@@ -11,8 +11,10 @@
 //! mask. Unrotated glyphs are moved onto whole screen pixels, so the bitmaps (rasterized at
 //! the screen's real size by `murka-core`) are drawn texel for pixel and stay sharp.
 //!
-//! A batch is a run of quads with the same texture and the same space (world or screen);
-//! a new batch starts when either changes or a batch is full.
+//! A batch is a run of quads with the same texture, the same space (world or screen) and
+//! the same clip rectangle; a new batch starts when one of them changes or a batch is full.
+//! `PushClip`/`PopClip` (the members of a `Scroll`) become scissor rectangles in
+//! framebuffer pixels, intersected with the game area and with the clips around them.
 
 use murka_core::TextureId;
 use murka_core::draw::{DrawCmd, DrawColor, DrawList, GlyphQuad, Space};
@@ -71,6 +73,9 @@ pub enum TextureKey {
 pub struct Batch {
     pub texture: TextureKey,
     pub space: Space,
+    /// The scissor rectangle (x, y from the bottom, width, height in framebuffer pixels),
+    /// `None` = the game area.
+    pub clip: Option<[i32; 4]>,
     pub first_quad: u32,
     pub quads: u32,
 }
@@ -81,6 +86,8 @@ pub struct Geometry {
     /// Four per quad: top-left, top-right, bottom-right, bottom-left.
     pub vertices: Vec<Vertex>,
     pub batches: Vec<Batch>,
+    /// The clips open while building (innermost last).
+    clips: Vec<[i32; 4]>,
 }
 
 /// The view transform of a space: `ndc = pos * scale + offset`.
@@ -115,6 +122,34 @@ impl Projection {
         let px = self.scale[0] * fit.viewport[2].max(1) as f32 / 2.0;
         let py = self.scale[1] * fit.viewport[3].max(1) as f32 / 2.0;
         px.min(py).max(1e-6)
+    }
+
+    /// A rectangle (left, bottom, right, top in game pixels of this space) as framebuffer
+    /// pixels (x, y from the bottom, width, height), cut to the viewport. Edges round to
+    /// the nearest pixel, like the coverage of a shape's edge.
+    pub fn clip_pixels(&self, rect: [f32; 4], fit: &ViewFit) -> [i32; 4] {
+        let [vx, vy, vw, vh] = fit.viewport;
+        let px = |v: f32, axis: usize| -> f64 {
+            let size = f64::from(fit.viewport[2 + axis].max(1));
+            let ndc = f64::from(v * self.scale[axis] + self.offset[axis]);
+            let base = f64::from(fit.viewport[axis]);
+            base + (ndc + 1.0) / 2.0 * size
+        };
+        let (x0, x1) = (px(rect[0], 0), px(rect[2], 0));
+        let (y0, y1) = (px(rect[1], 1), px(rect[3], 1));
+        let to_i = |v: f64| {
+            if v.is_finite() {
+                v.round()
+                    .clamp(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32
+            } else {
+                0
+            }
+        };
+        let left = to_i(x0.min(x1)).max(vx);
+        let bottom = to_i(y0.min(y1)).max(vy);
+        let right = to_i(x0.max(x1)).min(vx.saturating_add(vw));
+        let top = to_i(y0.max(y1)).min(vy.saturating_add(vh));
+        [left, bottom, (right - left).max(0), (top - bottom).max(0)]
     }
 
     /// Moves `p` (game pixels of this space) to the nearest corner of a real pixel.
@@ -185,6 +220,21 @@ impl Geometry {
                 Space::World => (world_pad, &world),
                 Space::Screen => (screen_pad, &screen),
             };
+            match &item.cmd {
+                DrawCmd::PushClip { rect } => {
+                    let mut r = projection.clip_pixels(*rect, fit);
+                    if let Some(outer) = g.clips.last() {
+                        r = intersect_pixels(r, *outer);
+                    }
+                    g.clips.push(r);
+                    continue;
+                }
+                DrawCmd::PopClip => {
+                    g.clips.pop();
+                    continue;
+                }
+                _ => {}
+            }
             if let DrawCmd::Text {
                 center,
                 rotation,
@@ -261,6 +311,10 @@ impl Geometry {
         if !(hx > 0.0 && hy > 0.0 && hx.is_finite() && hy.is_finite()) || q.color[3] == 0 {
             return;
         }
+        // Nothing of it can show through an empty clip.
+        if self.clips.last().is_some_and(|c| c[2] == 0 || c[3] == 0) {
+            return;
+        }
         let pad = if q.radius < 0.0 { 0.0 } else { pad };
         let radius = if q.radius < 0.0 {
             -1.0
@@ -286,15 +340,20 @@ impl Geometry {
             });
         }
         let quad_index = (self.vertices.len() / 4 - 1) as u32;
+        let clip = self.clips.last().copied();
         match self.batches.last_mut() {
             Some(b)
-                if b.texture == texture && b.space == space && b.quads < MAX_QUADS_PER_BATCH =>
+                if b.texture == texture
+                    && b.space == space
+                    && b.clip == clip
+                    && b.quads < MAX_QUADS_PER_BATCH =>
             {
                 b.quads += 1;
             }
             _ => self.batches.push(Batch {
                 texture,
                 space,
+                clip,
                 first_quad: quad_index,
                 quads: 1,
             }),
@@ -309,6 +368,15 @@ impl Geometry {
         }
         out
     }
+}
+
+/// `a` ∩ `b` of two pixel rectangles (x, y, width, height).
+fn intersect_pixels(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
+    let left = a[0].max(b[0]);
+    let bottom = a[1].max(b[1]);
+    let right = (a[0].saturating_add(a[2])).min(b[0].saturating_add(b[2]));
+    let top = (a[1].saturating_add(a[3])).min(b[1].saturating_add(b[3]));
+    [left, bottom, (right - left).max(0), (top - bottom).max(0)]
 }
 
 const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -377,8 +445,8 @@ fn quad_of(cmd: &DrawCmd, has_texture: &impl Fn(TextureId) -> bool) -> Option<(T
                 },
             )
         }
-        // Drawn glyph by glyph (`Geometry::push_text`).
-        DrawCmd::Text { .. } => return None,
+        // Drawn glyph by glyph (`Geometry::push_text`); clips are no quads.
+        DrawCmd::Text { .. } | DrawCmd::PushClip { .. } | DrawCmd::PopClip => return None,
         DrawCmd::Line {
             from,
             to,
@@ -621,6 +689,7 @@ mod tests {
             vec![Batch {
                 texture: TextureKey::Glyphs(TextureId(7)),
                 space: Space::Screen,
+                clip: None,
                 first_quad: 0,
                 quads: 2,
             }]
@@ -714,5 +783,97 @@ mod tests {
             a: 0.5,
         };
         assert_eq!(premultiplied(c), [128, 64, 0, 128]);
+    }
+
+    fn clip(space: Space, rect: [f32; 4]) -> DrawItem {
+        DrawItem {
+            space,
+            node: None,
+            cmd: DrawCmd::PushClip { rect },
+        }
+    }
+
+    fn pop(space: Space) -> DrawItem {
+        DrawItem {
+            space,
+            node: None,
+            cmd: DrawCmd::PopClip,
+        }
+    }
+
+    #[test]
+    fn clips_break_batches_and_become_scissors() {
+        // 100 game pixels on 100 real ones, origin at the center.
+        let l = list(vec![
+            rect(Space::World, [0.0, 0.0]),
+            clip(Space::World, [-10.0, -20.0, 30.0, 40.0]),
+            rect(Space::World, [0.0, 0.0]),
+            rect(Space::World, [1.0, 0.0]),
+            // Nested: intersected with the outer clip.
+            clip(Space::World, [0.0, 0.0, 100.0, 100.0]),
+            rect(Space::World, [0.0, 0.0]),
+            pop(Space::World),
+            pop(Space::World),
+            rect(Space::World, [0.0, 0.0]),
+        ]);
+        let g = Geometry::build(&l, &fit100(), |_| true);
+        let clips: Vec<_> = g.batches.iter().map(|b| (b.clip, b.quads)).collect();
+        assert_eq!(
+            clips,
+            vec![
+                (None, 1),
+                (Some([40, 30, 40, 60]), 2),
+                (Some([50, 50, 30, 40]), 1),
+                (None, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn clips_follow_the_camera_and_the_viewport() {
+        let mut l = list(vec![
+            clip(Space::World, [-50.0, -50.0, 0.0, 0.0]),
+            rect(Space::World, [0.0, 0.0]),
+            pop(Space::World),
+            clip(Space::Screen, [-50.0, -50.0, 0.0, 0.0]),
+            rect(Space::Screen, [0.0, 0.0]),
+            pop(Space::Screen),
+            // Larger than the game area: cut to it.
+            clip(Space::Screen, [-500.0, -500.0, 500.0, 500.0]),
+            rect(Space::Screen, [0.0, 0.0]),
+            pop(Space::Screen),
+        ]);
+        l.camera = CameraView {
+            x: -25.0,
+            y: 0.0,
+            zoom: 2.0,
+        };
+        // A letterboxed area: 100×100 game pixels drawn at 200×200 from (50, 0).
+        let fit = view::fit([100, 100], [300, 200], Stretch::Keep);
+        assert_eq!(fit.viewport, [50, 0, 200, 200]);
+        let g = Geometry::build(&l, &fit, |_| true);
+        let clips: Vec<_> = g.batches.iter().map(|b| b.clip).collect();
+        assert_eq!(
+            clips,
+            vec![
+                // World: x -50..0 seen from -25 at zoom 2 is -50..+50 screen game pixels.
+                Some([50, -100 + 100, 200, 100]),
+                Some([50, 0, 100, 100]),
+                Some([50, 0, 200, 200]),
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_is_drawn_through_an_empty_clip() {
+        let l = list(vec![
+            clip(Space::World, [10.0, 10.0, 10.0, 20.0]),
+            rect(Space::World, [0.0, 0.0]),
+            pop(Space::World),
+            rect(Space::World, [0.0, 0.0]),
+        ]);
+        let g = Geometry::build(&l, &fit100(), |_| true);
+        assert_eq!(g.batches.len(), 1);
+        assert_eq!(g.batches[0].clip, None);
     }
 }

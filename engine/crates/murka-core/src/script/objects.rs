@@ -8,14 +8,16 @@
 //! stored and clamped by the class registry ([`crate::classdb`]); this file only converts
 //! between script values and registry values.
 
+use murka_i18n::{Msg, t};
 use murka_lang::{
     LockType, NativeClassDesc, NativeClassId, NativeHandle, NativeHooks, NativeOp, NativeRef,
     RuntimeError, Value, Vm,
 };
 
 use super::values::{
-    arg_number, arg_text, check_color_range, check_not_drawing, check_range, destroyed, err,
-    finite, number, out_of_range, to_property_data,
+    arg_number, arg_text, check_color_range, check_not_drawing, check_not_drawing_changing,
+    check_not_drawing_with, check_range, destroyed, err, finite, number, out_of_range,
+    to_property_data,
 };
 use super::{EventData, NativeIds, ObjEntry, TweenTarget, modules};
 use crate::classdb::{ClassRegistry, PropValue};
@@ -45,7 +47,7 @@ pub(crate) const PART_COLLISION: u32 = 9;
 pub(crate) fn ids(w: &World) -> Result<NativeIds, RuntimeError> {
     w.script
         .ids
-        .ok_or_else(|| err("internal error: the engine classes are not registered"))
+        .ok_or_else(|| err(t!(CoreInternalClassesNotRegistered)))
 }
 
 pub(crate) fn handle(id: NodeId) -> NativeHandle {
@@ -67,7 +69,11 @@ pub(crate) fn node_of_value(vm: &Vm<World>, w: &World, v: Value) -> Option<NodeI
     let ids = w.script.ids?;
     let r = vm.native_ref(v)?;
     let is_node = r.part.is_none()
-        && (r.class == ids.game_object || r.class == ids.text || r.class == ids.camera);
+        && (r.class == ids.game_object
+            || r.class == ids.text
+            || r.class == ids.camera
+            || r.class == ids.scroll
+            || r.class == ids.joystick);
     is_node.then(|| NodeId::from_bits(r.handle.0))
 }
 
@@ -85,6 +91,8 @@ pub(crate) fn native_class_of(w: &World, id: NodeId) -> Option<NativeClassId> {
         ClassRegistry::GAME_OBJECT => Some(ids.game_object),
         ClassRegistry::TEXT => Some(ids.text),
         ClassRegistry::CAMERA => Some(ids.camera),
+        ClassRegistry::SCROLL => Some(ids.scroll),
+        ClassRegistry::JOYSTICK => Some(ids.joystick),
         _ => None,
     }
 }
@@ -106,7 +114,7 @@ pub(crate) fn object_value(
     if !w.tree.is_alive(id) {
         return Err(destroyed(w, id));
     }
-    let class = native_class_of(w, id).ok_or_else(|| err("this node is not an object"))?;
+    let class = native_class_of(w, id).ok_or_else(|| err(t!(CoreObjectNotAnObject)))?;
     let value = vm.new_native_object(class, handle(id))?;
     register_object(vm, w, id, value);
     Ok(value)
@@ -138,14 +146,25 @@ fn prop_value(vm: &mut Vm<World>, value: PropValue) -> Result<Value, RuntimeErro
             Value::Float(c.a),
         ]),
         PropValue::Res(p) => vm.new_string(p.as_str().to_owned())?,
+        PropValue::Names(names) => {
+            let mut items = Vec::with_capacity(names.len());
+            for n in names {
+                items.push(vm.new_string(n)?);
+            }
+            vm.new_list(items)
+        }
     })
 }
 
 fn property_error(w: &World, id: NodeId, name: &str, e: PropertyError) -> RuntimeError {
     match e {
         PropertyError::NotAlive => destroyed(w, id),
-        PropertyError::Unknown(_) => err(format!("{} has no property '{name}'", class_name(w, id))),
-        PropertyError::ReadOnly(_) => err(format!("'{name}' cannot be changed")),
+        PropertyError::Unknown(_) => err(t!(
+            CoreObjectNoProperty,
+            class = class_name(w, id),
+            name = name
+        )),
+        PropertyError::ReadOnly(_) => err(t!(CoreObjectReadOnly, name = name)),
         PropertyError::Type(m) => {
             err(m).with_hints(super::docs::property_hints(class_name(w, id), name))
         }
@@ -243,12 +262,21 @@ fn get_node_prop(
             )));
         }
         "isTouching" => return vm.new_native_part(ids.is_touching, r, PART_TOUCHING),
+        "objects" => return super::scroll::get_objects(vm, w, id),
+        "knob" => return super::joystick::part(vm, w, r, "knob"),
+        "direction" if super::joystick::is_joystick(w, id) => {
+            return super::joystick::part(vm, w, r, "direction");
+        }
+        "scroll" => return vm.new_native_part(ids.scroll_position, r, super::scroll::PART_SCROLL),
         _ => {}
     }
-    let value = w
-        .tree
-        .property(id, name)
-        .ok_or_else(|| err(format!("{} has no property '{name}'", class_name(w, id))))?;
+    let value = w.tree.property(id, name).ok_or_else(|| {
+        err(t!(
+            CoreObjectNoProperty,
+            class = class_name(w, id),
+            name = name
+        ))
+    })?;
     prop_value(vm, value)
 }
 
@@ -259,7 +287,7 @@ fn set_node_prop(
     name: &str,
     v: Value,
 ) -> Result<(), RuntimeError> {
-    check_not_drawing(w, &format!("changing '{name}'"))?;
+    check_not_drawing_changing(w, &format!("'{name}'"))?;
     let id = node_of(w, r)?;
     match name {
         "color" => {
@@ -277,7 +305,7 @@ fn set_node_prop(
                 .tree
                 .get_mut(id)
                 .and_then(|n| n.kind.object_mut())
-                .ok_or_else(|| err("only objects have a texture"))?;
+                .ok_or_else(|| err(t!(CoreObjectOnlyTexture)))?;
             if object.texture != path {
                 object.texture_id = None;
                 object.texture_size = None;
@@ -289,17 +317,20 @@ fn set_node_prop(
             w.resolve_texture(id).map_err(err)?;
         }
         "collision" => {
+            if let Some(e) = super::joystick::body_problem(w, id, "collision") {
+                return Err(e);
+            }
             let path = collision_arg(vm, w, v)?;
             let object = w
                 .tree
                 .get_mut(id)
                 .and_then(|n| n.kind.object_mut())
-                .ok_or_else(|| err("only objects have a collision"))?;
+                .ok_or_else(|| err(t!(CoreObjectOnlyCollision)))?;
             object.set_collision(path);
-            w.resolve_collision(id).map_err(|m| {
-                err(m).with_hints([super::super::collision::store::FIX_NOTE.to_owned()])
-            })?;
+            w.resolve_collision(id)
+                .map_err(|m| err(m).with_hints([super::super::collision::store::fix_note()]))?;
         }
+        "objects" => super::scroll::set_objects(vm, w, id, v)?,
         "font" => {
             let path = font_arg(vm, w, v)?;
             match w.tree.get_mut(id).map(|n| &mut n.kind) {
@@ -310,11 +341,8 @@ fn set_node_prop(
                     t.font = path;
                 }
                 _ => {
-                    return Err(err(format!(
-                        "{} has no font: only Text objects have one",
-                        class_name(w, id)
-                    ))
-                    .with_hints(super::docs::doc_hints("Text.font")));
+                    return Err(err(t!(CoreObjectNoFont, class = class_name(w, id)))
+                        .with_hints(super::docs::doc_hints("Text.font")));
                 }
             }
             // `load.font` loaded the file already, so this only measures.
@@ -327,13 +355,29 @@ fn set_node_prop(
                 "text" if !v.is_nil() => DataValue::Str(vm.str_value(w, v)?),
                 _ => to_property_data(vm, v).map_err(err)?,
             };
+            if name == "type" {
+                if let Some(e) = super::joystick::type_problem(w, id, &data) {
+                    return Err(e);
+                }
+            }
             check_property_range(w, id, name, &data)?;
+            if name == "type" && data != DataValue::Nil {
+                if let Some(e) = super::scroll::body_problem(w, id) {
+                    return Err(e);
+                }
+            }
+            // `Camera` is the camera (`docs/m15.1.md` §5.1); only the camera node keeps it.
+            if let ("name", DataValue::Str(new)) = (name, &data) {
+                if !matches!(w.tree.get(id).map(|n| &n.kind), Some(NodeKind::Camera(_))) {
+                    super::shake::check_object_name(new)?;
+                }
+            }
             w.tree
                 .set_property(&w.registry, id, name, &data)
                 .map_err(|e| {
                     let e = property_error(w, id, name, e);
                     if name == "text" && v.is_nil() {
-                        e.with_hints([EMPTY_TEXT_NOTE.to_owned()])
+                        e.with_hints([empty_text_note()])
                     } else {
                         e
                     }
@@ -344,6 +388,12 @@ fn set_node_prop(
                 // error.
                 let _ = w.resolve_text(id);
             }
+            if name == "name" {
+                // A scroll's `objects` may name it now (or no longer).
+                let _ = w.scroll.take_problems();
+                w.join_scrolls(id);
+                super::scroll::joined(w)?;
+            }
         }
     }
     cancel_tweens(vm, w, id, name);
@@ -351,7 +401,9 @@ fn set_node_prop(
 }
 
 /// Under a `nil` text (`T.text = nil`, `create.Text(..., nil)`).
-pub(crate) const EMPTY_TEXT_NOTE: &str = "note: nil is no text: write \"\" for an empty text";
+pub(crate) fn empty_text_note() -> String {
+    t!(CoreObjectNoteNilText)
+}
 
 /// A number out of the range of property `name` (see [`check_range`]), with its usage.
 pub(crate) fn check_property_range(
@@ -377,7 +429,7 @@ fn color_info(w: &World, id: NodeId) -> Result<crate::classdb::PropertyInfo, Run
     w.registry
         .property(class, "color")
         .map(|(_, info)| info.clone())
-        .ok_or_else(|| err(format!("{} has no color", class_name(w, id))))
+        .ok_or_else(|| err(t!(CoreObjectNoColor, class = class_name(w, id))))
 }
 
 // ---- parts -------------------------------------------------------------------------------
@@ -399,14 +451,10 @@ fn part_node(
 /// `load.texture(...).scale` / `load.collision(...).flipX`: a value, not an object's part.
 fn not_on_object(full: &str) -> RuntimeError {
     if full.starts_with("collision.") {
-        err(format!(
-            "this collision is not on an object; use obj.{full} to change an object's collision"
-        ))
-        .with_hints(super::docs::doc_hints("Collision.flipX"))
+        err(t!(CoreObjectCollisionNotOnObject, full = full))
+            .with_hints(super::docs::doc_hints("Collision.flipX"))
     } else {
-        err(format!(
-            "this picture is not on an object; use obj.{full} to change how an object shows it"
-        ))
+        err(t!(CoreObjectPictureNotOnObject, full = full))
     }
 }
 
@@ -424,10 +472,17 @@ fn get_part_prop(
         let camera = NodeKind::Camera(Default::default());
         return prop_value(vm, camera.get(full).unwrap_or(PropValue::Nil));
     };
-    let value = w
-        .tree
-        .property(id, full)
-        .ok_or_else(|| err(format!("{} has no property '{full}'", class_name(w, id))))?;
+    if full.starts_with("scroll.") {
+        // The range follows the members (also ones changed on the lines just before).
+        w.update_scroll_range(id);
+    }
+    let value = w.tree.property(id, full).ok_or_else(|| {
+        err(t!(
+            CoreObjectNoProperty,
+            class = class_name(w, id),
+            name = full
+        ))
+    })?;
     prop_value(vm, value)
 }
 
@@ -441,10 +496,15 @@ fn set_part_prop(
     if r.part.is_none() {
         return Err(not_on_object(full));
     }
-    check_not_drawing(w, &format!("changing '{full}'"))?;
+    check_not_drawing_changing(w, &format!("'{full}'"))?;
     let Some(id) = part_node(vm, w, r, true)? else {
-        return Err(err("there is no scene to put a camera in"));
+        return Err(err(t!(CoreObjectNoSceneCamera)));
     };
+    if full.starts_with("body.") || full.starts_with("groundCheck.") {
+        if let Some(e) = super::joystick::body_problem(w, id, full) {
+            return Err(e);
+        }
+    }
     let data = to_property_data(vm, v).map_err(err)?;
     if full == "body.shape" && data == DataValue::Str("collision".to_owned()) {
         let has_file = w
@@ -454,17 +514,18 @@ fn set_part_prop(
             .is_some_and(|o| o.collision.is_some());
         if !has_file {
             let name = w.tree.name_any(id).unwrap_or("obj").to_owned();
-            return Err(err(format!(
-                "{name} has no collision file; set it first: {name}.collision = \
-                 load.collision(\"cat.mcol\")"
-            ))
-            .with_hints(super::docs::doc_hints("GameObject.collision")));
+            return Err(err(t!(CoreObjectNoCollisionFile, name = name))
+                .with_hints(super::docs::doc_hints("GameObject.collision")));
         }
     }
     check_property_range(w, id, full, &data)?;
     w.tree
         .set_property(&w.registry, id, full, &data)
         .map_err(|e| property_error(w, id, full, e))?;
+    if full.starts_with("scroll.") {
+        // Kept inside the range at once, so a read on the next line agrees.
+        w.update_scroll_range(id);
+    }
     cancel_tweens(vm, w, id, full);
     Ok(())
 }
@@ -491,13 +552,17 @@ fn color_of(w: &World, r: NativeRef) -> Result<Color, RuntimeError> {
             .get(id)
             .and_then(|n| n.kind.object())
             .map(|o| o.color)
-            .ok_or_else(|| err("this object has no color"));
+            .ok_or_else(|| err(t!(CoreObjectNoColorHere)));
+    }
+    if r.part == Some(super::joystick::PART_KNOB_COLOR) {
+        let id = node_of(w, r)?;
+        return super::joystick::knob_color_of(w, id).ok_or_else(|| err(t!(CoreObjectNoColorHere)));
     }
     w.script
         .colors
         .get(r.handle.0)
         .copied()
-        .ok_or_else(|| err("internal error: the color was freed"))
+        .ok_or_else(|| err(t!(CoreInternalColorFreed)))
 }
 
 /// A color from a script value: a color value, `[r, g, b]`, `[r, g, b, a]` or `"#hex"`.
@@ -509,11 +574,7 @@ pub(crate) fn to_color(vm: &Vm<World>, w: &World, v: Value) -> Result<Color, Run
         }
     }
     if let Some(s) = vm.as_str(v) {
-        return Color::from_hex(s).ok_or_else(|| {
-            err(format!(
-                "'{s}' is not a color (use \"#rgb\", \"#rrggbb\" or \"#rrggbbaa\")"
-            ))
-        });
+        return Color::from_hex(s).ok_or_else(|| err(t!(CoreValueNotAColor, text = s)));
     }
     if vm.list_items(v).is_some() {
         let data = to_property_data(vm, v).map_err(err)?;
@@ -521,11 +582,7 @@ pub(crate) fn to_color(vm: &Vm<World>, w: &World, v: Value) -> Result<Color, Run
         check_color_range(w, "color", &c)?;
         return Ok(c.clamped());
     }
-    Err(err(format!(
-        "a color is 3 or 4 numbers (r, g, b, alpha), a text \"#rrggbb\", RGB(...) or \
-         RGBA(...); got {}",
-        vm.type_name(v)
-    )))
+    Err(err(t!(CoreColorNotAColorValue, found = vm.type_name(v))))
 }
 
 /// Argument `i` of an engine function as a color: a value that cannot be a color names
@@ -543,7 +600,11 @@ pub(crate) fn arg_color(
     match to_color(vm, w, v) {
         Ok(c) => Ok(c),
         Err(e) if colorish => Err(e.with_usage()),
-        Err(_) => Err(RuntimeError::bad_argument(i, "a color", vm.type_name(v))),
+        Err(_) => Err(RuntimeError::bad_argument(
+            i,
+            &t!(CoreArgColor),
+            vm.type_name(v),
+        )),
     }
 }
 
@@ -607,27 +668,14 @@ fn object_nil_hint(w: &World, _: NativeClassId, h: NativeHandle, name: &str) -> 
     // the `texture` line).
     if object.is_empty() {
         return match name {
-            "texture" => Some(
-                "this object has no texture yet: set texture = load.texture(...) on a line \
-                 above"
-                    .to_owned(),
-            ),
-            "collision" => Some(
-                "this object has no collision file yet: set collision = \
-                 load.collision(\"collisions/cat.mcol\") on a line above"
-                    .to_owned(),
-            ),
+            "texture" => Some(t!(CoreObjectNilTextureYet)),
+            "collision" => Some(t!(CoreObjectNilCollisionYet)),
             _ => None,
         };
     }
     match name {
-        "texture" => Some(format!(
-            "object '{object}' has no texture: set {object}.texture = load.texture(...) first"
-        )),
-        "collision" => Some(format!(
-            "{object} has no collision file, so {object}.collision is nil: set \
-             {object}.collision = load.collision(\"collisions/cat.mcol\") first"
-        )),
+        "texture" => Some(t!(CoreObjectNilTexture, name = object)),
+        "collision" => Some(t!(CoreObjectNilCollision, name = object)),
         _ => None,
     }
 }
@@ -635,18 +683,14 @@ fn object_nil_hint(w: &World, _: NativeClassId, h: NativeHandle, name: &str) -> 
 /// `event.touch.x` when the event has no finger, `event.other.x` without another object.
 fn event_nil_hint(w: &World, _: NativeClassId, h: NativeHandle, name: &str) -> Option<String> {
     let data = w.script.events.get(h.0)?;
-    let kind = data
-        .kind
-        .map(|k| format!(" (a '{k}' event)"))
-        .unwrap_or_default();
-    Some(match name {
-        "touch" | "x" | "y" | "id" => format!(
-            "event.{name} is nil: this event{kind} has no finger; check it with: if \
-             event.touch != nil then"
-        ),
-        "other" => "event.other is nil: only a collision has another object".to_owned(),
-        "object" => "event.object is nil: the object is gone (destroyed)".to_owned(),
-        "key" => format!("event.key is nil: this event{kind} is not a key"),
+    let kind = data.kind;
+    Some(match (name, kind) {
+        ("touch" | "x" | "y" | "id", None) => t!(CoreEventNilTouch, name = name),
+        ("touch" | "x" | "y" | "id", Some(k)) => t!(CoreEventNilTouchKind, name = name, kind = k),
+        ("other", _) => t!(CoreEventNilOther),
+        ("object", _) => t!(CoreEventNilObject),
+        ("key", None) => t!(CoreEventNilKey),
+        ("key", Some(k)) => t!(CoreEventNilKeyKind, kind = k),
         _ => return None,
     })
 }
@@ -675,18 +719,19 @@ fn set_channel(
     let n = number(vm, v, &format!("color.{}", names[i]))?;
     let max = if i == 3 { 100.0 } else { 255.0 };
     if w.script.strict_ranges && !(0.0..=max).contains(&n) {
-        return Err(
-            out_of_range(&format!("color.{}", names[i]), &format!("0 to {max}"), n).with_hints(
-                vec![
-                    format!("usage: obj.color.{} = 0 to {max}", names[i]),
-                    format!(
-                        "example: Player.color.{} = {}",
-                        names[i],
-                        if i == 3 { 50 } else { 200 }
-                    ),
-                ],
+        return Err(out_of_range(
+            &format!("color.{}", names[i]),
+            &t!(CoreRangeBetween, min = 0, max = max),
+            n,
+        )
+        .with_hints(vec![
+            t!(CoreColorUsageChannel, channel = names[i], max = max),
+            t!(
+                CoreColorExampleChannel,
+                channel = names[i],
+                example = if i == 3 { 50 } else { 200 }
             ),
-        );
+        ]));
     }
     let mut c = color_of(w, r)?;
     match i {
@@ -697,12 +742,17 @@ fn set_channel(
     }
     let c = c.clamped();
     if r.part == Some(PART_COLOR) {
-        check_not_drawing(w, "changing a color")?;
+        check_not_drawing_with(w, Msg::CoreDrawColorNotAllowed)?;
         let id = node_of(w, r)?;
         if let Some(o) = w.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
             o.color = c;
         }
         cancel_tweens(vm, w, id, "color");
+    } else if r.part == Some(super::joystick::PART_KNOB_COLOR) {
+        check_not_drawing_with(w, Msg::CoreDrawColorNotAllowed)?;
+        let id = node_of(w, r)?;
+        super::joystick::set_knob_color(w, id, c);
+        cancel_tweens(vm, w, id, "knob.color");
     } else if let Some(slot) = w.script.colors.get_mut(r.handle.0) {
         *slot = c;
     }
@@ -772,13 +822,11 @@ pub(crate) fn texture_arg(
         };
     }
     if vm.as_str(v).is_some() {
-        return Err(err(
-            "texture needs a picture: write texture = load.texture(\"path/file.png\")",
-        ));
+        return Err(err(t!(CorePictureNeedsPicture)));
     }
-    Err(err(format!(
-        "texture needs load.texture(...), got {}",
-        vm.type_name(v)
+    Err(err(t!(
+        CorePictureNeedsTextureValue,
+        found = vm.type_name(v)
     )))
 }
 
@@ -852,24 +900,12 @@ fn collision_arg(vm: &Vm<World>, w: &World, v: Value) -> Result<Option<ResPath>,
         return collision_path(w, r);
     }
     if let Some(text) = vm.as_str(v) {
-        return Err(err(format!(
-            "collision needs a value from load.collision: write Cat.collision = \
-             load.collision(\"{text}\")"
-        ))
-        .with_hints(hints()));
+        return Err(err(t!(CoreCollisionNeedsValue, text = text)).with_hints(hints()));
     }
     if vm.native_ref(v).is_some_and(|r| r.class == ids.texture) {
-        return Err(err(
-            "a picture is not a collision; an object with a picture already collides by its \
-             outline (body.shape \"auto\")",
-        )
-        .with_hints(hints()));
+        return Err(err(t!(CoreCollisionPictureNotCollision)).with_hints(hints()));
     }
-    Err(err(format!(
-        "collision needs load.collision(...), got {}",
-        vm.type_name(v)
-    ))
-    .with_hints(hints()))
+    Err(err(t!(CoreCollisionNeedsLoad, found = vm.type_name(v))).with_hints(hints()))
 }
 
 /// `collision.path`.
@@ -954,39 +990,17 @@ fn font_arg(vm: &Vm<World>, w: &World, v: Value) -> Result<Option<ResPath>, Runt
             .fonts
             .get(usize::try_from(r.handle.0).unwrap_or(usize::MAX))
             .cloned()),
-        None if vm.as_str(v).is_some() => Err(err(
-            "font needs a loaded font, not a file name: write font = load.font(\"fonts/my.ttf\")",
-        )
-        .with_hints(super::docs::doc_hints("Text.font"))),
-        None => Err(err(format!(
-            "font needs load.font(...), got {}",
-            vm.type_name(v)
-        ))
-        .with_hints(super::docs::doc_hints("Text.font"))),
+        None if vm.as_str(v).is_some() => {
+            Err(err(t!(CoreFontNeedsLoaded)).with_hints(super::docs::doc_hints("Text.font")))
+        }
+        None => Err(err(t!(CoreFontNeedsLoad, found = vm.type_name(v)))
+            .with_hints(super::docs::doc_hints("Text.font"))),
     }
 }
 
 // ---- events ------------------------------------------------------------------------------
 
-/// The hidden `event` value of a handler (`engine-api.md` §7.1).
-pub(crate) fn new_event(
-    vm: &mut Vm<World>,
-    w: &mut World,
-    object: Option<NodeId>,
-    touch: Option<Finger>,
-) -> Result<Value, RuntimeError> {
-    new_event_with(
-        vm,
-        w,
-        EventData {
-            object,
-            touch,
-            ..EventData::default()
-        },
-    )
-}
-
-/// An event value with everything set (`input(event)` events).
+/// The hidden `event` value of a handler (`engine-api.md` §7.1) or of `input(event)`.
 pub(crate) fn new_event_with(
     vm: &mut Vm<World>,
     w: &mut World,
@@ -1013,7 +1027,7 @@ fn touch_field(w: &World, r: NativeRef, field: &str) -> Result<Value, RuntimeErr
         .script
         .touches
         .get(r.handle.0)
-        .ok_or_else(|| err("internal error: a finger value is gone"))?;
+        .ok_or_else(|| err(t!(CoreInternalFingerGone)))?;
     Ok(match field {
         "x" => Value::Float(f.x),
         "y" => Value::Float(f.y),
@@ -1075,30 +1089,35 @@ fn construct_node(
     let ids = ids(w)?;
     let (registry_class, name) = if class == ids.text {
         (ClassRegistry::TEXT, "Text")
+    } else if class == ids.scroll {
+        (ClassRegistry::SCROLL, "Scroll")
+    } else if class == ids.joystick {
+        (ClassRegistry::JOYSTICK, "Joystick")
     } else if class == ids.game_object {
         (ClassRegistry::GAME_OBJECT, "GameObject")
     } else {
-        return Err(err("internal error: unknown engine class"));
+        return Err(err(t!(CoreInternalUnknownEngineClass)));
     };
     if !args.is_empty() {
-        return Err(err(format!(
-            "{name}() takes no values; use create.Square(...) or create.class.X(...)"
-        )));
+        return Err(err(t!(CoreObjectTakesNoValues, name = name)));
     }
     if let Some(id) = w.script.adopt.take() {
         let node_class = w.tree.get(id).map(|n| n.class());
         if node_class != Some(registry_class) {
             let found = node_class.map_or("?", |c| w.registry.class(c).name);
             let node = w.tree.name_any(id).unwrap_or("?").to_owned();
-            return Err(err(format!(
-                "the script class of '{node}' extends {name}, but the node is a {found}"
+            return Err(err(t!(
+                CoreObjectScriptClassMismatch,
+                node = node,
+                name = name,
+                found = found
             )));
         }
         return Ok(handle(id));
     }
-    check_not_drawing(w, "creating an object")?;
-    let kind = NodeKind::for_class(registry_class)
-        .ok_or_else(|| err("internal error: not a node class"))?;
+    check_not_drawing_with(w, Msg::CoreDrawCreatingNotAllowed)?;
+    let kind =
+        NodeKind::for_class(registry_class).ok_or_else(|| err(t!(CoreInternalNotNodeClass)))?;
     let id = w.tree.create("", kind).map_err(|e| err(e.to_string()))?;
     let _ = vm;
     Ok(handle(id))
@@ -1131,7 +1150,7 @@ fn finalize_node(w: &mut World, _: NativeClassId, h: NativeHandle) {
 fn receiver(vm: &Vm<World>, args: &[Value]) -> Result<NativeRef, RuntimeError> {
     args.first()
         .and_then(|&v| vm.native_ref(v))
-        .ok_or_else(|| err("internal error: no object"))
+        .ok_or_else(|| err(t!(CoreInternalNoObject)))
 }
 
 /// `obj.move(dx, dy)` (`engine-api.md` §10.4): with collisions for dynamic and kinematic
@@ -1159,23 +1178,27 @@ fn object_jump(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Valu
         Ok(()) => Ok(Value::Nil),
         Err(JumpError::NotDynamic) => {
             let name = w.tree.get(id).map_or("?", |n| n.name()).to_owned();
-            let what = match w
+            // Joysticks, scrolls and their members never have a body: `type = dynamic` is
+            // not the way out.
+            if super::joystick::is_joystick(w, id) {
+                return Err(err(t!(CoreJoystickNoJump, name = name))
+                    .with_hints(super::docs::doc_hints("Joystick.type")));
+            }
+            if let Some(e) = super::scroll::body_problem(w, id) {
+                return Err(e);
+            }
+            let message = match w
                 .tree
                 .get(id)
                 .and_then(|n| n.kind.object())
                 .and_then(|o| o.body_type)
             {
-                Some(t) => format!("it is {}", t.as_str()),
-                None => "it has no physics (type is nil)".to_owned(),
+                Some(t) => t!(CoreObjectJumpNotDynamic, name = name, kind = t.as_str()),
+                None => t!(CoreObjectJumpNotDynamicNil, name = name),
             };
-            Err(err(format!(
-                "jump works only on dynamic objects, and '{name}' is not: {what}"
-            ))
-            .with_hints([
-                format!(
-                    "note: write {name}.type = dynamic first (inside its class: type = dynamic)"
-                ),
-                "example: Player.type = dynamic".to_owned(),
+            Err(err(message).with_hints([
+                t!(CoreObjectNoteJumpDynamic, name = name),
+                t!(CoreObjectExampleJump),
             ]))
         }
     }
@@ -1214,15 +1237,17 @@ fn touching_call(
 ) -> Result<Value, RuntimeError> {
     let usage = || {
         vec![
-            "usage: obj.isTouching(name)".to_owned(),
-            "example: if Player.isTouching(\"Spikes\") then scene.reload end".to_owned(),
-            "note: by class: obj.isTouching.class(\"Platform\")".to_owned(),
+            t!(CoreTouchingUsage),
+            t!(CoreTouchingExample),
+            t!(CoreTouchingNoteClass),
         ]
     };
     let [arg] = args else {
-        return Err(err(format!(
-            "isTouching() takes 1 argument but {} were given",
-            args.len()
+        return Err(err(t!(
+            LangCallWrongCount,
+            name = "isTouching",
+            expected = t!(LangCallArgsExact, count = 1),
+            given = args.len()
         ))
         .with_hints(usage()));
     };
@@ -1233,11 +1258,7 @@ fn touching_call(
     if let Some(other) = node_of_value(vm, w, *arg) {
         return touching_matches(vm, w, r, TouchQuery::Object(other));
     }
-    Err(err(format!(
-        "isTouching needs an object's name in quotes, got {}",
-        vm.type_name(*arg)
-    ))
-    .with_hints(usage()))
+    Err(err(t!(CoreTouchingNeedsName, found = vm.type_name(*arg))).with_hints(usage()))
 }
 
 /// `obj.isTouching.class("Platform")`: touches an object of that class (or a subclass).
@@ -1247,12 +1268,8 @@ fn touching_class(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let r = receiver(vm, args)?;
-    let class = arg_text(vm, args, 1).map_err(|e| {
-        e.with_hints([
-            "usage: obj.isTouching.class(className)".to_owned(),
-            "example: if Player.isTouching.class(\"Enemy\") then print(\"ouch\") end".to_owned(),
-        ])
-    })?;
+    let class = arg_text(vm, args, 1)
+        .map_err(|e| e.with_hints([t!(CoreTouchingUsageClass), t!(CoreTouchingExampleClass)]))?;
     modules::check_class_exists(vm, w, &class)?;
     touching_matches(vm, w, r, TouchQuery::Class(class))
 }
@@ -1282,7 +1299,7 @@ fn maker_call(
         .ok()
         .and_then(|i| w.script.makers.get(i))
         .cloned()
-        .ok_or_else(|| err("internal error: unknown class maker"))?;
+        .ok_or_else(|| err(t!(CoreInternalUnknownClassMaker)))?;
     modules::create_class(vm, w, &class, args)
 }
 
@@ -1297,9 +1314,7 @@ fn factory_member(
         return Ok(None);
     };
     if !modules::project_has_class(vm, &name) {
-        return Err(err(format!(
-            "there is no class named '{name}' in the project"
-        )));
+        return Err(err(t!(CoreClassNoClass, name = name)));
     }
     maker(vm, w, &name).map(Some)
 }
@@ -1313,18 +1328,11 @@ fn factory_call(
 ) -> Result<Value, RuntimeError> {
     let example = match args.first().and_then(|&v| vm.as_str(v)) {
         Some(name) if is_identifier(name) => {
-            format!("example: create.class.{name}(\"{name}\", 0, 0)")
+            t!(CoreClassExample, name = name)
         }
-        _ => "example: create.class.Player(\"Player\", 0, 0)".to_owned(),
+        _ => t!(CoreClassExampleDefault),
     };
-    Err(err(
-        "create.class is not a function: the class name goes after the dot, \
-         create.class.ClassName(name, x, y)",
-    )
-    .with_hints(vec![
-        "usage: create.class.ClassName(name, x, y)".to_owned(),
-        example,
-    ]))
+    Err(err(t!(CoreClassNotAFunction)).with_hints(vec![t!(CoreClassUsage), example]))
 }
 
 fn is_identifier(name: &str) -> bool {
@@ -1394,6 +1402,11 @@ pub(crate) const GAME_OBJECT_PROPERTIES: &[&str] = &[
 #[cfg(test)]
 pub(crate) const TEXT_PROPERTIES: &[&str] = &["text", "font"];
 #[cfg(test)]
+pub(crate) const SCROLL_PROPERTIES: &[&str] = &["objects", "deadzone", "direction", "momentum"];
+#[cfg(test)]
+pub(crate) const JOYSTICK_PROPERTIES: &[&str] =
+    &["type", "radius", "deadzone", "strength", "angle", "active"];
+#[cfg(test)]
 pub(crate) const CAMERA_PROPERTIES: &[&str] = &["name", "x", "y", "zoom", "offset", "smooth"];
 
 /// Registers the engine classes. Returns their ids (the `camera` module is added later).
@@ -1419,13 +1432,49 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
                 Err(super::anim::set_error(&name))
             }),
         )
+        // False once the object was destroyed (every other access then fails), so loops over
+        // `find.objects(...)` can skip the dead ones (`docs/m15.1.md` §3).
+        .property(
+            "exists",
+            LockType::Any,
+            |_, w, r| Ok(Value::Bool(w.tree.is_alive(NodeId::from_bits(r.handle.0)))),
+            None,
+        )
         .method("move", 2, Some(2), object_move)
         .method("jump", 1, Some(1), object_jump)
+        .method("shake", 3, Some(3), super::shake::object_shake)
         .constructor(construct_node)
         .hooks(node_hooks);
     let game_object = vm.register_native_class(game_object)?;
     let text = props!(NativeClassDesc::<World>::new("Text").parent(game_object); "text", "font");
     let text = vm.register_native_class(text)?;
+    let scroll = props!(NativeClassDesc::<World>::new("Scroll").parent(game_object);
+        "objects", "deadzone", "direction", "momentum");
+    let scroll = read_only!(scroll; "scroll");
+    let scroll = vm.register_native_class(scroll)?;
+    let scroll_position = part_props!(NativeClassDesc::<World>::new("ScrollPosition");
+        "x" => "scroll.x", "y" => "scroll.y")
+    .property(
+        "maxX",
+        LockType::Any,
+        |vm, w, r| get_part_prop(vm, w, r, "scroll.maxX"),
+        None,
+    )
+    .property(
+        "maxY",
+        LockType::Any,
+        |vm, w, r| get_part_prop(vm, w, r, "scroll.maxY"),
+        None,
+    );
+    let scroll_position = vm.register_native_class(scroll_position)?;
+    // `type` (the joystick's mode) is the inherited GameObject property; the registry
+    // gives it the joystick's values.
+    let joystick = props!(NativeClassDesc::<World>::new("Joystick").parent(game_object);
+        "radius", "deadzone");
+    let joystick = read_only!(joystick; "strength", "angle", "active", "knob", "direction");
+    let joystick = vm.register_native_class(joystick)?;
+    let joystick_knob = vm.register_native_class(super::joystick::knob_class())?;
+    let joystick_direction = vm.register_native_class(super::joystick::direction_class())?;
     let camera = props!(NativeClassDesc::<World>::new("Camera");
         "name", "x", "y", "zoom", "offset", "smooth");
     let camera = read_only!(camera; "limit").hooks(node_hooks);
@@ -1544,6 +1593,17 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
             |vm, w, r| event_field(vm, w, r, "key"),
             None,
         )
+        // `released` because a scroll took the finger (`docs/m15.1.md` §6).
+        .property(
+            "scrolled",
+            LockType::Any,
+            |_, w, r| {
+                Ok(Value::Bool(
+                    w.script.events.get(r.handle.0).is_some_and(|d| d.scrolled),
+                ))
+            },
+            None,
+        )
         .hooks(NativeHooks {
             finalize: Some(|w, _, h| w.script.events.remove(h.0)),
             nil_hint: Some(event_nil_hint),
@@ -1576,7 +1636,9 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
     let shape_factory = vm.register_native_class(
         NativeClassDesc::<World>::new("create.shape")
             .method("Square", 5, Some(5), modules::shape_square)
-            .method("Circle", 4, Some(4), modules::shape_circle),
+            .method("Circle", 4, Some(4), modules::shape_circle)
+            .method("square", 5, Some(5), modules::shape_square)
+            .method("circle", 4, Some(4), modules::shape_circle),
     )?;
     let sound = vm.register_native_class(super::sound::sound_class())?;
     let animation = vm.register_native_class(super::anim::animation_class())?;
@@ -1593,6 +1655,11 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         game_object,
         text,
         camera,
+        scroll,
+        scroll_position,
+        joystick,
+        joystick_knob,
+        joystick_direction,
         texture,
         font,
         color,
@@ -1637,11 +1704,22 @@ mod tests {
             "limit.right",
             "limit.top",
             "limit.bottom",
+            "scroll.x",
+            "scroll.y",
+            "scroll.maxX",
+            "scroll.maxY",
+            "knob.color",
+            "knob.texture",
+            "knob.size",
+            "direction.x",
+            "direction.y",
         ];
         for (class, own) in [
             (ClassRegistry::GAME_OBJECT, GAME_OBJECT_PROPERTIES),
             (ClassRegistry::TEXT, TEXT_PROPERTIES),
             (ClassRegistry::CAMERA, CAMERA_PROPERTIES),
+            (ClassRegistry::SCROLL, SCROLL_PROPERTIES),
+            (ClassRegistry::JOYSTICK, JOYSTICK_PROPERTIES),
         ] {
             for p in r.class(class).properties.iter() {
                 assert!(

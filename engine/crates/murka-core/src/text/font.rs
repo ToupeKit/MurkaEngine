@@ -2,6 +2,7 @@
 //! `GPOS` table through `ttf-parser` (fontdue only reads the old `kern` table, which modern
 //! fonts such as Noto Sans no longer have).
 
+use murka_i18n::t;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -86,11 +87,9 @@ impl std::fmt::Debug for Font {
 fn check_kind(bytes: &[u8]) -> Result<(), String> {
     match bytes.get(..4) {
         Some([0, 1, 0, 0]) | Some(b"true") | Some(b"OTTO") | Some(b"ttcf") => Ok(()),
-        Some(b"wOFF") | Some(b"wOF2") => {
-            Err("it is a WOFF web font; convert it to a TTF or OTF file first".to_owned())
-        }
-        None => Err("the file is empty or too short".to_owned()),
-        Some(_) => Err("it is not a TTF or OTF font".to_owned()),
+        Some(b"wOFF") | Some(b"wOF2") => Err(t!(CoreFontWoff)),
+        None => Err(t!(CoreFontEmptyFile)),
+        Some(_) => Err(t!(CoreFontNotTtf)),
     }
 }
 
@@ -99,7 +98,8 @@ impl Font {
     pub fn parse(data: FontData) -> Result<Font, String> {
         let data = data.0;
         check_kind(&data)?;
-        let face = Face::parse(&data, 0).map_err(|e| format!("the font file is damaged ({e})"))?;
+        let face =
+            Face::parse(&data, 0).map_err(|e| t!(CoreFontDamagedWhy, why = e.to_string()))?;
         let line = LineMetrics {
             ascent: f32::from(face.ascender()),
             descent: f32::from(face.descender()),
@@ -107,7 +107,7 @@ impl Font {
         };
         let units_per_em = f32::from(face.units_per_em());
         if units_per_em.is_nan() || units_per_em <= 0.0 || line.line_height() <= 0.0 {
-            return Err("the font file is damaged (it has no size information)".to_owned());
+            return Err(t!(CoreFontDamagedNoSize));
         }
         let kern_lookups = kern_lookups(&face);
         let settings = fontdue::FontSettings {
@@ -120,10 +120,10 @@ impl Font {
         let raster = catch_unwind(AssertUnwindSafe(|| {
             fontdue::Font::from_bytes(&*data, settings)
         }))
-        .map_err(|_| "the font file is damaged".to_owned())?
-        .map_err(|e| format!("the font file is damaged ({e})"))?;
+        .map_err(|_| t!(CoreFontDamaged))?
+        .map_err(|e| t!(CoreFontDamagedWhy, why = e))?;
         if raster.glyph_count() == 0 {
-            return Err("the font has no letters".to_owned());
+            return Err(t!(CoreFontNoLetters));
         }
         Ok(Font {
             raster,

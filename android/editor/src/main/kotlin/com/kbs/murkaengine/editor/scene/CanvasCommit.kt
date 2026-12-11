@@ -65,6 +65,12 @@ object CanvasCommit {
         return out
     }
 
+    /** A joystick's radius after dragging its handle ([radius] in code pixels). */
+    fun radius(o: SceneObject, radius: Double?): List<Pair<String, DataValue>> {
+        val r = radius?.let { max(1.0, roundHalfAway(it)) } ?: return emptyList()
+        return if (changed(o, "radius", r)) listOf("radius" to SceneOps.num(r)) else emptyList()
+    }
+
     /** The camera's lines after moving its frame. */
     fun cameraMove(cam: CameraInfo, end: Box): List<Pair<String, DataValue>> {
         val out = ArrayList<Pair<String, DataValue>>()

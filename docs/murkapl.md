@@ -84,6 +84,10 @@ or        return    self      super     then      throw     true      try
 var       while
 ```
 
+`function` is a full synonym of `func` (M15.1): it works everywhere `func` does, including the
+type name (`var f: function`), and it is reserved as well ("'function' is a keyword (the same as
+'func')" when used as a name). Messages, `type(f)` and the docs write `func`.
+
 Reserved for future use (they are errors as identifiers now): `await`, `enum`, `export`,
 `match`, `signal`, `yield`. (`static` is an ordinary name: it is a physics body type.)
 
@@ -792,7 +796,12 @@ end
   does not mean self.type here: write self.type = ... to set the property, or var type = ... for
   a new variable` (for a built-in that is not a member: `cannot assign to the built-in name
   'print' inside a method: write var print = ... for a new variable`). A module variable or a
-  global named like a built-in hides it as before.
+  global named like a built-in hides it as before. **Exception: member words.** The host may
+  list prelude names that a member of the same name hides (`HostInfo::member_words`). The engine
+  lists `fixed`: it is the choice word of `Move.type = fixed` (a joystick, M15.1 §8) and also the
+  property `fixed`, so inside a class (methods and class-body lines) a bare `fixed` reads and
+  sets `self.fixed`, as before the constant existed; there the joystick's type is written
+  `type = "fixed"`.
   Reading or calling a built-in name in a method of a class that declares a method or field of
   the same name compiles with a warning (`'wait' here is the built-in wait, not the method
   Q.wait: write self.wait to use the method`); engine-base properties such as `type` give no
@@ -1877,6 +1886,11 @@ impl<H> Vm<H> {
   every scene and script, so a handler `func pressed("A")` for a name nothing defines gets a
   warning). An engine class (`Text`, `GameObject`, `Camera`) that is also a known object name
   means the object, like a project class (engine-api.md §2.3).
+- **Module aliases** (M15.1 part C): `HostInfo::module_aliases` lists other spellings of engine
+  modules (`("Camera", "camera")`). `parse_with_aliases` reads such a bare name in an
+  *expression* as the module, before name resolution, so every member, call and `.smooth`
+  works unchanged; types (`is`, `extends`, `: T`) are not expressions and keep the class. A
+  file that declares the alias name itself (`class`, `var`, `global`, `func`) is left alone.
 - **Native hooks** (M5 part B fixes): `NativeHooks::to_string` gives the text of an engine object
   for `print`, `str` and f-strings (`<GameObject "A">`, `RGB(255, 0, 0)`); a script
   `toString()` wins, and values inside lists and maps keep `<GameObject>`.

@@ -82,6 +82,18 @@ class RunLogEdgeTest {
     }
 
     @Test
+    fun translatedMessagesAreClassifiedByTheEnglishLabel() {
+        // The text is translated, the severity label is not.
+        assertEquals(ConsoleKind.Error, RunLogReader.kindOf("main.murka:3:9: runtime error: нельзя сложить число и строку\n  at main.murka:3 in f"))
+        assertEquals(ConsoleKind.Error, RunLogReader.kindOf("error: гру зупинено через помилку вище"))
+        assertEquals(ConsoleKind.Error, RunLogReader.kindOf("runtime error: збій"))
+        assertEquals(ConsoleKind.Warning, RunLogReader.kindOf("warning: плавна зміна 'x' зупинена"))
+        // The word inside a plain note is not a severity.
+        assertEquals(ConsoleKind.Info, RunLogReader.kindOf("GL context: error-free Adreno"))
+        assertEquals(ConsoleKind.Info, RunLogReader.kindOf("збій читання: error"))
+    }
+
+    @Test
     fun checkResultJsonEdges() {
         val json = """{"errors":1,"warnings":0,"scripts":1,"scenes":0,"diagnostics":[{"file":"a\\b\"c.murka","line":1,"col":1,"len":-1,"severity":"error","message":"кот 🐱 \u2028 \u0001 tab\tnl\n","hints":[],"notes":[]}]}"""
         val r = CheckResult.parse(json)

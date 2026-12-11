@@ -39,7 +39,7 @@ class DataSyntaxException(message: String, val line: kotlin.Int) : Exception("li
 
 private val KEYWORDS = setOf(
     "and", "as", "break", "catch", "class", "const", "continue", "do", "elif", "else", "end",
-    "extends", "false", "finally", "for", "from", "func", "global", "if", "import", "in", "is",
+    "extends", "false", "finally", "for", "from", "func", "function", "global", "if", "import", "in", "is",
     "nil", "not", "or", "return", "self", "super", "then", "throw", "true", "try", "var", "while",
 )
 private val RESERVED_WORDS = setOf("await", "enum", "export", "match", "signal", "yield")

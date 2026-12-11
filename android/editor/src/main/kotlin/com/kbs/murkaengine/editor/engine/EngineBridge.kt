@@ -1,5 +1,8 @@
 package com.kbs.murkaengine.editor.engine
 
+import android.util.Log
+import com.kbs.murkaengine.editor.util.AppStrings
+import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.player.core.NativeBridge
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -35,16 +38,34 @@ object EngineBridge {
                 val texts = paths.map { overlays.getValue(it) }.toTypedArray()
                 CheckResult.parse(NativeBridge.checkProject(projectDir.absolutePath, paths, texts))
             } catch (e: UnsatisfiedLinkError) {
-                CheckResult.failed("the engine library is missing: ${e.message}")
+                CheckResult.failed(AppStrings.get(R.string.engine_library_missing, e.message.orEmpty()))
             } catch (e: ExceptionInInitializerError) {
-                CheckResult.failed("the engine library cannot be loaded: ${e.cause?.message ?: e.message}")
+                CheckResult.failed(AppStrings.get(R.string.engine_library_failed, (e.cause?.message ?: e.message).orEmpty()))
             } catch (e: NoClassDefFoundError) {
-                CheckResult.failed("the engine library cannot be loaded: ${e.message}")
+                CheckResult.failed(AppStrings.get(R.string.engine_library_failed, e.message.orEmpty()))
             } catch (e: RuntimeException) {
                 CheckResult.failed(e.message ?: e.toString())
             }
         }
     }
+
+    /**
+     * Hands the editor's language [code] (`en`, `ru`, `uk`: `AppLocale.code`) to the engine's
+     * messages (docs/m15.1.md §10.2): at start, before the first check, and after a language
+     * change. The only call allowed on the main thread (it loads libmurka.so on first use and
+     * only stores the language). A library that cannot load is reported by the first check.
+     */
+    fun setLanguage(code: String) {
+        try {
+            NativeBridge.setLanguage(code)
+        } catch (e: LinkageError) {
+            Log.w(TAG, "engine language not set: ${e.message}")
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "engine language not set: ${e.message}")
+        }
+    }
+
+    private const val TAG = "MurkaEditor"
 
     /** The `{"ok":false}` answer for a call that could not run. */
     private fun failure(message: String): String =
@@ -66,11 +87,11 @@ object EngineBridge {
     private inline fun native(call: () -> String): String = try {
         call()
     } catch (e: UnsatisfiedLinkError) {
-        failure("the engine library is missing: ${e.message}")
+        failure(AppStrings.get(R.string.engine_library_missing, e.message.orEmpty()))
     } catch (e: ExceptionInInitializerError) {
-        failure("the engine library cannot be loaded: ${e.cause?.message ?: e.message}")
+        failure(AppStrings.get(R.string.engine_library_failed, (e.cause?.message ?: e.message).orEmpty()))
     } catch (e: NoClassDefFoundError) {
-        failure("the engine library cannot be loaded: ${e.message}")
+        failure(AppStrings.get(R.string.engine_library_failed, e.message.orEmpty()))
     } catch (e: RuntimeException) {
         failure(e.message ?: e.toString())
     }
@@ -127,11 +148,11 @@ object EngineBridge {
             try {
                 TraceOpen(NativeBridge.collisionTraceOpen(projectDir.absolutePath, picture), null)
             } catch (e: UnsatisfiedLinkError) {
-                TraceOpen(0L, "the engine library is missing: ${e.message}")
+                TraceOpen(0L, AppStrings.get(R.string.engine_library_missing, e.message.orEmpty()))
             } catch (e: ExceptionInInitializerError) {
-                TraceOpen(0L, "the engine library cannot be loaded: ${e.cause?.message ?: e.message}")
+                TraceOpen(0L, AppStrings.get(R.string.engine_library_failed, (e.cause?.message ?: e.message).orEmpty()))
             } catch (e: NoClassDefFoundError) {
-                TraceOpen(0L, "the engine library cannot be loaded: ${e.message}")
+                TraceOpen(0L, AppStrings.get(R.string.engine_library_failed, e.message.orEmpty()))
             } catch (e: RuntimeException) {
                 TraceOpen(0L, e.message ?: e.toString())
             }

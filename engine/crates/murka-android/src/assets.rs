@@ -12,7 +12,10 @@
 //! sprites/cat.png
 //! ```
 //!
-//! The first line is the format header; every other non-empty line is one file, relative to
+//! The first line is the format header, optionally followed by ` lang=ru` or ` lang=uk`: the
+//! language of the engine's messages in the exported game, the editor's language at export
+//! time (docs/m15.1.md §10.2, answer 99c); words of the form `key=value` the engine does not
+//! know are skipped. Every other non-empty line is one file, relative to
 //! `game/`, with `/` separators. Folders are implied by the files' paths. `exists` and `list`
 //! answer from the index; `read` opens the asset (a file missing from the index is reported
 //! as missing even if the APK has it, so the index is the single source of truth).
@@ -52,6 +55,8 @@ pub trait AssetSource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AssetIndex {
     files: BTreeSet<ResPath>,
+    /// `lang=` of the header; `None` when absent (English) or not a known language.
+    lang: Option<murka_i18n::Lang>,
 }
 
 impl AssetIndex {
@@ -59,13 +64,19 @@ impl AssetIndex {
     /// wrote something the engine could not open.
     pub fn parse(text: &str) -> Result<AssetIndex, String> {
         let mut lines = text.lines();
-        match lines.next().map(str::trim) {
-            Some(INDEX_HEADER) => {}
-            other => {
-                return Err(format!(
-                    "{INDEX_FILE}: expected '{INDEX_HEADER}' on the first line, found {:?}",
-                    other.unwrap_or("")
-                ));
+        let first = lines.next().map(str::trim).unwrap_or("");
+        let options = first
+            .strip_prefix(INDEX_HEADER)
+            .filter(|rest| rest.is_empty() || rest.starts_with(' '));
+        let Some(options) = options else {
+            return Err(format!(
+                "{INDEX_FILE}: expected '{INDEX_HEADER}' on the first line, found {first:?}"
+            ));
+        };
+        let mut lang = None;
+        for word in options.split_whitespace() {
+            if let Some(code) = word.strip_prefix("lang=") {
+                lang = murka_i18n::Lang::from_code(code);
             }
         }
         let mut files = BTreeSet::new();
@@ -81,7 +92,12 @@ impl AssetIndex {
             }
             files.insert(path);
         }
-        Ok(AssetIndex { files })
+        Ok(AssetIndex { files, lang })
+    }
+
+    /// The language of the game's messages chosen at export (`lang=` of the header).
+    pub fn lang(&self) -> Option<murka_i18n::Lang> {
+        self.lang
     }
 
     pub fn len(&self) -> usize {
@@ -268,7 +284,25 @@ mod tests {
         assert!(AssetIndex::parse("murka-index 1\n../escape\n").is_err());
         assert!(AssetIndex::parse("murka-index 1\n/abs\n").is_err());
         assert!(AssetIndex::parse("murka-index 1\n").unwrap().is_empty());
+        assert!(AssetIndex::parse("murka-index 10\na\n").is_err());
         let no_index = ApkAssetVfs::open(FakeAssets(HashMap::new()));
         assert!(no_index.err().unwrap().contains("game.index"));
+    }
+
+    #[test]
+    fn the_header_may_name_the_language() {
+        use murka_i18n::Lang;
+        let lang = |text: &str| AssetIndex::parse(text).unwrap().lang();
+        assert_eq!(lang("murka-index 1\na\n"), None);
+        assert_eq!(lang("murka-index 1 lang=ru\na\n"), Some(Lang::Ru));
+        assert_eq!(lang("murka-index 1 future=1 lang=uk\na\n"), Some(Lang::Uk));
+        // A language this engine does not know: English.
+        assert_eq!(lang("murka-index 1 lang=de\na\n"), None);
+        assert_eq!(
+            AssetIndex::parse("murka-index 1 lang=ru\na\n")
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

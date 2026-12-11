@@ -32,6 +32,9 @@ object NativeBridge {
     const val ORIENTATION_PORTRAIT = 0
     const val ORIENTATION_LANDSCAPE = 1
 
+    /** `display.orientation = "auto"`: the game turns with the phone. */
+    const val ORIENTATION_AUTO = 2
+
     /**
      * Opens the game packed in `assets/game/` (with its index `assets/game.index`).
      * [device] is `[model, manufacturer, osVersion, cpu]`. [physicsDebug] draws the
@@ -242,4 +245,18 @@ object NativeBridge {
      */
     @JvmStatic
     external fun keystoreCreate(path: String, password: CharArray, alias: String, name: String, days: Int): String
+
+    /**
+     * The language of the engine's messages (compile and run-time errors, hints) in this
+     * process: `en`, `ru` or `uk` (anything else is English), docs/m15.1.md §10.2. Every
+     * process that loads libmurka.so sets it itself: the editor at start and after a language
+     * change, the :game process from [PlayerActivity.EXTRA_LANGUAGE]. Any thread.
+     */
+    @JvmStatic external fun setLanguage(code: String)
+
+    /**
+     * The code of the engine's message language in this process: an exported game's is the
+     * editor's language at export time (stored in `assets/game.index`), known after [create].
+     */
+    @JvmStatic external fun language(): String
 }

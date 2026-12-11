@@ -59,6 +59,7 @@ class MprojDocument private constructor(text: String) {
     val orientation: Orientation
         get() = when ((map("display")?.get("orientation") as? DataValue.Str)?.value) {
             "landscape" -> Orientation.Landscape
+            "auto" -> Orientation.Auto
             else -> Orientation.Portrait // the engine's default
         }
 
@@ -70,6 +71,27 @@ class MprojDocument private constructor(text: String) {
     /** The project-relative path of the game icon, if one is set. */
     val icon: String? get() = (get("icon") as? DataValue.Res)?.path
 
+    /** `rendering.clearColor` as `#rrggbb`; the engine's default when missing or not a hex string. */
+    val clearColor: String
+        get() {
+            val v = (map("rendering")?.get("clearColor") as? DataValue.Str)?.value
+            return if (v != null && HEX_COLOR.matches(v)) v.lowercase() else DEFAULT_CLEAR_COLOR
+        }
+
+    /** Writes `rendering.clearColor`, keeping the other `rendering` keys. */
+    fun setClearColor(hex: String) {
+        require(HEX_COLOR.matches(hex)) { "not a #rrggbb color: $hex" }
+        val rendering = map("rendering") ?: DataValue.MapValue(emptyList())
+        set("rendering", rendering.with("clearColor", DataValue.Str(hex.lowercase())))
+    }
+
+    /** Back to the default: removes the key (and an emptied `rendering` map), as if never set. */
+    fun resetClearColor() {
+        val rendering = map("rendering") ?: return
+        val rest = rendering.entries.filter { it.first != "clearColor" }
+        if (rest.isEmpty()) remove("rendering") else set("rendering", DataValue.MapValue(rest))
+    }
+
     fun setFpsLimit(fps: Int) {
         val game = map("game") ?: DataValue.MapValue(emptyList())
         set("game", game.with("fpsLimit", DataValue.Int(fps.toLong())))
@@ -77,7 +99,8 @@ class MprojDocument private constructor(text: String) {
 
     /**
      * Sets the orientation; a design size that does not match it (wider than tall for
-     * portrait) is turned around, so the game keeps its size.
+     * portrait) is turned around, so the game keeps its size. Auto games store portrait
+     * numbers (the engine turns the design size with the phone, docs/m15.1.md §7).
      */
     fun setOrientation(orientation: Orientation) {
         var display = map("display") ?: displayFor(orientation)
@@ -92,6 +115,10 @@ class MprojDocument private constructor(text: String) {
     companion object {
         const val FILE_NAME = "project.mproj"
         const val DEFAULT_FPS = 60
+
+        /** Engine default of `rendering.clearColor` (docs/mscn.md §8.1). */
+        const val DEFAULT_CLEAR_COLOR = "#1d1d26"
+        private val HEX_COLOR = Regex("#[0-9a-fA-F]{6}")
 
         fun parse(text: String): MprojDocument = MprojDocument(text)
 
@@ -175,7 +202,8 @@ class MprojDocument private constructor(text: String) {
     }
 }
 
-enum class Orientation(val id: String) { Landscape("landscape"), Portrait("portrait") }
+/** `display.orientation`; [Auto] games turn with the phone (docs/m15.1.md §7). */
+enum class Orientation(val id: String) { Landscape("landscape"), Portrait("portrait"), Auto("auto") }
 
 enum class ScriptExtension(val suffix: String) { Murka(".murka"), Mpl(".mpl") }
 

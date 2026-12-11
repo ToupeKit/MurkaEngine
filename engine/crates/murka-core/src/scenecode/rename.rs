@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use murka_i18n::t;
 use murka_lang::ast::{Expr, ExprKind, FStringPart, StmtKind};
 use murka_lang::{NameMeaning, NameUse, Span};
 
@@ -89,9 +90,10 @@ fn parse_all(sources: &Sources) -> Result<BTreeMap<String, Script>, EditError> {
                 out.insert(path.clone(), s);
             }
             Err(e) => {
-                return Err(EditError::new(format!(
-                    "{} has a syntax error at line {}; fix it first",
-                    e.file, e.line
+                return Err(EditError::new(t!(
+                    SceneRenameSyntaxError,
+                    file = &e.file,
+                    line = e.line
                 ))
                 .hint(e.message));
             }
@@ -106,7 +108,7 @@ fn parse_all(sources: &Sources) -> Result<BTreeMap<String, Script>, EditError> {
 struct Found {
     /// (file, span, is a text in quotes)
     exact: Vec<(String, Span, bool)>,
-    listed: Vec<(String, Span, &'static str)>,
+    listed: Vec<(String, Span, String)>,
 }
 
 fn find_uses(
@@ -127,7 +129,7 @@ fn find_uses(
     }
     for (file, script) in scripts {
         let mut exact_texts: Vec<Span> = Vec::new();
-        let mut all_texts: Vec<(Span, &'static str)> = Vec::new();
+        let mut all_texts: Vec<(Span, String)> = Vec::new();
         let mut creates: Vec<Span> = Vec::new();
         let mut visit = |e: &Expr, _inside: Option<&str>, _root: bool| {
             if let Some(first) = is_name_arg_call(e) {
@@ -144,13 +146,13 @@ fn find_uses(
                 }
             }
             match &e.kind {
-                ExprKind::Str(s) if s == name => all_texts.push((e.span, "the name as text")),
+                ExprKind::Str(s) if s == name => all_texts.push((e.span, t!(SceneRenameWhyText))),
                 ExprKind::FString(parts)
                     if parts
                         .iter()
                         .any(|p| matches!(p, FStringPart::Text(t) if t.contains(name))) =>
                 {
-                    all_texts.push((e.span, "an f-string with the name"))
+                    all_texts.push((e.span, t!(SceneRenameWhyFstring)))
                 }
                 _ => {}
             }
@@ -273,6 +275,38 @@ fn uses_outside_blocks(
         .collect())
 }
 
+/// The spans of the texts `old` inside the literal `objects` lists of the scene's scrolls
+/// (`Shop.objects = "Skin", "Back"` or a list literal): a scroll names its members, so a
+/// renamed member must be renamed there too or it silently leaves the scroll.
+fn scroll_list_spans(code: &SceneCode, scene_script: &Script, old: &str) -> Vec<Span> {
+    let mut out = Vec::new();
+    for scroll in code.objects.iter().filter(|o| o.base == "Scroll") {
+        for a in &scroll.attached {
+            let Some(applied) = &a.applied else { continue };
+            if applied.prop != "objects" {
+                continue;
+            }
+            let Some(StmtKind::Assign { values, .. }) =
+                scene_script.module.body.get(a.stmt).map(|s| &s.kind)
+            else {
+                continue;
+            };
+            let mut push = |e: &Expr| {
+                if matches!(&e.kind, ExprKind::Str(s) if s == old) {
+                    out.push(e.span);
+                }
+            };
+            for v in values {
+                match &v.kind {
+                    ExprKind::List(items) => items.iter().for_each(&mut push),
+                    _ => push(v),
+                }
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn rename(
     project: &Project,
     code: &SceneCode,
@@ -307,9 +341,9 @@ pub(crate) fn rename(
             o.kind.as_str().to_owned()
         };
         let is_taken = |n: &str| taken.iter().any(|t| t == n);
-        return Err(EditError::new(why).hint(format!(
-            "try '{}'",
-            free_name(&base, false, &is_taken, &modules)
+        return Err(EditError::new(why).hint(t!(
+            SceneEditTryName,
+            name = free_name(&base, false, &is_taken, &modules)
         )));
     }
     let scripts = parse_all(&project.sources)?;
@@ -352,11 +386,17 @@ pub(crate) fn rename(
             .filter(|(n, _, _)| n == old)
             .map(|(_, _, s)| *s)
             .collect();
+        // The names in the scrolls' `objects` lists: members follow a rename.
+        let list_spans = scroll_list_spans(code, scene_script, old);
         let skip = |file: &str, span: Span| {
-            file == scene_path && (scene_spans_only.contains(&span) || creates.contains(&span))
+            file == scene_path
+                && (scene_spans_only.contains(&span)
+                    || creates.contains(&span)
+                    || list_spans.contains(&span))
         };
         let found = find_uses(&scripts, &before, old, true, &skip);
         exact.extend(found.exact);
+        exact.extend(list_spans.iter().map(|s| (scene_path.clone(), *s, true)));
         listed = found.listed;
         let _ = blocks;
     } else {
@@ -372,21 +412,14 @@ pub(crate) fn rename(
             .collect();
         let unchanged = listed
             .iter()
-            .map(|(f, s, why)| place(&scripts, f, *s, Some(why)))
+            .map(|(f, s, why)| place(&scripts, f, *s, Some(why.as_str())))
             .collect();
         let mut note = None;
         if group && scope == Scope::Object {
-            note = Some(format!(
-                "The other {} objects named {old} keep the name, and the code that uses {old} \
-                 is not changed",
-                o.group - 1
-            ));
+            note = Some(t!(SceneRenameNoteGroupKept, count = o.group - 1, old = old));
         }
         if taken.iter().any(|t| t == new_name) {
-            let n = format!(
-                "There is already an object named {new_name}; both will be a group named \
-                 {new_name}"
-            );
+            let n = t!(SceneRenameNoteGroupMade, new = new_name);
             note = Some(match note {
                 Some(x) => format!("{x}. {n}"),
                 None => n,
@@ -475,11 +508,12 @@ pub(crate) fn rename(
             match a.get(i) {
                 Some(ua) if ua.name == want_name && ua.meaning == want_meaning => {}
                 Some(ua) => {
-                    return Err(EditError::new(format!(
-                        "In {file} line {} '{}' is {}; choose another name",
-                        ua.span.line,
-                        ua.name,
-                        ua.meaning.describe()
+                    return Err(EditError::new(t!(
+                        SceneRenameNameIs,
+                        file = file,
+                        line = ua.span.line,
+                        name = &ua.name,
+                        meaning = ua.meaning.describe()
                     ))
                     .at(ua.span.line));
                 }
@@ -487,9 +521,11 @@ pub(crate) fn rename(
             }
         }
         if let Some(extra) = a.get(b.len()) {
-            return Err(EditError::new(format!(
-                "In {file} line {} '{}' would mean the object; choose another name",
-                extra.span.line, extra.name
+            return Err(EditError::new(t!(
+                SceneRenameWouldMeanObject,
+                file = file,
+                line = extra.span.line,
+                name = &extra.name
             ))
             .at(extra.span.line));
         }

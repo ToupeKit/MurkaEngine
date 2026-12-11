@@ -264,12 +264,14 @@ data class Choice<T>(val value: T, val label: String, val icon: Painter? = null,
  * one row of toggle buttons sharing the width, the checked one changes shape. Tonal colors,
  * so unselected buttons keep a visible container on the surfaceContainer cards too (the
  * filled default uses surfaceContainer for them). Long labels wrap to a second line (large
- * font scales) and every button of the row grows to the same height.
- *
- * [singleLineLabels]: labels that must not break (`arm64-v8a`). The group measures its
- * labels against its width: when one does not fit next to its icon the icons are left out,
- * and when it does not fit even then (narrow windows, large fonts) the buttons are stacked,
+ * font scales) and every button of the row grows to the same height, but a word is never
+ * broken: the group measures its longest word against a button's width, and when it does not
+ * fit next to its icon the icons are left out, and when it does not fit even then (long
+ * translated words such as «Системная», narrow windows, large fonts) the buttons are stacked,
  * one full-width button per line.
+ *
+ * [singleLineLabels]: labels that must not break at all (`arm64-v8a`): the whole label is
+ * measured instead of its longest word, and labels stay on one line.
  */
 @Composable
 fun <T> ChoiceGroup(
@@ -279,26 +281,26 @@ fun <T> ChoiceGroup(
     modifier: Modifier = Modifier,
     singleLineLabels: Boolean = false,
 ) {
-    if (!singleLineLabels) {
-        ChoiceRow(choices, selected, onSelect, modifier, showIcons = true, maxLines = 2)
-        return
-    }
+    val maxLines = if (singleLineLabels) 1 else 2
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val measurer = rememberTextMeasurer()
         val style = MaterialTheme.typography.labelLarge
         val density = LocalDensity.current
+        // Single-line labels: the whole label; wrapping labels: their longest word.
+        val pieces = choices.flatMap { if (singleLineLabels) listOf(it.label) else it.label.split(' ') }
         val widest = with(density) {
-            choices.maxOfOrNull { measurer.measure(it.label, style, maxLines = 1, softWrap = false).size.width }?.toDp() ?: 0.dp
+            pieces.maxOfOrNull { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width }?.toDp() ?: 0.dp
         }
         val layout = ChoiceLayout.of(
             available = maxWidth,
             count = choices.size,
             widestLabel = widest,
             hasIcons = choices.any { it.icon != null },
+            slack = if (singleLineLabels) ChoiceLayout.Slack else ChoiceLayout.WordSlack,
         )
         when (layout) {
-            ChoiceLayout.RowWithIcons -> ChoiceRow(choices, selected, onSelect, Modifier, showIcons = true, maxLines = 1)
-            ChoiceLayout.RowWithoutIcons -> ChoiceRow(choices, selected, onSelect, Modifier, showIcons = false, maxLines = 1)
+            ChoiceLayout.RowWithIcons -> ChoiceRow(choices, selected, onSelect, Modifier, showIcons = true, maxLines = maxLines)
+            ChoiceLayout.RowWithoutIcons -> ChoiceRow(choices, selected, onSelect, Modifier, showIcons = false, maxLines = maxLines)
             ChoiceLayout.Stacked -> Column(verticalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
                 val shapes = ToggleButtonShapes(
                     shape = ToggleButtonDefaults.shape,
@@ -306,7 +308,7 @@ fun <T> ChoiceGroup(
                     checkedShape = ToggleButtonDefaults.checkedShape,
                 )
                 choices.forEach { choice ->
-                    ChoiceButton(choice, selected, onSelect, shapes, showIcon = true, maxLines = 1, Modifier.fillMaxWidth())
+                    ChoiceButton(choice, selected, onSelect, shapes, showIcon = true, maxLines = maxLines, Modifier.fillMaxWidth())
                 }
             }
         }
@@ -328,12 +330,19 @@ enum class ChoiceLayout {
         val IconRoom = 18.dp + 8.dp
 
         /** Rounding and font hinting: a label this close to the edge still counts as not fitting. */
-        private val Slack = 4.dp
+        val Slack = 4.dp
 
-        fun of(available: Dp, count: Int, widestLabel: Dp, hasIcons: Boolean): ChoiceLayout {
+        /**
+         * Slack for wrapping labels, where only the longest word is measured: the measurement uses
+         * the button's own text style, so a word that fits by a hair is still drawn whole
+         * («Системна» in Ukrainian keeps the row).
+         */
+        val WordSlack = 1.dp
+
+        fun of(available: Dp, count: Int, widestLabel: Dp, hasIcons: Boolean, slack: Dp = Slack): ChoiceLayout {
             if (count <= 0) return RowWithIcons
             val perButton = (available - ButtonGroupGap * (count - 1)) / count
-            val textRoom = perButton - ContentPadding * 2 - Slack
+            val textRoom = perButton - ContentPadding * 2 - slack
             return when {
                 widestLabel <= if (hasIcons) textRoom - IconRoom else textRoom -> RowWithIcons
                 widestLabel <= textRoom -> RowWithoutIcons

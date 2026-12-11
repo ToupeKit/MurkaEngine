@@ -1,0 +1,602 @@
+create.Square("Q", 0, 0, 0, 100)
+print("sq0 ok")
+----
+create.Square("Q", 0, 0, -10, 100)
+print("sqneg ok")
+----
+create.Square("", 0, 0, 10, 100)
+print("sq empty name ok")
+----
+create.Joystick("J", 0, 0, 100, 100, 0)
+----
+create.Joystick("J", 0, 0, 100, 100, -5)
+----
+create.Joystick("J", 0, 0, 0, 0, 50)
+print("ok")
+----
+create.Joystick("J", 0, 0, 100, 100, "r")
+----
+create.Joystick("J", 0, 0, 100, 100, nil)
+----
+create.Joystick("J", 0, 0, 100, 100)
+----
+create.Joystick("J", 0, 0, 100, 100, 50, 1)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.type = hello
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.type = "hello"
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.type = nil
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.type = 5
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.type = Dynamic
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.strength = 5
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.direction.x = 5
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.direction = 5
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.angle = 5
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.active = true
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+print(J.strength, J.direction.x, J.direction.y, J.angle, J.active, J.type, J.deadzone)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.deadzone = -1
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.deadzone = 1000
+print(J.deadzone)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.knob.size = 0
+print(J.knob.size)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.knob.size = -4
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.knob.color = 5
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.knob.color.r = 300
+print(J.knob.color.r)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.knob.color.q = 3
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.knob.color = RGB(10, 20, 30)
+print(J.knob.color.r, J.knob.color.g, J.knob.color.b, J.knob.color.a)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.knob.texture = "nope.png"
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.radius = -3
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.radius = 0
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.radius = 30
+print(J.radius)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.size = 10, 10
+print(J.size)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.fixed = 5
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.fixed = true
+J.fixed = false
+print(J.fixed)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.objects = "A"
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.shake(5, 5, 1)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.body.type = dynamic
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.static = true
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.jump(5)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.move(5, 5)
+print(J.x)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.alpha = 50
+J.rotation = 30
+print(J.alpha)
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(10, 8)
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(10, 8, 0.5, 1)
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake("a", 8, 0.5)
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(nil, 8, 0.5)
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(10, 0, 0.5)
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(10, 100, 0.5)
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(10, 8, -1)
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(-10, 8, 1)
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(10000.5, 8, 1)
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(10, 8, 1e300)
+print("ok")
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(0, 0, 0)
+print("ok")
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake(0, 0, 5)
+print("ok")
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake
+----
+create.Square("Cat", 0, 0, 10, 10)
+Cat.shake = 5
+----
+camera.shake(50, 5)
+----
+camera.shake(50, 5, "x")
+----
+camera.shake(-5, 5, 1)
+----
+Camera.shake(50, 5, 1, 2)
+----
+camera.shake(50, 5, 1)
+camera.reset
+print("ok")
+----
+create.Square("Camera", 0, 0, 10, 10)
+----
+local n = "Cam" + "era"
+create.Square(n, 0, 0, 10, 10)
+----
+create.Square("camera", 0, 0, 10, 10)
+print("ok lower")
+----
+Camera = 5
+----
+var Camera = 5
+----
+print(Camera.zoom)
+----
+Camera.zoom.smooth = 2, 1
+print(Camera.zoom)
+----
+create.Square("E", 0, 0, 10, 10)
+E.shake(1,1,1)
+E.shake(1,1,1)
+destroy.object(E)
+E.shake(1,1,1)
+----
+print(find.objects())
+----
+print(find.objects(5))
+----
+print(find.objects("A", "B"))
+----
+print(find.objects(nil))
+----
+print(find.objects(""))
+----
+print(find.objects("Nothing"))
+----
+create.Square("E", 0, 0, 10, 10)
+print(E[1])
+----
+create.Square("E", 0, 0, 10, 10)
+print(E[-2])
+----
+create.Square("E", 0, 0, 10, 10)
+print(E["x"])
+----
+create.Square("E", 0, 0, 10, 10)
+print(E[1.5])
+----
+create.Square("E", 0, 0, 10, 10)
+print(E[2.0 - 2.0].x)
+----
+create.Square("E", 0, 0, 10, 10)
+print(E[nil])
+----
+create.Square("E", 0, 0, 10, 10)
+print(E[true])
+----
+create.Square("E", 0, 0, 10, 10)
+E[0] = 5
+----
+create.Square("E", 0, 0, 10, 10)
+E[0].x += 5
+print(E[0].x)
+----
+create.Square("E", 0, 0, 10, 10)
+create.Square("E", 20, 0, 10, 10)
+destroy.object(E[1])
+print(len(find.objects("E")), E[0].x)
+----
+create.Square("E", 0, 0, 10, 10)
+create.Square("E", 20, 0, 10, 10)
+destroy.object(E[0])
+print(E[0].x)
+----
+create.Square("E", 0, 0, 10, 10)
+create.Square("E", 20, 0, 10, 10)
+var o = E[1]
+destroy.object(o)
+print(o.exists)
+print(o.x)
+----
+create.Square("E", 0, 0, 10, 10)
+func pressed(E[1])
+end
+----
+print(Nope[0])
+----
+create.Sound("Music", "a.wav")
+print(Music[0])
+----
+create.Square("E", 0, 0, 10, 10)
+var E2 = 5
+print(E[0].x)
+----
+create.Square("E", 0, 0, 10, 10)
+for i in range(3) do
+    create.Square("E", i * 10, 0, 10, 10)
+end
+for i in range(4) do
+    E[i].alpha = 50
+end
+print(E[-1].alpha, E[-4].alpha, E[3].x)
+----
+create.Square("E", 0, 0, 10, 10)
+E[0].alpha.smooth = 0, 0.1
+print(E[0].alpha)
+----
+create.Square("E", 0, 0, 10, 10)
+print(len(E))
+----
+create.Square("E", 0, 0, 10, 10)
+create.Square("E", 0, 0, 10, 10)
+for e in E do
+    print("x")
+end
+----
+create.Square("E", 0, 0, 10, 10)
+print(E.exists)
+destroy.object(E)
+print(E.exists)
+----
+print(5.exists)
+----
+var s = "abc"
+print(s.exists)
+----
+create.SQUARE("A", 0, 0, 10, 10)
+----
+create.sQuare("A", 0, 0, 10, 10)
+----
+create.shape.square("A", 0, 0, 10, 10)
+print(A.x)
+----
+create.text("T", 0, 0, 1, RGB(1,1,1), "hi")
+create.picture("P", 0, 0, load.texture("x.png"))
+----
+create.animation("A")
+----
+create.class.player("A", 0, 0)
+----
+class Player
+end
+create.player("A", 0, 0)
+----
+create.joystick("J", 0, 0, 100, 100, 50)
+create.scroll("S", 0, 0, 100, 100)
+print(J.type, S.direction)
+----
+func f(x) return x end
+function g(x) return x * 2 end
+print(f(1), g(2))
+----
+var function = 5
+----
+function = 5
+----
+var f: function = func(x) return x end
+print(type(f))
+----
+var f = function(x) return x end
+print(f(2), type(f))
+----
+class A
+    function go()
+        print("go")
+    end
+end
+create.class.A("a", 0, 0)
+a.go()
+----
+var t = {function: 1}
+print(t.function)
+----
+var x = 5
+print(x.function)
+----
+function
+----
+function f()
+----
+function f(
+end
+----
+function 5() end
+----
+create.Square("function", 0, 0, 10, 10)
+print(function.x)
+----
+create.Scroll("S", 0, 0, 100, 100)
+S.objects = "A"
+create.Square("A", 0, 0, 10, 10)
+A.type = dynamic
+----
+create.Scroll("S", 0, 0, 100)
+----
+create.Scroll("S", 0, 0, 100, 100, 5)
+----
+create.Scroll("S", 0, 0, 100, 100)
+S.objects = 1, 2, 3
+----
+create.Scroll("S", 0, 0, 100, 100)
+S.scroll.x = "a"
+----
+create.Scroll("S", 0, 0, 100, 100)
+S.scroll.x = nil
+----
+create.Scroll("S", 0, 0, 100, 100)
+S.scroll.x.smooth = "a", 1
+----
+create.Scroll("S", 0, 0, 100, 100)
+S.fixed = "yes"
+----
+create.Scroll("S", 0, 0, 100, 100)
+S.direction = nil
+----
+create.Scroll("S", 0, 0, 100, 100)
+S.direction = "up"
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.type = "flying"
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.type = static
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.radius = "big"
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.deadzone = "big"
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.knob.size = "big"
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.knob.nothing = 1
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.direction.z = 1
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+print(J.direction.z)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+print(J.strenth)
+----
+create.Scroll("S", 0, 0, 100, 100)
+print(S.scrol)
+----
+create.Scroll("S", 0, 0, 100, 100)
+print(S.scroll.maxZ)
+----
+print(find.objectAt("A", 0))
+----
+print(find.objectAt("A"))
+----
+print(find.object("Nothing"))
+----
+create.Square("A", 0, 0, 10, 10)
+A.shake(1, 1, 1)
+A.shake(1, 1)
+----
+create.Square("A", 0, 0, 10)
+----
+create.Square(1, 0, 0, 10, 10)
+----
+create.Text("T", 0, 0)
+----
+create.shape.Blob("T", 0, 0, 1, 1)
+----
+create.Blob("T", 0, 0, 1, 1)
+----
+screen.orientation = "x"
+----
+screen.width = 5
+----
+print(screen.nothing)
+----
+game.background = RGB(1, 2, 3)
+----
+Camera.nothing = 1
+----
+Camera.zoom = "big"
+----
+Camera.follow(5)
+----
+Camera.limit.left = "a"
+----
+print(1 +
+----
+func f(
+----
+if true then
+----
+var x: int = "a"
+----
+var x: int = 5
+x = "a"
+----
+print(undefinedName)
+----
+print(1 / 0)
+----
+print([1, 2][5])
+----
+print({a: 1}.b)
+----
+var s = "abc"
+print(s.nothing())
+----
+for i in 5 do end
+----
+create.Square("A", 0, 0, 10, 10)
+A.nothing = 1
+----
+create.Square("A", 0, 0, 10, 10)
+print(A.nothing)
+----
+create.Square("A", 0, 0, 10, 10)
+A.alpha = "x"
+----
+create.Square("A", 0, 0, 10, 10)
+A.alpha = 500
+----
+create.Square("A", 0, 0, 10, 10)
+A.color = 5
+----
+create.Square("A", 0, 0, 10, 10)
+A.x = nil
+----
+create.Square("A", 0, 0, 10, 10)
+A.alpha.smooth = 5
+----
+create.Square("A", 0, 0, 10, 10)
+A.alpha.smooth = 5, -1
+----
+create.Square("A", 0, 0, 10, 10)
+A.alpha.smooth = "a", 1
+----
+create.Square("A", 0, 0, 10, 10)
+destroy.object(5)
+----
+destroy.object("Nothing")
+----
+destroy.object()
+----
+load.texture(5)
+----
+load.texture()
+----
+audio.play("Nothing")
+----
+save.get("a", 1, 2)
+----
+scene.load("Nothing")
+----
+touch.nothing
+----
+class A extends Nothing
+end
+----
+class A
+    var x: int = "s"
+end
+----
+import "nothing"
+----
+wait(-1)
+----
+wait("a")
+----
+find.class(5)
+----
+print(find.class())
+----
+func pressed("A", "B")
+end
+----
+func pressed()
+end
+----
+func pressed(5)
+end
+----
+func nothingHandler("A")
+end
+----
+create.Joystick("J", 0, 0, 100, 100, 1/0)
+----
+create.Joystick("J", 0, 0, 0/0, 100, 5)
+----
+create.Scroll("S", 0, 0, 100, 1/0)
+----
+create.Joystick("J", 0, 0, 100, 100, 50)
+J.jump(5)
+----
+create.Scroll("S", 0, 0, 100, 100)
+S.jump(5)
+----
+create.Scroll("S", 0, 0, 100, 100)
+S.direction = diagonal
+----
+var m = {function: 1}
+----
+create.Square("E", 0, 0, 10, 10)
+print(E[3])
+----
+create.Square("E", 0, 0, 10, 10)
+print(E["x"])
+----
+create.Square("E", 0, 0, 10, 10)
+func pressed(E[1])
+end

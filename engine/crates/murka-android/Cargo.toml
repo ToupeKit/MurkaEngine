@@ -19,6 +19,8 @@ murka-runtime.workspace = true
 murka-core.workspace = true
 murka-audio.workspace = true
 murka-lang.workspace = true
+# The process language of the engine's messages (setLanguage, game.index `lang=`).
+murka-i18n.workspace = true
 # Game export from the editor (docs/export.md §13.1): APK packing, signing, keystores.
 murka-export.workspace = true
 glow.workspace = true

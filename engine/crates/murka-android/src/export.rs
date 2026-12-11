@@ -25,6 +25,7 @@
 //! Package, name, version, orientation and icon come from the project's `project.mproj`
 //! (the editor saves it first). Passwords never pass through the request.
 
+use murka_i18n::t;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -59,8 +60,7 @@ pub struct Request {
 }
 
 fn bad_request(message: impl Into<String>) -> ExportError {
-    ExportError::new(ErrorKind::BadProject, message)
-        .hint("hint: this is a bug in the editor; please report it")
+    ExportError::new(ErrorKind::BadProject, message).hint(t!(ExportBugEditorHint))
 }
 
 impl Request {
@@ -235,7 +235,14 @@ pub fn run_export_json(
         aab = req.aab;
         let output = output_path(&req)?;
         std::fs::create_dir_all(&req.output_dir).map_err(|e| {
-            ExportError::new(ErrorKind::Io, format!("{}: {e}", req.output_dir.display()))
+            ExportError::new(
+                ErrorKind::Io,
+                t!(
+                    ExportJniOutputDir,
+                    path = req.output_dir.display().to_string(),
+                    error = e.to_string()
+                ),
+            )
         })?;
         let apk = ApkRequest {
             project: req.project,
@@ -303,8 +310,11 @@ fn keys_json(format: KeyFormat, keys: &[KeyInfo]) -> String {
 
 fn read_key_file(path: &Path) -> Result<Vec<u8>, ExportError> {
     std::fs::read(path).map_err(|e| {
-        ExportError::new(ErrorKind::Io, format!("the key file cannot be read: {e}"))
-            .hint("hint: import the key file again")
+        ExportError::new(
+            ErrorKind::Io,
+            t!(ExportJniKeyFileUnreadable, error = e.to_string()),
+        )
+        .hint(t!(ExportJniKeyFileUnreadableHint))
     })
 }
 
@@ -325,11 +335,9 @@ pub fn check_new_password(password: &str) -> Result<(), ExportError> {
     if password.chars().count() < MIN_PASSWORD {
         Err(ExportError::new(
             ErrorKind::WrongPassword,
-            format!(
-                "the password is too short: a key password needs at least {MIN_PASSWORD} characters"
-            ),
+            t!(ExportJniPasswordShort, min = MIN_PASSWORD),
         )
-        .hint("hint: use a longer password and keep it safe; without it the key cannot be used"))
+        .hint(t!(ExportJniPasswordShortHint)))
     } else {
         Ok(())
     }
@@ -358,7 +366,7 @@ pub fn keystore_create_json(
                     path.display()
                 ),
             )
-            .hint("hint: this is a bug in the editor; please report it"));
+            .hint(t!(ExportBugEditorHint)));
         }
         let bytes = keys::create_pkcs12(name, alias, password, days)?;
         // Staged next to the key as `<file name>.part`: never another file's staging name
@@ -383,17 +391,17 @@ pub fn keystore_create_json(
         };
         let written = write();
         written.map_err(|e| {
-            let error = ExportError::new(ErrorKind::Io, format!("cannot save the new key: {e}"));
+            let error = ExportError::new(
+                ErrorKind::Io,
+                t!(ExportJniCannotSaveKey, error = e.to_string()),
+            );
             if created {
                 let _ = std::fs::remove_file(&part);
             }
             if e.kind() == std::io::ErrorKind::AlreadyExists {
-                error.hint(format!(
-                    "hint: {} is in the way (left from an earlier try?); remove it and try again",
-                    part.display()
-                ))
+                error.hint(t!(ExportJniPartInTheWay, path = part.display().to_string()))
             } else {
-                error.hint("hint: free some space on the phone and try again")
+                error.hint(t!(ExportJniFreeSpace))
             }
         })?;
         keys::inspect(&bytes, password)

@@ -1,6 +1,7 @@
 //! `.mscn` scene files (`docs/mscn.md`): parsing into a [`SceneDesc`] (pure data, no
 //! registry needed) and the canonical writer.
 
+use murka_i18n::t;
 use murka_lang::ast::MAX_NESTING;
 use murka_lang::token::TokenKind;
 use murka_lang::{Diagnostic, SourceId, Span};
@@ -122,13 +123,13 @@ pub struct OverrideDesc {
 }
 
 /// Why a node name is invalid (`docs/mscn.md` §3.1), or `None` if it is fine.
-pub fn node_name_error(name: &str) -> Option<&'static str> {
+pub fn node_name_error(name: &str) -> Option<String> {
     if name.is_empty() {
-        Some("a node name must not be empty")
+        Some(t!(SceneNodeNameEmpty))
     } else if name.contains(['/', ':', '"', '$']) {
-        Some("a node name must not contain '/', ':', '\"' or '$'")
+        Some(t!(SceneNodeNameBadChars))
     } else if name.chars().any(char::is_control) {
-        Some("a node name must not contain control characters")
+        Some(t!(SceneNodeNameControlChars))
     } else {
         None
     }
@@ -158,29 +159,34 @@ pub(crate) fn header(c: &mut Cursor, word: &str, max_version: u32) -> PResult<u3
     if !c.is_ident(word) {
         return Err(c.error(
             c.span(),
-            format!("expected the header '{word} {max_version}' at the start of the file"),
+            t!(SceneHeaderMissing, word = word, max = max_version),
         ));
     }
     c.bump();
     let span = c.span();
     let TokenKind::Int(version) = *c.peek() else {
-        return Err(c.expected("the format version (a whole number)"));
+        return Err(c.expected(&t!(SceneExpectFormatVersion)));
     };
     c.bump();
     if version == 0 {
-        return Err(c.error(span, "format version 0 does not exist"));
+        return Err(c.error(span, t!(SceneHeaderVersionZero)));
     }
     if version > u64::from(max_version) {
         return Err(c.error(
             span,
-            format!(
-                "this file was made by a newer engine (format version {version}; this engine reads up to {max_version})"
-            ),
+            t!(SceneHeaderTooNew, version = version, max = max_version),
         ));
     }
     c.expect_line_end()?;
     // `version <= max_version`, a `u32`.
     Ok(version as u32)
+}
+
+/// What a duplicate-name message calls the duplicated thing.
+#[derive(Clone, Copy)]
+enum Kind {
+    Property,
+    Field,
 }
 
 struct SceneParser {
@@ -201,12 +207,12 @@ impl SceneParser {
         let mut resources: Vec<ResourceDecl> = Vec::new();
         while self.c.is_ident("resource") && matches!(self.c.peek_at(1), TokenKind::Ident(_)) {
             self.c.bump();
-            let (name, span) = self.c.expect_ident("a resource name")?;
+            let (name, span) = self.c.expect_ident(&t!(SceneExpectResourceName))?;
             self.c.expect(&TokenKind::Assign)?;
             let (value, _) = self.c.value(Some(&self.locals))?;
             self.c.expect_line_end()?;
             if self.locals.contains(&name) {
-                self.error(span, format!("duplicate resource '{name}'"));
+                self.error(span, t!(SceneMscnDuplicateResource, name = &name));
             }
             self.locals.push(name.clone());
             resources.push(ResourceDecl {
@@ -216,17 +222,11 @@ impl SceneParser {
             });
         }
         if self.c.at(&TokenKind::Eof) {
-            return Err(self.c.error(
-                self.c.span(),
-                "a scene needs a root 'node' or 'instance' block",
-            ));
+            return Err(self.c.error(self.c.span(), t!(SceneMscnRootNeeded)));
         }
         let root = self.block(0)?;
         if !self.c.at(&TokenKind::Eof) {
-            return Err(self.c.error(
-                self.c.span(),
-                "a scene has exactly one root node; put other nodes inside it",
-            ));
+            return Err(self.c.error(self.c.span(), t!(SceneMscnOneRoot)));
         }
         Ok(SceneDesc {
             version,
@@ -242,7 +242,7 @@ impl SceneParser {
                 self.c.bump();
                 n
             }
-            _ => return Err(self.c.expected("a node name")),
+            _ => return Err(self.c.expected(&t!(SceneExpectNodeName))),
         };
         if let Some(problem) = node_name_error(&name) {
             self.error(span, problem);
@@ -253,17 +253,16 @@ impl SceneParser {
     fn block(&mut self, depth: u32) -> PResult<NodeDesc> {
         let start = self.c.span();
         if depth >= MAX_NESTING {
-            return Err(self.c.error(
-                start,
-                format!("nodes are nested too deeply (limit {MAX_NESTING})"),
-            ));
+            return Err(self
+                .c
+                .error(start, t!(SceneMscnNestedTooDeep, limit = MAX_NESTING)));
         }
         let is_instance = if self.c.is_ident("node") {
             false
         } else if self.c.is_ident("instance") {
             true
         } else {
-            return Err(self.c.expected("'node' or 'instance'"));
+            return Err(self.c.expected(&t!(SceneExpectNodeOrInstance)));
         };
         self.c.bump();
         let (name, _) = self.node_name()?;
@@ -271,7 +270,7 @@ impl SceneParser {
         let source = if is_instance {
             NodeSource::Instance(self.c.expect_res()?.0)
         } else {
-            NodeSource::Type(self.c.expect_ident("a node type")?.0)
+            NodeSource::Type(self.c.expect_ident(&t!(SceneExpectNodeType))?.0)
         };
         self.c.expect_line_end()?;
         let mut node = NodeDesc {
@@ -298,27 +297,21 @@ impl SceneParser {
                 TokenKind::Eof => {
                     return Err(self.c.error(
                         span,
-                        format!(
-                            "missing 'end' for '{}' (opened at line {})",
-                            node.name, start.line
-                        ),
+                        t!(SceneMscnMissingEnd, name = &node.name, line = start.line),
                     ));
                 }
                 TokenKind::Class => {
                     self.c.bump();
                     self.c.expect(&TokenKind::Assign)?;
                     let TokenKind::Str(class) = self.c.peek().clone() else {
-                        return Err(self.c.expected("a class name in quotes"));
+                        return Err(self.c.expected(&t!(SceneExpectClassNameQuoted)));
                     };
                     self.c.bump();
                     self.c.expect_line_end()?;
                     if is_instance {
-                        self.error(
-                            span,
-                            "an instance uses the script of its scene; 'class' is not allowed here",
-                        );
+                        self.error(span, t!(SceneMscnInstanceNoClass));
                     } else if node.class.is_some() {
-                        self.error(span, "duplicate 'class' line");
+                        self.error(span, t!(SceneMscnDuplicateClass));
                     }
                     node.class = Some(class);
                     class_span = Some(span);
@@ -331,32 +324,29 @@ impl SceneParser {
                         let (path, _) = self.c.expect_res()?;
                         self.c.expect_line_end()?;
                         if is_instance {
-                            self.error(span, "an instance uses the script of its scene; 'script' is not allowed here");
+                            self.error(span, t!(SceneMscnInstanceNoScript));
                         } else if node.script.is_some() {
-                            self.error(span, "duplicate 'script' line");
+                            self.error(span, t!(SceneMscnDuplicateScript));
                         }
                         node.script = Some(path);
                     } else if matches!(next, TokenKind::Assign | TokenKind::Dot) {
                         let prop = self.property(true)?;
-                        self.push_unique(&mut node.properties, prop, "property");
+                        self.push_unique(&mut node.properties, prop, Kind::Property);
                     } else if word == "fields" {
                         if saw_fields {
-                            self.error(span, "only one 'fields' block per node");
+                            self.error(span, t!(SceneMscnOneFieldsNode));
                         }
                         saw_fields = true;
                         let fields = self.fields_block()?;
                         for f in fields {
-                            self.push_unique(&mut node.fields, f, "field");
+                            self.push_unique(&mut node.fields, f, Kind::Field);
                         }
                     } else if word == "override" {
                         let o = self.override_block()?;
                         if !is_instance {
-                            self.error(
-                                span,
-                                "'override' is only allowed inside an 'instance' block",
-                            );
+                            self.error(span, t!(SceneMscnOverrideOutsideInstance));
                         } else if node.overrides.iter().any(|x| x.path == o.path) {
-                            self.error(span, format!("duplicate override \"{}\"", o.path));
+                            self.error(span, t!(SceneMscnDuplicateOverride, path = &o.path));
                         }
                         node.overrides.push(o);
                     } else if word == "node" || word == "instance" {
@@ -364,45 +354,52 @@ impl SceneParser {
                         if node.children.iter().any(|c| c.name == child.name) {
                             self.error(
                                 child.pos.0,
-                                format!(
-                                    "duplicate node name '{}' under '{}' (sibling names must be unique)",
-                                    child.name, node.name
+                                t!(
+                                    SceneMscnDuplicateNodeName,
+                                    name = &child.name,
+                                    parent = &node.name
                                 ),
                             );
                         }
                         node.children.push(child);
                     } else {
-                        return Err(self.c.error(
-                            span,
-                            format!("expected a property ('{word} = ...'), 'node', 'instance', 'fields' or 'end'"),
-                        ));
+                        return Err(self
+                            .c
+                            .error(span, t!(SceneMscnExpectedLineStart, word = &word)));
                     }
                 }
                 TokenKind::Str(_) if self.c.peek_at(1) == &TokenKind::Assign => {
                     let prop = self.property(true)?;
-                    self.push_unique(&mut node.properties, prop, "property");
+                    self.push_unique(&mut node.properties, prop, Kind::Property);
                 }
-                _ => return Err(self.c.expected("a property, 'node', 'instance' or 'end'")),
+                _ => return Err(self.c.expected(&t!(SceneExpectPropertyNodeEnd))),
             }
         }
         if let (Some(span), None) = (class_span, &node.script) {
-            self.error(span, "'class' needs a 'script' line");
+            self.error(span, t!(SceneMscnClassNeedsScript));
         }
         Ok(node)
     }
 
-    fn push_unique(&mut self, list: &mut Vec<PropertyDesc>, prop: PropertyDesc, what: &str) {
+    fn push_unique(&mut self, list: &mut Vec<PropertyDesc>, prop: PropertyDesc, kind: Kind) {
         if list.iter().any(|p| p.name == prop.name) {
-            self.error(prop.pos.0, format!("duplicate {what} '{}'", prop.name));
+            let what = match kind {
+                Kind::Property => t!(SceneMscnKindProperty),
+                Kind::Field => t!(SceneMscnKindField),
+            };
+            self.error(
+                prop.pos.0,
+                t!(SceneMscnDuplicateItem, what = what, name = &prop.name),
+            );
         }
         list.push(prop);
     }
 
     /// `name = value` or (when `dotted`) `part.name = value`.
     fn property(&mut self, dotted: bool) -> PResult<PropertyDesc> {
-        let (mut name, start, quoted) = self.c.expect_name("a property name")?;
+        let (mut name, start, quoted) = self.c.expect_name(&t!(SceneExpectPropertyName))?;
         while dotted && !quoted && self.c.eat(&TokenKind::Dot) {
-            let (part, _) = self.c.expect_ident("a property name after '.'")?;
+            let (part, _) = self.c.expect_ident(&t!(SceneExpectPropertyNameAfterDot))?;
             name.push('.');
             name.push_str(&part);
         }
@@ -431,10 +428,10 @@ impl SceneParser {
                 TokenKind::Eof => {
                     return Err(self.c.error(
                         self.c.span(),
-                        format!("missing 'end' for 'fields' (opened at line {})", start.line),
+                        t!(SceneMscnMissingEnd, name = "fields", line = start.line),
                     ));
                 }
-                _ => return Err(self.c.expected("a field ('name = value') or 'end'")),
+                _ => return Err(self.c.expected(&t!(SceneExpectFieldOrEnd))),
             }
         }
     }
@@ -442,7 +439,7 @@ impl SceneParser {
     fn override_block(&mut self) -> PResult<OverrideDesc> {
         let start = self.c.bump().span;
         let TokenKind::Str(path) = self.c.peek().clone() else {
-            return Err(self.c.expected("a node path in quotes"));
+            return Err(self.c.expected(&t!(SceneExpectNodePathQuoted)));
         };
         self.c.bump();
         self.c.expect_line_end()?;
@@ -465,26 +462,23 @@ impl SceneParser {
                         && !matches!(self.c.peek_at(1), TokenKind::Assign | TokenKind::Dot) =>
                 {
                     if !o.fields.is_empty() {
-                        self.error(span, "only one 'fields' block per override");
+                        self.error(span, t!(SceneMscnOneFieldsOverride));
                     }
                     for f in self.fields_block()? {
-                        self.push_unique(&mut o.fields, f, "field");
+                        self.push_unique(&mut o.fields, f, Kind::Field);
                     }
                 }
                 TokenKind::Ident(_) | TokenKind::Str(_) => {
                     let prop = self.property(true)?;
-                    self.push_unique(&mut o.properties, prop, "property");
+                    self.push_unique(&mut o.properties, prop, Kind::Property);
                 }
                 TokenKind::Eof => {
                     return Err(self.c.error(
                         span,
-                        format!(
-                            "missing 'end' for 'override' (opened at line {})",
-                            start.line
-                        ),
+                        t!(SceneMscnMissingEnd, name = "override", line = start.line),
                     ));
                 }
-                _ => return Err(self.c.expected("a property, 'fields' or 'end'")),
+                _ => return Err(self.c.expected(&t!(SceneExpectPropertyFieldsEnd))),
             }
         }
     }
@@ -496,7 +490,11 @@ pub fn write_scene_checked(desc: &SceneDesc, registry: &ClassRegistry) -> Result
     let mut stack = vec![&desc.root];
     while let Some(n) = stack.pop() {
         if let Some(problem) = node_name_error(&n.name) {
-            return Err(format!("node {:?}: {problem}", n.name));
+            return Err(t!(
+                SceneMscnBadNodeName,
+                name = format!("{:?}", n.name),
+                problem = problem
+            ));
         }
         stack.extend(n.children.iter());
     }
@@ -555,7 +553,7 @@ fn canonical_properties(node: &NodeDesc, registry: &ClassRegistry) -> Vec<(Strin
             continue;
         }
         match info.convert(&p.value) {
-            Ok(v) if v == info.default => {}
+            Ok(v) if v == *registry.default_of(class, info) => {}
             Ok(v) => known.push((index, p.name.clone(), v.to_data())),
             // A wrong value is kept as written: saving never loses data.
             Err(_) => known.push((index, p.name.clone(), p.value.clone())),

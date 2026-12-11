@@ -13,6 +13,7 @@
 //! here ([`TextureStore::add_generated`]); their owner keeps the CPU copy and queues its own
 //! uploads, also after a lost context.
 
+use murka_i18n::t;
 use std::collections::HashMap;
 use std::io::Cursor;
 
@@ -61,13 +62,13 @@ pub fn decode_image(bytes: &[u8], name: &str) -> Result<Image, String> {
     } else if bytes.starts_with(&[0xff, 0xd8]) {
         decode_jpeg(bytes)
     } else {
-        Err("it is not a PNG or JPEG picture".to_owned())
+        Err(t!(CorePictureNotPngJpeg))
     }
-    .map_err(|e| format!("cannot read the picture '{name}': {e}"))?;
+    .map_err(|e| t!(CorePictureCannotRead, name = name, reason = e))?;
     check_header_size(u64::from(image.width), u64::from(image.height))
-        .map_err(|e| format!("cannot read the picture '{name}': {e}"))?;
+        .map_err(|e| t!(CorePictureCannotRead, name = name, reason = e))?;
     if image.width == 0 || image.height == 0 {
-        return Err(format!("the picture '{name}' is empty"));
+        return Err(t!(CorePictureEmpty, name = name));
     }
     Ok(image)
 }
@@ -115,9 +116,12 @@ pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
 fn check_header_size(width: u64, height: u64) -> Result<(), String> {
     let max = u64::from(MAX_PICTURE_SIDE);
     if width > max || height > max || width * height > MAX_PICTURE_PIXELS {
-        Err(format!(
-            "it is {width}×{height} pixels; the largest allowed is {max} pixels on a side and {} million pixels in all (for example 7000×7000); make the picture smaller",
-            MAX_PICTURE_PIXELS / 1_000_000
+        Err(t!(
+            CorePictureTooLargeDimensions,
+            width = width,
+            height = height,
+            max = max,
+            million = MAX_PICTURE_PIXELS / 1_000_000
         ))
     } else {
         Ok(())
@@ -228,7 +232,7 @@ fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     }
     let size = reader
         .output_buffer_size()
-        .ok_or("the picture is too large")?;
+        .ok_or_else(|| t!(CorePictureTooLarge))?;
     let mut buf = vec![0; size];
     let frame = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
     let (width, height) = (frame.width, frame.height);
@@ -253,12 +257,12 @@ fn decode_png(bytes: &[u8]) -> Result<Image, String> {
                 }
             }
             png::ColorType::Indexed => {
-                return Err("unsupported PNG color type (indexed)".to_owned());
+                return Err(t!(CorePictureIndexedPng));
             }
         }
     }
     if pixels.len() != pixel_count * 4 {
-        return Err("the picture data is incomplete".to_owned());
+        return Err(t!(CorePictureIncomplete));
     }
     premultiply(&mut pixels);
     Ok(Image {
@@ -284,13 +288,13 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Image, String> {
         .set_max_height(max);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
     decoder.decode_headers().map_err(|e| format!("{e:?}"))?;
-    let info = decoder.info().ok_or("no picture header")?;
+    let info = decoder.info().ok_or_else(|| t!(CorePictureNoHeader))?;
     check_header_size(u64::from(info.width), u64::from(info.height))?;
     let rgb = decoder.decode().map_err(|e| format!("{e:?}"))?;
     let (width, height) = (u32::from(info.width), u32::from(info.height));
     let pixel_count = (width as usize) * (height as usize);
     if rgb.len() != pixel_count * 3 {
-        return Err("the picture data is incomplete".to_owned());
+        return Err(t!(CorePictureIncomplete));
     }
     // JPEG has no transparency: every alpha is 255, nothing to premultiply.
     let mut pixels = Vec::with_capacity(pixel_count * 4);
@@ -346,16 +350,20 @@ impl TextureStore {
     /// The texture of `path`, decoding the file on first use.
     pub fn load(&mut self, vfs: &dyn Vfs, path: &ResPath) -> Result<TextureInfo, String> {
         if let Some(&id) = self.by_path.get(path) {
-            return self
-                .info(id)
-                .ok_or_else(|| "internal error: lost texture".to_owned());
+            return self.info(id).ok_or_else(|| t!(CorePictureLostTexture));
         }
         if let Some(message) = self.failed.get(path) {
             return Err(message.clone());
         }
         let result = vfs
             .read(path)
-            .map_err(|e| format!("cannot read the picture '{path}': {e}"))
+            .map_err(|e| {
+                t!(
+                    CorePictureCannotRead,
+                    name = path.as_str(),
+                    reason = e.to_string()
+                )
+            })
             .and_then(|bytes| decode_image(&bytes, path.as_str()));
         let image = match result {
             Ok(image) => image,
@@ -467,7 +475,13 @@ impl TextureStore {
             }
             let decoded = vfs
                 .read(path)
-                .map_err(|err| format!("cannot read the picture '{path}': {err}"))
+                .map_err(|err| {
+                    t!(
+                        CorePictureCannotRead,
+                        name = path.as_str(),
+                        reason = err.to_string()
+                    )
+                })
                 .and_then(|bytes| decode_image(&bytes, path.as_str()));
             match decoded {
                 // The object sizes were taken from the old size; keep the texture only if
@@ -475,9 +489,7 @@ impl TextureStore {
                 Ok(image) if image.width == e.width && image.height == e.height => {
                     e.pending = Some(image);
                 }
-                Ok(_) => problems.push(format!(
-                    "the picture '{path}' changed its size while the game ran"
-                )),
+                Ok(_) => problems.push(t!(CorePictureChangedSize, path = path.as_str())),
                 Err(message) => problems.push(message),
             }
         }

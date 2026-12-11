@@ -33,7 +33,9 @@ import com.kbs.murkaengine.editor.scene.GridLines
 import com.kbs.murkaengine.editor.scene.Handle
 import com.kbs.murkaengine.editor.scene.Handles
 import com.kbs.murkaengine.editor.scene.HitTest
+import com.kbs.murkaengine.editor.scene.JoystickRadius
 import com.kbs.murkaengine.editor.scene.ObjKind
+import com.kbs.murkaengine.editor.scene.contentBounds
 import com.kbs.murkaengine.editor.scene.Pt
 import com.kbs.murkaengine.editor.scene.ResizeMode
 import com.kbs.murkaengine.editor.scene.SceneDoc
@@ -47,10 +49,14 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** What a drag changes. */
-enum class DragKind { Move, Resize, Rotate }
+enum class DragKind { Move, Resize, Rotate, Radius }
 
-/** A live change on the canvas: the object (or the camera frame, [index] null) at [box]. */
-data class LiveEdit(val index: Int?, val kind: DragKind, val start: Box, val box: Box)
+/**
+ * A live change on the canvas: the object (or the camera frame, [index] null) at [box].
+ * [radius]: a joystick's new radius in code pixels (a [DragKind.Radius] drag; the preview is
+ * not overridden, the overlay draws the circle).
+ */
+data class LiveEdit(val index: Int?, val kind: DragKind, val start: Box, val box: Box, val radius: Double? = null)
 
 /** Canvas settings from the app settings and the top bar. */
 data class CanvasOptions(val showGrid: Boolean, val snap: Boolean, val grid: Int)
@@ -80,6 +86,7 @@ fun resizeMode(o: SceneObject): ResizeMode = when {
 private sealed interface Target {
     data class ObjHandle(val o: SceneObject, val handle: Handle, val grab: Pt) : Target
     data class ObjRotate(val o: SceneObject) : Target
+    data class ObjRadius(val o: SceneObject, val grab: Pt) : Target
     data class Obj(val o: SceneObject) : Target
     data class CamHandle(val handle: Handle, val grab: Pt) : Target
     data object Cam : Target
@@ -274,6 +281,10 @@ fun SceneCanvas(
                                 val b = target.o.box
                                 LiveEdit(target.o.index, DragKind.Rotate, b, b.copy(rotation = Snap.angle(Handles.rotation(Pt(b.x, b.y), p), opts.snap)))
                             }
+                            is Target.ObjRadius -> {
+                                val o = target.o
+                                LiveEdit(o.index, DragKind.Radius, o.box, o.box, JoystickRadius.radiusAt(o, p + target.grab, grid))
+                            }
                             Target.Cam -> {
                                 val f = d.frame
                                 LiveEdit(null, DragKind.Move, f, f.copy(x = Snap.value(f.x + dx, grid), y = Snap.value(f.y + dy, grid)))
@@ -328,7 +339,23 @@ fun SceneCanvas(
         if (sel != null) {
             val box = if (live != null && live.index == sel.index) live.box else sel.box
             sel.outline?.let { drawOutline(it, box, ::sp, view.s, dp, colors.tertiary) }
+            // A scroll: where its content reaches (the members as placed in the code).
+            if (sel.isScroll && (live == null || live.index != sel.index)) {
+                contentBounds(doc, sel)?.let { c ->
+                    val ctl = sp(Pt(c.x - c.w / 2, c.y + c.h / 2))
+                    val cbr = sp(Pt(c.x + c.w / 2, c.y - c.h / 2))
+                    drawRect(colors.tertiary, ctl, Size(cbr.x - ctl.x, cbr.y - ctl.y), style = Stroke(width = 1.5f * dp, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5 * dp, 4 * dp))))
+                }
+            }
             drawSelection(sel, box, view, w, h, ::sp, dp, colors.primary, colors.surface, measurer, labelStyle, colors.onPrimaryContainer, colors.primaryContainer, density)
+            if (sel.isJoystick) {
+                // The base circle and its radius handle (the area's center at rest).
+                val radius = (live?.takeIf { it.index == sel.index && it.kind == DragKind.Radius }?.radius
+                    ?: sel.num("radius") ?: 0.0) * JoystickRadius.factor(sel)
+                val c = sp(Pt(box.x, box.y))
+                drawCircle(colors.primary, radius = (radius * view.s).toFloat(), center = c, style = Stroke(width = 1.5f * dp, pathEffect = dash))
+                if (sel.canChangeRadius) drawHandle(sp(Pt(box.x + radius, box.y)), dp, colors.tertiary, colors.surface)
+            }
         }
     }
 }
@@ -378,6 +405,16 @@ private fun findTarget(doc: SceneDoc, view: SceneView, selection: Selection?, w:
                     best = Target.ObjHandle(sel, ph.handle, ph.world - world)
                     bestD = d
                 }
+            }
+        }
+        if (sel.canChangeRadius) {
+            val at = JoystickRadius.handle(sel, box)
+            val r = view.toScreen(w, h, at)
+            val d = dist(Offset(r.x.toFloat(), r.y.toFloat()))
+            // Strictly nearer: on a tie a resize handle at the same spot wins.
+            if (d < bestD) {
+                best = Target.ObjRadius(sel, at - world)
+                bestD = d
             }
         }
         if (best != null && !(bestD > onDot && insideOnScreen(box, view, w, h, p))) return best

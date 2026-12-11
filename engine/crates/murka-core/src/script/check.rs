@@ -1,11 +1,12 @@
 //! Compile-time information for the compiler (`docs/engine-api.md` §19 item 8) and project
 //! checks (`murka check`, `docs/ARCHITECTURE.md` §14).
 
+use murka_i18n::t;
 use std::collections::{HashMap, HashSet};
 
 use murka_lang::{
-    CallbackParams, Diagnostic, HandlerEvent, MurkaError, NameDefiningCall, NameKind, Severity,
-    SourceId, SourceMap, ValueRange, Vm, render_diagnostics,
+    CallbackParams, Diagnostic, HandlerEvent, LiteralArgCheck, MurkaError, NameDefiningCall,
+    NameKind, Severity, SourceId, SourceMap, ValueRange, Vm, render_diagnostics,
 };
 
 use super::loader::list_files;
@@ -26,7 +27,17 @@ const CREATE_MEMBERS: &[&str] = &[
     "Text",
     "Picture",
     "Animation",
+    "Scroll",
+    "Joystick",
     "Scene",
+    "square",
+    "circle",
+    "text",
+    "picture",
+    "animation",
+    "scroll",
+    "joystick",
+    "scene",
     "class",
     "shape",
 ];
@@ -41,7 +52,12 @@ fn range(r: Range) -> ValueRange {
 /// The allowed values of engine properties for the compile-time check of literals (L15).
 fn property_ranges(registry: &ClassRegistry) -> HashMap<String, Vec<ValueRange>> {
     let mut out: HashMap<String, Vec<ValueRange>> = HashMap::new();
-    for class in [ClassRegistry::GAME_OBJECT, ClassRegistry::TEXT] {
+    for class in [
+        ClassRegistry::GAME_OBJECT,
+        ClassRegistry::TEXT,
+        ClassRegistry::SCROLL,
+        ClassRegistry::JOYSTICK,
+    ] {
         for p in registry.properties(class) {
             if let Some(r) = p.range {
                 out.insert(p.name.to_owned(), vec![range(r)]);
@@ -120,6 +136,22 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
     let ranges = property_ranges(&world.registry);
     let info = vm.host_info_mut();
     info.default_base = Some("GameObject".to_owned());
+    // `Camera` is another spelling of the `camera` module (`docs/m15.1.md` §5.1).
+    info.module_aliases = vec![("Camera".to_owned(), "camera".to_owned())];
+    // The choice word `fixed` (`Move.type = fixed`) is the property `fixed` inside a class
+    // (`docs/m15.1.md` §8).
+    info.member_words = ["fixed".to_owned()].into_iter().collect();
+    // A bare word that is not one of the choice words (`Move.type = hello`) says what the
+    // property takes.
+    let mut type_hints = super::docs::doc_hints("GameObject.type");
+    type_hints.push(murka_lang::docs::note_line(&t!(CoreChoiceTypeJoystick)));
+    info.choice_hints.insert("type".to_owned(), type_hints);
+    info.choice_hints.insert(
+        "direction".to_owned(),
+        super::docs::doc_hints("Scroll.direction"),
+    );
+    // `Enemy[2]` on an object name means `find.objects("Enemy")[2]` (docs/m15.1.md §3).
+    info.object_index_call = Some(("find".to_owned(), "objectAt".to_owned()));
     info.sound_module = Some("audio".to_owned());
     info.module_callbacks = ["ready", "update", "physicsUpdate", "draw", "input", "back"]
         .map(String::from)
@@ -139,6 +171,16 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
         ("create.Picture", NameKind::Object),
         ("create.shape.Square", NameKind::Object),
         ("create.shape.Circle", NameKind::Object),
+        ("create.square", NameKind::Object),
+        ("create.circle", NameKind::Object),
+        ("create.text", NameKind::Object),
+        ("create.picture", NameKind::Object),
+        ("create.Scroll", NameKind::Object),
+        ("create.scroll", NameKind::Object),
+        ("create.Joystick", NameKind::Object),
+        ("create.joystick", NameKind::Object),
+        ("create.shape.square", NameKind::Object),
+        ("create.shape.circle", NameKind::Object),
         ("create.class.*", NameKind::Object),
         ("load.audio", NameKind::Sound),
     ]
@@ -173,10 +215,24 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
         .map(|(c, _)| c.to_owned())
         .collect();
     let info = vm.host_info_mut();
+    // A class named like a kind makes `create.<kind>` unclear; for a class `Square` the
+    // lowercase `create.square` is unclear too (`docs/m15.1.md` §4).
     for class in &classes {
-        if modules::CREATE_KINDS.contains(&class.as_str()) {
-            info.call_errors
-                .insert(format!("create.{class}"), modules::shape_clash(class));
+        for kind in modules::CREATE_KINDS {
+            let lower = modules::lowercase_kind(kind);
+            if class == kind {
+                info.call_errors
+                    .insert(format!("create.{kind}"), modules::shape_clash(kind, class));
+                info.call_errors.insert(
+                    format!("create.{lower}"),
+                    modules::shape_clash(&lower, class),
+                );
+            } else if *class == lower {
+                info.call_errors.insert(
+                    format!("create.{lower}"),
+                    modules::shape_clash(&lower, class),
+                );
+            }
         }
     }
     // Words beginners write for `create.Picture` (`create.Image(...)`), unless a class
@@ -186,10 +242,33 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
             if !classes.iter().any(|c| c == alias) {
                 info.call_errors.insert(
                     format!("create.{alias}"),
-                    format!("create has no method '{alias}' (did you mean create.Picture?)"),
+                    t!(CoreCheckCreateAlias, alias = alias),
                 );
             }
         }
+    }
+    // A literal object name `"Camera"` is a compile error (`docs/m15.1.md` §5.1); the
+    // run-time check covers names made by code.
+    let info = vm.host_info_mut();
+    let mut creators: Vec<String> = [
+        "Square", "Circle", "Text", "Picture", "square", "circle", "text", "picture",
+    ]
+    .iter()
+    .flat_map(|k| [format!("create.{k}"), format!("create.shape.{k}")])
+    .collect();
+    creators.extend(
+        ["Scroll", "scroll", "Joystick", "joystick"]
+            .iter()
+            .map(|k| format!("create.{k}")),
+    );
+    for class in &classes {
+        creators.push(format!("create.class.{class}"));
+        creators.push(format!("create.{class}"));
+    }
+    for path in creators {
+        info.literal_args
+            .entry(path)
+            .or_insert_with(|| LiteralArgCheck::new(1, super::shake::reserved_name_problem));
     }
     let classes: Vec<String> = classes
         .into_iter()
@@ -210,9 +289,7 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
 /// Callback names of other engines that this one never calls, with what to write instead
 /// (a warning at the `func` line, `engine-api.md` §22.6).
 fn callback_habits() -> HashMap<String, String> {
-    let collision = "write func collision(other) in a class (this object touched other), or \
-                     func collision(\"Name\") at the top level";
-    let groups: [(&[&str], &str); 6] = [
+    let groups: [(&[&str], String); 6] = [
         (
             &[
                 "onCollisionEnter",
@@ -234,7 +311,7 @@ fn callback_habits() -> HashMap<String, String> {
                 "on_body_entered",
                 "_on_area_entered",
             ],
-            collision,
+            t!(CoreCheckHabitCollision),
         ),
         (
             &[
@@ -245,11 +322,11 @@ fn callback_habits() -> HashMap<String, String> {
                 "FixedUpdate",
                 "onPhysicsUpdate",
             ],
-            "write func physicsUpdate(dt): it runs 60 times a second",
+            t!(CoreCheckHabitPhysics),
         ),
         (
             &["_process", "Update", "onUpdate", "_update"],
-            "write func update(dt): it runs every frame",
+            t!(CoreCheckHabitUpdate),
         ),
         (
             &[
@@ -260,12 +337,9 @@ fn callback_habits() -> HashMap<String, String> {
                 "onCreate",
                 "_init_scene",
             ],
-            "write func ready(): it runs once when the object starts",
+            t!(CoreCheckHabitReady),
         ),
-        (
-            &["_draw", "onDraw", "OnGUI"],
-            "write func draw(): it runs every frame",
-        ),
+        (&["_draw", "onDraw", "OnGUI"], t!(CoreCheckHabitDraw)),
         (
             &[
                 "onClick",
@@ -276,16 +350,15 @@ fn callback_habits() -> HashMap<String, String> {
                 "onMouseDown",
                 "_on_pressed",
             ],
-            "write func pressed() in a class (this object was tapped), or \
-             func pressed(\"Name\") at the top level",
+            t!(CoreCheckHabitPressed),
         ),
     ];
     let mut out = HashMap::new();
-    for (names, what) in groups {
+    for (names, advice) in groups {
         for name in names {
             out.insert(
                 (*name).to_owned(),
-                format!("the engine never calls '{name}': {what}"),
+                t!(CoreCheckHabit, name = name, advice = advice),
             );
         }
     }
@@ -331,10 +404,10 @@ pub(crate) fn compile_scripts(vm: &mut Vm<World>, world: &World) -> Compiled {
     let mut duplicates: Vec<_> = by_name.into_iter().filter(|(_, p)| p.len() > 1).collect();
     duplicates.sort();
     for (class, files) in duplicates {
-        problems.push(format!(
-            "class '{class}' is declared in several files ({}); class names must be unique in \
-             the project",
-            files.join(", ")
+        problems.push(t!(
+            CoreCheckDuplicateClass,
+            class = class,
+            files = files.join(", ")
         ));
     }
     Compiled {
@@ -347,7 +420,21 @@ pub(crate) fn compile_scripts(vm: &mut Vm<World>, world: &World) -> Compiled {
 /// "project.mproj: the script 'main.murka' of scene 'Main' does not exist" (`what` is
 /// `file` or `script`), for `murka check` and for a game entering that scene.
 pub(crate) fn missing_scene_file(what: &str, file: &ResPath, scene: &str) -> String {
-    format!("{MANIFEST_FILE}: the {what} '{file}' of scene '{scene}' does not exist")
+    if what == "script" {
+        t!(
+            CoreCheckSceneScriptMissing,
+            manifest = MANIFEST_FILE,
+            path = file.as_str(),
+            scene = scene
+        )
+    } else {
+        t!(
+            CoreCheckSceneFileMissing,
+            manifest = MANIFEST_FILE,
+            path = file.as_str(),
+            scene = scene
+        )
+    }
 }
 
 /// One message of [`check_project`] in structured form, for the editor (JSON over JNI,
@@ -558,7 +645,11 @@ pub fn check_project(vfs: Box<dyn Vfs>) -> CheckReport {
                 );
                 report.add(&diagnostics, &collision_sources);
             }
-            Err(e) => report.problem(format!("cannot read the collision file '{path}': {e}")),
+            Err(e) => report.problem(t!(
+                CoreMcolCannotRead,
+                path = path.as_str(),
+                error = e.to_string()
+            )),
         }
     }
 

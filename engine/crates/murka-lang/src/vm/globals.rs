@@ -11,6 +11,8 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use murka_i18n::t;
+
 use super::{RuntimeError, Vm};
 use crate::bytecode::{LockType, ModuleProto};
 use crate::compiler::lock_error;
@@ -111,10 +113,7 @@ impl<H> Vm<H> {
     pub(super) fn get_global_instr(&mut self, module: GcRef, i: u32) -> Result<(), String> {
         let var = &self.globals.vars[self.global_slot(module, i)?];
         if !var.defined {
-            return Err(format!(
-                "global '{}' has no value yet (its 'global' declaration has not run)",
-                var.name
-            ));
+            return Err(t!(LangGlobalNoValue, name = var.name.as_str()));
         }
         let v = var.value;
         self.push(v);
@@ -146,7 +145,7 @@ impl<H> Vm<H> {
     fn store_global(&mut self, slot: usize, v: Value, declaring: bool) -> Result<(), String> {
         let var = &self.globals.vars[slot];
         if var.is_const && !declaring {
-            return Err(format!("cannot assign to constant '{}'", var.name));
+            return Err(t!(LangGlobalConstAssign, name = var.name.as_str()));
         }
         let v = match (&var.lock, var.lock_module) {
             (Some(lock), Some(module)) => self
@@ -199,7 +198,7 @@ impl<H> Vm<H> {
             .index
             .get(name)
             .copied()
-            .ok_or_else(|| RuntimeError::new(format!("there is no global '{name}'")))?;
+            .ok_or_else(|| RuntimeError::new(t!(LangGlobalMissing, name = name)))?;
         self.store_global(slot as usize, value, false)
             .map_err(RuntimeError::new)
     }

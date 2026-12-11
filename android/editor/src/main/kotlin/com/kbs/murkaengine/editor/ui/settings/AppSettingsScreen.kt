@@ -23,6 +23,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.kbs.murkaengine.editor.EditorApplication
 import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.editor.settings.AppIcon
+import com.kbs.murkaengine.editor.settings.AppLanguage
 import com.kbs.murkaengine.editor.settings.AppSettings
 import com.kbs.murkaengine.editor.settings.LocalAppSettings
 import com.kbs.murkaengine.editor.settings.SeedColor
@@ -97,6 +99,15 @@ fun AppSettingsScreen(app: EditorApplication, nav: Navigator) {
 
     ScreenScaffold(title = stringResource(R.string.settings_title), onBack = nav::back) { padding ->
         FormColumn(padding) {
+            SectionTitle(stringResource(R.string.settings_language))
+            // Each language in its own name (not translated); no "System" choice (answer 94b).
+            // AppCompat recreates the activity, so the whole app switches at once.
+            ChoiceGroup(
+                choices = AppLanguage.entries.map { Choice(it, stringResource(it.nativeName)) },
+                selected = settings.language,
+                onSelect = { language -> app.settings.setLanguage(language) },
+            )
+
             SectionTitle(stringResource(R.string.settings_color))
             ColorPicker(settings) { seed -> scope.launch { app.settings.setSeed(seed) } }
 
@@ -123,6 +134,30 @@ fun AppSettingsScreen(app: EditorApplication, nav: Navigator) {
                         modifier = Modifier.weight(1f),
                     )
                 }
+            }
+
+            SectionTitle(stringResource(R.string.settings_code_editor))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .selectable(
+                        selected = settings.autoIndent,
+                        role = Role.Switch,
+                        onClick = { scope.launch { app.settings.setAutoIndent(!settings.autoIndent) } },
+                    )
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.settings_auto_indent), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        stringResource(R.string.settings_auto_indent_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = settings.autoIndent, onCheckedChange = null)
             }
 
             Row(

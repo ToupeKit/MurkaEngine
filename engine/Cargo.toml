@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/murka-i18n",
     "crates/murka-lang",
     "crates/murka-box2d-sys",
     "crates/murka-physics",
@@ -25,6 +26,7 @@ publish = false
 # Internal crates. The edges between them follow docs/ARCHITECTURE.md §4.2; any new
 # cross-crate edge needs an architect review.
 [workspace.dependencies]
+murka-i18n = { path = "crates/murka-i18n" }
 murka-lang = { path = "crates/murka-lang" }
 murka-box2d-sys = { path = "crates/murka-box2d-sys" }
 murka-physics = { path = "crates/murka-physics" }

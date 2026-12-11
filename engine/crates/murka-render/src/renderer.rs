@@ -406,7 +406,14 @@ impl Renderer {
                 gl.active_texture(glow::TEXTURE0);
                 let mut bound_sampler = None;
                 let mut space = None;
+                // The scissor in use: the game area (`None`) or a clip (`Scroll` members).
+                let mut scissor: Option<[i32; 4]> = None;
                 for batch in &geometry.batches {
+                    if scissor != batch.clip {
+                        scissor = batch.clip;
+                        let [x, y, w, h] = batch.clip.unwrap_or([vx, vy, vw, vh]);
+                        gl.scissor(x, y, w, h);
+                    }
                     // Glyphs are smooth however the project samples its pictures.
                     let wanted = match batch.texture {
                         TextureKey::Glyphs(_) => self.linear,

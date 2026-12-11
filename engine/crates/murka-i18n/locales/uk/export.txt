@@ -1,0 +1,150 @@
+# Translation of en/export.txt (Ukrainian).
+# The hint labels are translated: hint → підказка, example → приклад, note → примітка.
+
+# ---- Shared (lib.rs) ----
+export.io.hint = підказка: перевірте, що файл існує, його можна прочитати і диск не заповнений
+export.cancelled = експорт скасовано
+export.what.writing_apk = запис APK
+export.what.writing_bundle = запис AAB
+export.what.reading_apk_to_sign = читання APK для підпису
+export.what.reading_engine_lib = читання бібліотеки рушія
+export.what.reading = читання {what}
+export.too_big_apk = APK вийшов би більшим за 2 ГБ
+
+# ---- Package, alias and key-name checks (names.rs) ----
+export.alias.bad = назва ключа {alias}: використовуйте латинські літери, цифри, '_', '-' або '.' (приклад: --alias game)
+export.package.fail = {problem}\n  приклад: package = "{example}" у project.mproj або --package {example}\n  примітка: назва пакета — це ідентифікатор гри на телефоні та в Google Play: дві або більше частин через крапку, кожна починається з латинської літери; лише a-z, A-Z, 0-9 і _
+export.package.empty = гра не має назви пакета
+export.package.space = у назві пакета {shown} є пробіл
+export.package.reserved = назва пакета {shown} належить самому MurkaEngine; виберіть свою
+export.package.one_part = назва пакета {shown} має містити щонайменше дві частини, розділені крапкою
+export.package.empty_part = у назві пакета {shown} є порожня частина (дві крапки поспіль або крапка на початку чи в кінці)
+export.package.bad_char = назва пакета {shown}: символ '{bad}' не дозволено, можна лише латинські літери, цифри та _
+export.package.bad_start = назва пакета {shown}: частина '{part}' має починатися з латинської літери
+export.package.too_long = назва пакета {shown} задовга ({length} {length|символ|символи|символів}, максимум 150)
+export.package.warn_example = назва пакета {shown} підходить для тестування, але Google Play не приймає com.example: перед публікацією виберіть свою (наприклад, {example})
+export.package.warn_java_keyword = у назві пакета {shown} є частина '{word}' — зарезервоване слово Java; це може зламати деякі інструменти Android: виберіть інше слово (наприклад, {example})
+export.package.warn_uppercase = у назві пакета {shown} є великі літери; зазвичай назви пакетів пишуть малими літерами
+
+# ---- Building the APK (apk.rs) ----
+export.template.unusable = шаблон плеєра {path} не можна використати: {reason}
+export.template.hint = підказка: візьміть player-template.apk тієї ж версії MurkaEngine (зберіть його командою ./gradlew :player:assembleTemplate)
+export.template.unusable_short = шаблон плеєра не можна використати: {reason}
+export.apk.too_many_files = гра має {files} {files|файл|файли|файлів}; APK вміщує щонайбільше {max}
+export.apk.shrink_hint = підказка: видаліть непотрібні файли або перелічіть їх в exportExclude у project.mproj
+export.apk.write_failed = запис APK: {error}
+export.manifest.read_hint = підказка: експортуйте папку, у якій лежить project.mproj
+export.manifest.no_name = у project.mproj немає назви гри
+export.manifest.no_name_hint = приклад: name = "My Game"
+export.manifest.no_version = у project.mproj немає версії
+export.manifest.no_version_hint = приклад: version = "1.0.0"
+export.libs.source_bad = джерело бібліотеки рушія {source}: {error}
+export.libs.source_hint = підказка: вкажіть APK або zip з lib/<abi>/libmurka.so чи папку з <abi>/libmurka.so
+export.abi.missing = у цій збірці MurkaEngine немає рушія для {abi}
+export.abi.missing_hint = підказка: виберіть {other} або встановіть універсальний APK MurkaEngine
+export.abi.looked_in = примітка: де шукали: {list}
+export.abi.looked_nowhere = ніде
+export.key.file_unreadable = файл ключа {path}: {error}
+export.key.file_unreadable_hint = підказка: виберіть сховище ключів ще раз або створіть нове: murka keygen my-games.p12
+export.abi.none_chosen = не вибрано жодного ABI
+export.abi.none_chosen_hint = підказка: виберіть arm64-v8a, armeabi-v7a або обидва
+export.manifest.version_code_range = versionCode {code} поза допустимим діапазоном
+export.manifest.version_code_hint = приклад: versionCode = 1 (ціле число від 1 до 2100000000)
+export.icon.bad = значок гри {path}: {error}
+export.icon.read_hint = підказка: покладіть зображення в проєкт або видаліть рядок icon з project.mproj
+export.icon.format_hint = підказка: використайте зображення PNG або JPEG, найкраще квадрат 512 × 512 пікселів: icon = res("icon.png") у project.mproj
+export.icon.png_failed = не вдається записати значок PNG: {error}
+export.icon.warn_none = гра не має значка, тому буде показано стандартний значок MurkaEngine: задайте свій рядком icon = res("icon.png") у project.mproj
+
+# ---- Packing the game folder (pack.rs) ----
+export.pack.no_manifest = у {folder} немає project.mproj
+export.pack.bad_char = у назві файлу {name} є перенесення рядка або інший керувальний символ
+export.pack.rename_hint = підказка: перейменуйте його, використовуючи літери, цифри, пробіли, '-' і '_'
+export.pack.link_loop = посилання {link} веде назад у папку, у якій саме лежить (петля посилань)
+export.pack.link_loop_hint = підказка: посилання на папку вказує на її ж батьківську папку? Видаліть його
+export.pack.too_deep = папки вкладені надто глибоко: {folder}
+export.pack.not_text = назва файлу {name} — не текст у правильному кодуванні
+export.pack.rename_hint_short = підказка: перейменуйте його, використовуючи літери, цифри, '-' і '_'
+export.pack.link_outside = посилання {link} вказує за межі проєкту (на {target})
+# what: export.pack.kind_* in the accusative ("скопіюйте папку/файл").
+export.pack.link_outside_hint = підказка: скопіюйте {what} у проєкт замість посилання, потім видаліть посилання {link}
+export.pack.kind_folder = папку
+export.pack.kind_file = файл
+
+# ---- Signing keys (keys/*.rs) ----
+export.key.wrong_password = пароль не підходить до цього файлу ключа
+export.key.wrong_password_hint = підказка: введіть пароль сховища ключів, який ви вибрали під час створення ключа; регістр літер має значення
+export.key.unreadable = цей файл ключа не вдається прочитати: {what}
+export.key.unreadable_hint = підказка: виберіть сам файл сховища ключів (.p12, .pfx, .jks або .keystore), а не змінену чи обрізану копію
+export.key.convert_hint = підказка: перетворіть його на комп'ютері: keytool -importkeystore -srckeystore {old} -destkeystore new.p12 -deststoretype pkcs12
+export.key.new_key_hint = підказка: створіть новий ключ у MurkaEngine (Ключі підпису → Створити ключ) або на комп'ютері: murka keygen my-games.p12
+export.key.jceks = цей файл ключа — сховище JCEKS, MurkaEngine не може його прочитати
+export.key.bks = цей файл ключа схожий на сховище BKS (Bouncy Castle), MurkaEngine не може його прочитати
+export.key.pem = це текстовий файл PEM, а не сховище ключів
+export.key.pem_hint = підказка: запакуйте ключ і його сертифікат у .p12 на комп'ютері: openssl pkcs12 -export -inkey key.pem -in cert.pem -out key.p12
+export.key.unknown_file = MurkaEngine не знає такого файлу ключа
+export.key.unknown_file_hint = підказка: виберіть сховище ключів: .p12, .pfx, .jks або .keystore (їх створюють Android Studio і keytool)
+export.key.only_certs = у цьому файлі ключа немає ключа підпису (лише сертифікати)
+export.key.why_cert_damaged = його сертифікат пошкоджено ({error})
+export.key.why_cert_key = ключ його сертифіката не вдається прочитати ({error})
+export.key.why_not_match = ключ "{alias}" не відповідає своєму сертифікату
+export.key.why_jks_short = файл JKS обрізано
+export.key.why_cert_type = сертифікат типу {kind}
+export.key.why_not_jks = це не файл JKS
+export.key.why_jks_version = JKS версії {version}
+export.key.why_too_many_entries = забагато записів
+export.key.why_too_many_certs = забагато сертифікатів
+export.key.why_entry_type = запис типу {kind}
+export.key.why_key_damaged = його ключ пошкоджено ({error})
+export.key.why_key_short = його ключ закороткий
+export.key.why_pkcs12_damaged = його структуру PKCS#12 пошкоджено ({error})
+export.key.why_pkcs12_version = PKCS#12 версії {version}
+export.key.why_mac_range = кількість ітерацій MAC поза допустимим діапазоном
+export.key.no_alias = у файлі ключа немає ключа з назвою "{alias}"
+export.key.list_hint = підказка: ключі в цьому файлі: {list}
+export.key.choose_one = у файлі ключа {count} {count|ключ|ключі|ключів}; виберіть один
+export.key.choose_example = приклад: murka export --keystore my-games.p12 --alias {alias} <game_dir>
+export.key.needs_key_password = ключ "{alias}" має власний пароль, не такий, як у сховища ключів
+export.key.needs_key_password_hint = підказка: введіть пароль ключа (keytool питав його як «key password» під час створення ключа); у командному рядку задайте MURKA_KEY_PASSWORD
+export.key.key_password_wrong = пароль ключа не підходить до ключа "{alias}"
+export.key.key_password_wrong_hint = підказка: регістр літер має значення; якщо ключ має той самий пароль, що й сховище, залиште пароль ключа порожнім
+export.key.too_small = ключ "{alias}" має лише {bits} {bits|біт|біти|бітів}; MurkaEngine підписує ключами RSA від 2048 бітів
+export.key.not_rsa = це ключ {algorithm}; поки що MurkaEngine вміє підписувати лише ключами RSA
+export.key.sign_failed = не вдається підписати: {error}
+export.key.make_failed = не вдається створити ключ: {error}
+export.key.write_failed = не вдається записати файл ключа: {error}
+export.key.days_bad = ключ не може діяти {days} {days|день|дні|днів}
+export.key.days_hint = підказка: використовуйте від {min} до {max} днів (близько 100 років); зазвичай вибирають {usual} днів (близько 27 років)
+export.key.days_play_hint = підказка: для Google Play потрібні ключі, дійсні й після 2033 року
+export.key.jks_protection = цей ключ JKS захищено алгоритмом {oid}, MurkaEngine не може його прочитати
+export.key.protected_with = цей файл ключа захищено алгоритмом {what}, MurkaEngine не може його прочитати
+export.key.public_key_mode = цей файл ключа підписано відкритим ключем (режим цілісності PKCS#12 з відкритим ключем), MurkaEngine не може його прочитати
+export.key.public_key_mode_hint = підказка: експортуйте ключ знову з паролем у програмі, яка його створила
+export.key.cert_unreadable = сертифікат ключа не вдається прочитати ({error})
+export.key.signing_cert_unreadable = сертифікат підпису не вдається прочитати: {error}
+
+# ---- App bundle (aab/*.rs) ----
+export.aab.kit_unusable = набір AAB {path} не можна використати: {reason}
+export.aab.kit_unusable_short = набір AAB не можна використати: {reason}
+export.aab.kit_hint = підказка: візьміть player-aab-kit.zip тієї ж версії MurkaEngine (зберіть його командою ./gradlew :player:aabKit)
+export.aab.name_line_break = у назві файлу {name} є перенесення рядка
+export.aab.name_line_break_hint = підказка: перейменуйте файл без перенесень рядка
+export.aab.folder_hash = у назві папки "{dir}" (у {path}) є '#', а в AAB цей знак зарезервовано для вибору пристроїв
+export.aab.folder_hash_hint = підказка: перейменуйте папку без '#' або перелічіть її в exportExclude у project.mproj
+export.aab.changed = файл {name} змінився, поки збирався AAB
+export.aab.changed_hint = підказка: експортуйте ще раз, коли жоден інший застосунок не змінюватиме файли проєкту
+export.aab.warn_no_64bit = в AAB немає рушія arm64-v8a; Google Play не приймає застосунки без 64-бітного коду: експортуйте з --abi both
+export.aab.bad_orientation = невідома орієнтація екрана {value}
+
+# ---- Export and keys in the editor (murka-android export.rs) ----
+export.jni.key_file_unreadable = файл ключа не вдається прочитати: {error}
+export.jni.key_file_unreadable_hint = підказка: імпортуйте файл ключа ще раз
+export.jni.password_short = пароль закороткий: пароль ключа має містити щонайменше {min} {min|символ|символи|символів}
+export.jni.password_short_hint = підказка: використайте довший пароль і зберігайте його надійно; без нього ключем не можна буде користуватися
+export.jni.cannot_save_key = не вдається зберегти новий ключ: {error}
+export.jni.part_in_the_way = підказка: заважає {path} (залишок минулої спроби?); видаліть його й спробуйте ще раз
+export.jni.free_space = підказка: звільніть місце на телефоні й спробуйте ще раз
+export.jni.output_dir = {path}: {error}
+export.bug.editor_hint = підказка: це помилка редактора, повідомте про неї, будь ласка
+export.check.give_apk_hint = підказка: вкажіть файл .apk, створений командою murka export або Gradle
+export.check.give_aab_hint = підказка: вкажіть файл .aab, створений командою murka export --aab, або набір AAB

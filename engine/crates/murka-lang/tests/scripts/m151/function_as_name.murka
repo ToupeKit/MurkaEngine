@@ -1,0 +1,1 @@
+var function = 5                # expect-error: 'function' is a keyword (the same as 'func')

@@ -1,0 +1,21 @@
+[package]
+name = "murka-i18n"
+description = "Engine message catalogue: message keys, en/ru/uk texts, plurals, process language"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# A leaf crate: no dependencies at all, so every crate that shows text (murka-lang too, which
+# must not know the engine) may use it (docs/m15.1.md §10.2).
+[dependencies]
+
+[features]
+# A key of locales/en/ without a Russian or Ukrainian text is a build error instead of an
+# English fallback (`tools/check.sh --strict`, before "commit main").
+strict = []
+
+[lints]
+workspace = true

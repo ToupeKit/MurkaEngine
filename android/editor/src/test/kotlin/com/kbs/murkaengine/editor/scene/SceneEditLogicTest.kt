@@ -257,6 +257,23 @@ class SceneEditLogicTest {
         assertNull(Layers.orderTarget(listOf(obj(0), obj(1, fixed = true)), 0, 0))
     }
 
+    @Test
+    fun layersSecondMoveNamesTheObjectNowAtTheIndex() {
+        // Bug (M15.1): after one move the section's index list is the same ([1, 0]) while the
+        // names swapped places, so a drop handled with the document of the first move sent
+        // `index: 1, name: "Square1"` for Circle1's row and Rust refused it as stale ("The code
+        // changed; try again"). The op must come from the document as it is at the drop.
+        val first = listOf(obj(0, name = "Square1"), obj(1, name = "Circle1"))
+        assertEquals(SceneOps.order(1, "Circle1", 0), Layers.orderOp(first, 1, 1))
+        val afterMove = listOf(obj(0, name = "Circle1"), obj(1, name = "Square1"))
+        assertEquals(Layers.list(first, LayerSection.Objects), Layers.list(afterMove, LayerSection.Objects))
+        // Dragging the top row (index 1) down again: the op names Square1, not Circle1.
+        assertEquals(SceneOps.order(1, "Square1", 0), Layers.orderOp(afterMove, 1, 1))
+        // Nothing moves: no op.
+        assertNull(Layers.orderOp(afterMove, 1, 0))
+        assertNull(Layers.orderOp(afterMove, 7, 0))
+    }
+
     // ---- canvas commits -----------------------------------------------------------------
 
     private val noCamera = CameraInfo(false, false, 0.0, 0.0, 1.0, null)

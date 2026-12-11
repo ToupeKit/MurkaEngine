@@ -9,6 +9,8 @@
 //!   `body.rounding`) are compared with what the body was made from and updated when they
 //!   changed; objects that were destroyed, left the tree or lost their `type` lose their
 //!   body. A destroyed object stops colliding at once, not only at the end of the frame.
+//!   A dynamic body whose shapes were rebuilt inside static or kinematic ground (a texture
+//!   change rebuilt its traced outline) is pushed straight out at once (decision 101a).
 //! - **Scripts teleport, physics moves.** The world pose of every body is remembered after
 //!   each step; an object whose pose differs before the next step was moved by a script
 //!   (`x = ...`, a smooth change) and is put there with `b2Body_SetTransform`. After the
@@ -48,6 +50,7 @@
 //! Units are the engine's (pixels, y up, clockwise degrees); `murka-physics` converts to
 //! meters with the project's `physics.pixelsPerMeter`.
 
+use murka_i18n::t;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -276,6 +279,9 @@ pub struct ScenePhysics {
     failure: Option<String>,
     /// How far the frame is drawn from the last step's start to its end (0..=1).
     render_alpha: f64,
+    /// Bodies that the last sync pushed out of the ground after their shapes were rebuilt
+    /// (their objects take the new pose at the start of the step).
+    pushed: Vec<NodeId>,
 }
 
 impl std::fmt::Debug for ScenePhysics {
@@ -470,6 +476,56 @@ fn wrap180(degrees: f64) -> f64 {
     if d.is_finite() { d } else { 0.0 }
 }
 
+/// Writes the pose Box2D gave a body (world pixels, clockwise degrees) into its object, in
+/// the parent's space, and remembers it, so the next sync sees no script move.
+fn write_back(
+    tree: &mut SceneTree,
+    id: NodeId,
+    entry: &mut BodyEntry,
+    ppm: f64,
+    position: [f64; 2],
+    rotation: f64,
+) {
+    let Some(parent) = parent_xform(tree, id) else {
+        return;
+    };
+    if parent.scale == 0.0 || !parent.scale.is_finite() {
+        return;
+    }
+    // Box2D keeps positions in 32-bit meters: a body that did not really move comes back as
+    // the rounded value of where it was put. Keep the object's exact value then, so resting
+    // and teleported objects do not drift by float noise.
+    let same = |px: f64, got: f64| ((px / ppm) as f32) as f64 * ppm == got;
+    if same(entry.pose.x, position[0])
+        && same(entry.pose.y, position[1])
+        && wrap180(rotation - entry.pose.rotation).abs() < 1e-3
+    {
+        return;
+    }
+    let fixed = entry.config.fixed_rotation;
+    // Continuous rotation: Box2D gives −180..180, the object keeps its turns.
+    let world_rotation = if fixed {
+        entry.pose.rotation
+    } else {
+        entry.pose.rotation + wrap180(rotation - entry.pose.rotation)
+    };
+    let (sin, cos) = crate::draw::sin_cos_degrees(parent.rotation);
+    let (dx, dy) = (position[0] - parent.x, position[1] - parent.y);
+    let lx = (dx * cos - dy * sin) / parent.scale;
+    let ly = (dx * sin + dy * cos) / parent.scale;
+    let Some(o) = tree.get_mut(id).and_then(|n| n.kind.object_mut()) else {
+        return;
+    };
+    o.x = finite(lx);
+    o.y = finite(ly);
+    if !fixed {
+        o.rotation = finite(world_rotation - parent.rotation);
+    }
+    if let Some(xf) = global_xform(tree, id) {
+        entry.pose = Pose::of(xf);
+    }
+}
+
 /// The transform of the objects above `id` (identity for objects of the scene root).
 fn parent_xform(tree: &SceneTree, id: NodeId) -> Option<Xform> {
     let parent = tree.get(id)?.parent()?;
@@ -496,6 +552,7 @@ impl ScenePhysics {
             debug_draw: false,
             failure: None,
             render_alpha: 1.0,
+            pushed: Vec::new(),
         }
     }
 
@@ -537,7 +594,7 @@ impl ScenePhysics {
             };
             match PhysicsWorld::new(settings) {
                 Ok(w) => self.world = Some(w),
-                Err(e) => self.failure = Some(format!("physics is off in this scene: {e}")),
+                Err(e) => self.failure = Some(t!(CorePhysicsOff, error = e.to_string())),
             }
         }
         self.world.as_mut()
@@ -605,6 +662,7 @@ impl ScenePhysics {
                 return false;
             };
             let body = entry.body;
+            let mut rebuilt = false;
             if config != entry.config {
                 let old = entry.config.clone();
                 if config.kind != old.kind {
@@ -616,7 +674,7 @@ impl ScenePhysics {
                 if config.fixed_rotation != old.fixed_rotation {
                     w.set_fixed_rotation(body, config.fixed_rotation);
                 }
-                let rebuilt = config.shapes != old.shapes || config.sensor != old.sensor;
+                rebuilt = config.shapes != old.shapes || config.sensor != old.sensor;
                 if rebuilt {
                     w.clear_shapes(body);
                     config.add_shapes(w, body);
@@ -637,6 +695,14 @@ impl ScenePhysics {
                     w.set_transform(entry.body, [pose.x, pose.y], pose.rotation);
                 }
                 entry.pose = pose;
+            }
+            // New shapes that start inside the ground (a texture change rebuilt the traced
+            // outline, a new collision file) are pushed out at once, not softly by Box2D
+            // over many steps (`docs/m15.1.md` §15, 101a).
+            let dynamic = entry.config.kind == BodyKind::Dynamic && !entry.config.sensor;
+            let body = entry.body;
+            if rebuilt && dynamic && self.world.as_mut().is_some_and(|w| w.push_out(body)) {
+                self.pushed.push(id);
             }
             return true;
         }
@@ -714,8 +780,22 @@ impl ScenePhysics {
     /// restored, moved bodies write their poses back, and new contacts are collected.
     pub fn step(&mut self, tree: &mut SceneTree, dt: f64) {
         self.collisions.clear();
+        let pushed = std::mem::take(&mut self.pushed);
         if self.world.is_none() || dt <= 0.0 || !dt.is_finite() {
             return;
+        }
+        // Bodies the sync pushed out of the ground: their objects are there at once (also
+        // where this step is drawn from).
+        if let Some(w) = self.world.as_ref() {
+            let ppm = w.pixels_per_meter();
+            for id in pushed {
+                let Some(entry) = self.bodies.get_mut(&id) else {
+                    continue;
+                };
+                if let Some((position, rotation)) = w.transform(entry.body) {
+                    write_back(tree, id, entry, ppm, position, rotation);
+                }
+            }
         }
         // Pending moves, in tree order (deterministic). An object goes only as far as
         // nothing solid is in the way (`limit_move`).
@@ -781,53 +861,14 @@ impl ScenePhysics {
             w.set_velocity(entry.body, v);
         }
         // Moved bodies → objects.
+        let ppm = w.pixels_per_meter();
         let moves = w.moves().to_vec();
         for m in moves {
             let Some(id) = self.slots.get(m.user as usize).copied().flatten() else {
                 continue;
             };
-            let Some(entry) = self.bodies.get_mut(&id) else {
-                continue;
-            };
-            let Some(parent) = parent_xform(tree, id) else {
-                continue;
-            };
-            if parent.scale == 0.0 || !parent.scale.is_finite() {
-                continue;
-            }
-            // Box2D keeps positions in 32-bit meters: a body that did not really move comes
-            // back as the rounded value of where it was put. Keep the object's exact value
-            // then, so resting and teleported objects do not drift by float noise.
-            let ppm = w.pixels_per_meter();
-            let same = |px: f64, got: f64| ((px / ppm) as f32) as f64 * ppm == got;
-            if same(entry.pose.x, m.position[0])
-                && same(entry.pose.y, m.position[1])
-                && wrap180(m.rotation - entry.pose.rotation).abs() < 1e-3
-            {
-                continue;
-            }
-            let fixed = entry.config.fixed_rotation;
-            // Continuous rotation: Box2D gives −180..180, the object keeps its turns.
-            let world_rotation = if fixed {
-                entry.pose.rotation
-            } else {
-                entry.pose.rotation + wrap180(m.rotation - entry.pose.rotation)
-            };
-            let (sin, cos) = crate::draw::sin_cos_degrees(parent.rotation);
-            let (dx, dy) = (m.position[0] - parent.x, m.position[1] - parent.y);
-            let lx = (dx * cos - dy * sin) / parent.scale;
-            let ly = (dx * sin + dy * cos) / parent.scale;
-            let Some(o) = tree.get_mut(id).and_then(|n| n.kind.object_mut()) else {
-                continue;
-            };
-            o.x = finite(lx);
-            o.y = finite(ly);
-            if !fixed {
-                o.rotation = finite(world_rotation - parent.rotation);
-            }
-            // The pose as the objects now give it, so the next sync sees no script move.
-            if let Some(xf) = global_xform(tree, id) {
-                entry.pose = Pose::of(xf);
+            if let Some(entry) = self.bodies.get_mut(&id) {
+                write_back(tree, id, entry, ppm, m.position, m.rotation);
             }
         }
         for (&id, entry) in self.bodies.iter_mut() {

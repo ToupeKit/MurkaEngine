@@ -1,6 +1,7 @@
 //! Signing: builds the APK Signing Block with a v2 and a v3 block and inserts it between the
 //! ZIP entries and the central directory.
 
+use murka_i18n::t;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 
@@ -27,7 +28,7 @@ pub fn signature_blocks(
         .map_err(|e| {
             ExportError::new(
                 ErrorKind::UnsupportedKey,
-                format!("the signing certificate cannot be read: {e}"),
+                t!(ExportKeySigningCertUnreadable, error = e.to_string()),
             )
         })?
         .spki;
@@ -101,7 +102,7 @@ pub fn sign_written(
         central_directory,
         mut eocd,
     } = written;
-    let io = |e: std::io::Error| ExportError::io("writing the APK", &e);
+    let io = |e: std::io::Error| ExportError::io(&t!(ExportWhatWritingApk), &e);
     let total = cd_offset + central_directory.len() as u64 + eocd.len() as u64;
     let mut done = 0;
     progress.set(Stage::Signing, 0, total);
@@ -120,7 +121,7 @@ pub fn sign_written(
     let block = signing_block(&signature_blocks(&digest, signer, min_sdk)?);
     let new_cd = cd_offset + block.len() as u64;
     let new_cd32 = u32::try_from(new_cd)
-        .map_err(|_| ExportError::new(ErrorKind::TooBig, "the APK would be larger than 2 GB"))?;
+        .map_err(|_| ExportError::new(ErrorKind::TooBig, t!(ExportTooBigApk)))?;
     eocd[16..20].copy_from_slice(&new_cd32.to_le_bytes());
     file.seek(SeekFrom::Start(cd_offset)).map_err(io)?;
     file.write_all(&block).map_err(io)?;

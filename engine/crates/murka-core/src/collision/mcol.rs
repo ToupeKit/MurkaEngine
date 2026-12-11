@@ -3,6 +3,7 @@
 //! [`CollisionDoc`] with a diagnostic per bad value, and written back in one canonical,
 //! diff-friendly form (one polygon point per line).
 
+use murka_i18n::t;
 use murka_lang::token::TokenKind;
 use murka_lang::{Diagnostic, SourceId, Span};
 
@@ -31,7 +32,7 @@ pub struct McolRead {
 /// is not an error here but a [`super::Problem`] of [`super::build`].
 pub fn parse_mcol(source: SourceId, text: &str) -> Result<McolRead, Vec<Diagnostic>> {
     let mut c = Cursor::new(source, text)?;
-    let version = header(&mut c, "mcol", MCOL_VERSION).map_err(|d| vec![newer_message(d)])?;
+    let version = header(&mut c, "mcol", MCOL_VERSION).map_err(|d| vec![newer_message(d, text)])?;
     let mut picture = None;
     let mut size = None;
     let mut shapes = None;
@@ -40,10 +41,12 @@ pub fn parse_mcol(source: SourceId, text: &str) -> Result<McolRead, Vec<Diagnost
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     while !c.at(&TokenKind::Eof) {
-        let (name, span, _) = c.expect_name("a setting name").map_err(|d| vec![d])?;
+        let (name, span, _) = c
+            .expect_name(&t!(SceneExpectSettingName))
+            .map_err(|d| vec![d])?;
         c.expect(&TokenKind::Assign).map_err(|d| vec![d])?;
         if seen.contains(&name) {
-            errors.push(c.error(span, format!("duplicate setting '{name}'")));
+            errors.push(c.error(span, t!(CoreMcolDuplicateSetting, name = name)));
         }
         seen.push(name.clone());
         match name.as_str() {
@@ -66,10 +69,7 @@ pub fn parse_mcol(source: SourceId, text: &str) -> Result<McolRead, Vec<Diagnost
                         other => errors.push(Diagnostic::error(
                             source,
                             vspan,
-                            format!(
-                                "'picture' needs res(\"path\") of a picture, found {}",
-                                other.type_name()
-                            ),
+                            t!(CoreMcolPictureNeedsRes, found = other.type_name()),
                         )),
                     },
                     "size" => match pair(&value) {
@@ -78,22 +78,20 @@ pub fn parse_mcol(source: SourceId, text: &str) -> Result<McolRead, Vec<Diagnost
                             Diagnostic::error(
                                 source,
                                 vspan,
-                                format!(
-                                    "'size' needs [width, height] above 0 (at most {}), found {}",
-                                    format_number(MAX_COORD),
-                                    inline(&value)
+                                t!(
+                                    CoreMcolSizeNeedsPair,
+                                    max = format_number(MAX_COORD),
+                                    found = inline(&value)
                                 ),
                             )
-                            .with_hints(["example: size = [128, 96]".to_owned()]),
+                            .with_hints([t!(CoreMcolExampleSize)]),
                         ),
                     },
                     _ => {
                         warnings.push(Diagnostic::warning(
                             source,
                             span,
-                            format!(
-                                "unknown setting '{name}' (ignored by the game, kept by the editor)"
-                            ),
+                            t!(CoreMcolUnknownSetting, name = name),
                         ));
                         extra.push((name, value));
                     }
@@ -105,8 +103,8 @@ pub fn parse_mcol(source: SourceId, text: &str) -> Result<McolRead, Vec<Diagnost
     // Missing lines are reported at the end of the file (after the errors of the lines).
     let start = c.span();
     let missing = |what: &str, example: &str| {
-        Diagnostic::error(source, start, format!("the file has no '{what}' line"))
-            .with_hints([format!("example: {example}")])
+        Diagnostic::error(source, start, t!(CoreMcolNoLine, what = what))
+            .with_hints([t!(CoreMcolExampleLine, example = example)])
     };
     if size.is_none() && !seen.iter().any(|s| s == "size") {
         errors.push(missing("size", "size = [128, 96]"));
@@ -132,20 +130,27 @@ pub fn parse_mcol(source: SourceId, text: &str) -> Result<McolRead, Vec<Diagnost
     }
 }
 
+/// The version of a file whose header names a newer format than this engine reads, found
+/// from the text itself (the header error is a translated sentence, not a code to match).
+pub(crate) fn newer_version(text: &str) -> Option<u64> {
+    let first = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))?;
+    let mut words = first.split_whitespace();
+    if words.next()? != "mcol" {
+        return None;
+    }
+    let version: u64 = words.next()?.parse().ok()?;
+    (version > u64::from(MCOL_VERSION)).then_some(version)
+}
+
 /// The header's "newer engine" error in the words of `docs/collision-editor.md` §2.2.
-fn newer_message(mut d: Diagnostic) -> Diagnostic {
-    if d.message
-        .starts_with("this file was made by a newer engine")
-    {
-        let version = d
-            .message
-            .split("format version ")
-            .nth(1)
-            .and_then(|s| s.split(';').next())
-            .unwrap_or("?")
-            .to_owned();
-        d.message = format!("this file was made by a newer MurkaEngine (mcol {version})");
-        d.hints = vec!["note: update MurkaEngine to open it".to_owned()];
+fn newer_message(mut d: Diagnostic, text: &str) -> Diagnostic {
+    if let Some(version) = newer_version(text) {
+        d.message = t!(CoreMcolNewerVersion, version = version);
+        d.hints = vec![t!(CoreMcolNoteUpdate)];
     }
     d
 }
@@ -156,11 +161,8 @@ fn shape_items(c: &mut Cursor) -> Result<Vec<(DataValue, Span)>, Diagnostic> {
         let span = c.span();
         let found = c.value(None).map(|(v, _)| inline(&v)).unwrap_or_default();
         return Err(c
-            .error(
-                span,
-                format!("'shapes' needs a list of shapes in [ ], found {found}"),
-            )
-            .with_hints(["example: shapes = [{circle: [0, 0, 20]}]".to_owned()]));
+            .error(span, t!(CoreMcolShapesNeedsList, found = found))
+            .with_hints([t!(CoreMcolExampleShapes)]));
     }
     c.bump();
     let mut items = Vec::new();
@@ -193,10 +195,7 @@ fn read_shapes(
         errors.push(Diagnostic::error(
             source,
             at,
-            format!(
-                "the file has {} shapes; at most {MAX_SHAPES} are allowed",
-                items.len()
-            ),
+            t!(CoreMcolTooManyShapes, count = items.len(), max = MAX_SHAPES),
         ));
         return Vec::new();
     }
@@ -209,10 +208,7 @@ fn read_shapes(
                     warnings.push(Diagnostic::warning(
                         source,
                         *span,
-                        format!(
-                            "unknown key '{key}' in shape {} (ignored by the game, kept by the editor)",
-                            i + 1
-                        ),
+                        t!(CoreMcolUnknownKey, key = key, n = i + 1),
                     ));
                 }
                 shapes.push(shape);
@@ -228,12 +224,7 @@ fn read_shapes(
 type ShapeError = (String, Vec<String>);
 
 fn shape_usage() -> Vec<String> {
-    vec![
-        "usage: {polygon: [[x, y], [x, y], [x, y]]}, {rect: [x, y, width, height]}, \
-         {circle: [x, y, radius]}, {capsule: [x, y, width, height]}"
-            .to_owned(),
-        "example: {rect: [0, 30, 40, 16], rotation: 15}".to_owned(),
-    ]
+    vec![t!(CoreMcolUsageShape), t!(CoreMcolExampleShape)]
 }
 
 /// One shape map; also returns its unknown keys (for warnings).
@@ -241,10 +232,7 @@ fn read_shape(index: usize, value: &DataValue) -> Result<(ShapeDesc, Vec<String>
     let n = index + 1;
     let DataValue::Map(entries) = value else {
         return Err((
-            format!(
-                "shape {n} must be a map like {{rect: [x, y, width, height]}}, found {}",
-                value.type_name()
-            ),
+            t!(CoreMcolShapeNotMap, n = n, found = value.type_name()),
             shape_usage(),
         ));
     };
@@ -254,9 +242,9 @@ fn read_shape(index: usize, value: &DataValue) -> Result<(ShapeDesc, Vec<String>
         .collect();
     let [(word, data)] = kinds.as_slice() else {
         let message = if kinds.is_empty() {
-            format!("shape {n} has no polygon, rect, circle or capsule key")
+            t!(CoreMcolShapeNoKind, n = n)
         } else {
-            format!("shape {n} has more than one of polygon, rect, circle and capsule")
+            t!(CoreMcolShapeManyKinds, n = n)
         };
         return Err((message, shape_usage()));
     };
@@ -265,11 +253,8 @@ fn read_shape(index: usize, value: &DataValue) -> Result<(ShapeDesc, Vec<String>
             let r = v.as_f64().filter(|r| r.is_finite() && r.abs() <= MAX_COORD);
             r.ok_or_else(|| {
                 (
-                    format!(
-                        "the rotation of shape {n} needs a number of degrees, found {}",
-                        inline(v)
-                    ),
-                    vec!["example: {rect: [0, 0, 40, 16], rotation: 15}".to_owned()],
+                    t!(CoreMcolRotationNeedsNumber, n = n, found = inline(v)),
+                    vec![t!(CoreMcolExampleRotation)],
                 )
             })?
         }
@@ -278,9 +263,13 @@ fn read_shape(index: usize, value: &DataValue) -> Result<(ShapeDesc, Vec<String>
     let numbers = |count: usize, form: &str| -> Result<Vec<f64>, ShapeError> {
         let wrong = || {
             (
-                format!(
-                    "the {word} of shape {n} needs {count} numbers {form}, found {}",
-                    inline(data)
+                t!(
+                    CoreMcolShapeNeedsNumbers,
+                    word = word,
+                    n = n,
+                    count = count,
+                    form = form,
+                    found = inline(data)
                 ),
                 shape_usage(),
             )
@@ -298,19 +287,24 @@ fn read_shape(index: usize, value: &DataValue) -> Result<(ShapeDesc, Vec<String>
             .find(|v| !v.is_finite() || v.abs() > MAX_COORD)
         {
             return Err((
-                format!(
-                    "shape {n}: {} is too large; numbers must be at most {}",
-                    v,
-                    format_number(MAX_COORD)
+                t!(
+                    CoreMcolNumberTooLarge,
+                    n = n,
+                    value = v,
+                    max = format_number(MAX_COORD)
                 ),
                 Vec::new(),
             ));
         }
         Ok(values)
     };
-    let size_error = |what: &str| {
+    let size_error = |radius: bool| {
         (
-            format!("the {what} of shape {n} must be above 0"),
+            if radius {
+                t!(CoreMcolRadiusNotPositive, n = n)
+            } else {
+                t!(CoreMcolSizeNotPositive, n = n)
+            },
             shape_usage(),
         )
     };
@@ -321,7 +315,7 @@ fn read_shape(index: usize, value: &DataValue) -> Result<(ShapeDesc, Vec<String>
         "rect" | "capsule" => {
             let v = numbers(4, "[x, y, width, height]")?;
             if v[2] <= 0.0 || v[3] <= 0.0 {
-                return Err(size_error("width and height"));
+                return Err(size_error(false));
             }
             let (center, size) = ([v[0], v[1]], [v[2], v[3]]);
             if word == "rect" {
@@ -341,7 +335,7 @@ fn read_shape(index: usize, value: &DataValue) -> Result<(ShapeDesc, Vec<String>
         _ => {
             let v = numbers(3, "[x, y, radius]")?;
             if v[2] <= 0.0 {
-                return Err(size_error("radius"));
+                return Err(size_error(true));
             }
             ShapeKind::Circle {
                 center: [v[0], v[1]],
@@ -368,28 +362,22 @@ fn rotation_allowed(kind: &ShapeKind) -> bool {
 }
 
 fn read_points(n: usize, data: &DataValue) -> Result<Vec<[f64; 2]>, ShapeError> {
-    let usage = || {
-        vec![
-            "usage: {polygon: [[x, y], [x, y], [x, y]]}".to_owned(),
-            "example: {polygon: [[-10, -10], [10, -10], [0, 10]]}".to_owned(),
-        ]
-    };
+    let usage = || vec![t!(CoreMcolUsagePolygon), t!(CoreMcolExamplePolygon)];
     let DataValue::List(items) = data else {
         return Err((
-            format!(
-                "the polygon of shape {n} needs a list of points [x, y], found {}",
-                data.type_name()
-            ),
+            t!(CoreMcolPolygonNeedsPoints, n = n, found = data.type_name()),
             usage(),
         ));
     };
     if items.len() > MAX_POLYGON_POINTS {
         return Err((
-            format!(
-                "the polygon of shape {n} has {} points; at most {MAX_POLYGON_POINTS} are allowed",
-                items.len()
+            t!(
+                CoreMcolPolygonTooManyPoints,
+                n = n,
+                count = items.len(),
+                max = MAX_POLYGON_POINTS
             ),
-            vec!["note: use Auto with less Detail, or split it into several shapes".to_owned()],
+            vec![t!(CoreMcolNotePolygonPoints)],
         ));
     }
     let mut points = Vec::with_capacity(items.len());
@@ -398,20 +386,22 @@ fn read_points(n: usize, data: &DataValue) -> Result<Vec<[f64; 2]>, ShapeError> 
             Some(p) if p.iter().all(|v| v.abs() <= MAX_COORD) => points.push(p),
             Some(_) => {
                 return Err((
-                    format!(
-                        "point {} of shape {n} is too far out; numbers must be at most {}",
-                        i + 1,
-                        format_number(MAX_COORD)
+                    t!(
+                        CoreMcolPointTooFar,
+                        point = i + 1,
+                        n = n,
+                        max = format_number(MAX_COORD)
                     ),
                     Vec::new(),
                 ));
             }
             None => {
                 return Err((
-                    format!(
-                        "point {} of shape {n} needs two numbers [x, y], found {}",
-                        i + 1,
-                        inline(item)
+                    t!(
+                        CoreMcolPointNeedsTwo,
+                        point = i + 1,
+                        n = n,
+                        found = inline(item)
                     ),
                     usage(),
                 ));

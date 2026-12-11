@@ -312,3 +312,59 @@ fn screenshot_of_a_script_error_still_writes_and_fails() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("main.murka:2"), "{stderr}");
 }
+
+// ---- Scroll clipping (M15.1 part D) ---------------------------------------------------------
+
+/// A 40×40 scroll at (10, 0) with a big red member, a green member scrolled into view, and a
+/// blue square drawn after the scroll (not clipped).
+const SCROLL: &str = "\
+create.Scroll(\"S\", 10, 0, 40, 40)
+S.objects = \"Red\", \"Green\"
+create.Square(\"Red\", 10, 0, 90, 90).color = 255, 0, 0
+create.Square(\"Green\", 10, -40, 40, 20).color = 0, 255, 0
+S.scroll.y = 25
+create.Square(\"Blue\", -40, 40, 10, 10).color = 0, 0, 255
+";
+
+fn check_scroll(s: &Shot, origin: (i32, i32)) {
+    let px = |x: i32, y: i32| s.at((x + 50 + origin.0) as u32, (50 - y + origin.1) as u32);
+    // Inside the area (x -10..30, y -20..20): the members.
+    near(px(10, 15), RED);
+    near(px(-8, -2), RED);
+    // Green: drawn at y -40 + 25 = -15, cut at the area's bottom edge (-20).
+    near(px(10, -15), GREEN);
+    // Just outside the area: nothing of the red member.
+    near(px(-13, 0), BLACK);
+    near(px(33, 0), BLACK);
+    near(px(10, 23), BLACK);
+    near(px(10, -23), BLACK);
+    // Drawn after the scroll and outside it.
+    near(px(-40, 40), BLUE);
+}
+
+#[test]
+fn scroll_members_are_clipped_to_the_area() {
+    let dir = project("scroll", SCROLL, BLACK_CLEAR);
+    if let Some(s) = shot(&dir, &["--frames", "2"]) {
+        check_scroll(&s, (0, 0));
+    }
+}
+
+#[test]
+fn scroll_clipping_on_the_gles_path() {
+    let dir = project("scroll_gles", SCROLL, BLACK_CLEAR);
+    if let Some(s) = shot(&dir, &["--gles", "--frames", "2"]) {
+        check_scroll(&s, (0, 0));
+    }
+}
+
+#[test]
+fn scroll_clipping_in_a_letterboxed_window() {
+    let dir = project("scroll_keep", SCROLL, BLACK_CLEAR);
+    // 100×100 game pixels centered in 200×100: the game starts at column 50.
+    if let Some(s) = shot(&dir, &["--size", "200x100", "--frames", "2"]) {
+        check_scroll(&s, (50, 0));
+        // The letterbox stays clear.
+        near(s.at(10, 50), BLACK);
+    }
+}

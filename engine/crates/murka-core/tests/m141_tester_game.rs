@@ -955,10 +955,11 @@ end\n";
     );
     // y never dips below ground (no sinking into the floor) by more than 1 px
     let lowest = rows.iter().map(|r| r.2).fold(f64::MAX, f64::min);
-    // Box2D soft contact lets a 650 px/s landing dip ~5.5 px (7.2 px with the old box shape,
-    // see catgame_landing_depth_outline_vs_box), then it recovers.
+    // A 650 px/s landing does not sink into the floor: the dynamic body's safetyFactor keeps
+    // the soft contact from dipping (see catgame_landing_depth_outline_vs_box; the old
+    // ~5.5 px dip came from the cat_jump.png picture, which was fixed).
     assert!(
-        lowest > ground - 8.0,
+        lowest > ground - 1.0,
         "sank into ground: {lowest} vs {ground}"
     );
     // walking after tf==260: x increases about 7 px per tick, y stays at ground
@@ -1035,6 +1036,11 @@ fn cat_landing(pre: &str) -> (f64, f64) {
             Some((a.parse().ok()?, b.parse().ok()?))
         })
         .collect();
+    if std::env::var_os("MURKA_DUMP").is_some() {
+        for r in &ys {
+            println!("{} {}", r.0, r.1);
+        }
+    }
     let ground = ys.iter().find(|r| r.0 == 80).unwrap().1;
     let lowest = ys.iter().map(|r| r.1).fold(f64::MAX, f64::min);
     (ground, lowest)
@@ -1052,12 +1058,19 @@ fn catgame_landing_depth_outline_vs_box() {
         "box : ground {g_box} lowest {low_box} sink {}",
         g_box - low_box
     );
-    // the outline body must not sink noticeably deeper than the old box body did
+    // M15.1 (97a): dynamic bodies have a small Box2D safetyFactor, so the box body no longer
+    // sinks at all (it sank 7 px before).
     assert!(
-        (g_auto - low_auto) <= (g_box - low_box) + 1.0,
-        "bug: outline landing sinks {:.2} px, box landing {:.2} px",
-        g_auto - low_auto,
+        (g_box - low_box) <= 1.0,
+        "box landing sinks {:.2} px",
         g_box - low_box
+    );
+    // The outline body does not sink either now: the old 5.5 px dip was caused by the
+    // cat_jump.png picture (fixed), not by the outline body.
+    assert!(
+        (g_auto - low_auto) <= 1.0,
+        "bug: outline landing sinks {:.2} px",
+        g_auto - low_auto
     );
 }
 

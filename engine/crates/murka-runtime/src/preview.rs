@@ -7,7 +7,10 @@
 use std::rc::Rc;
 
 use murka_core::DefaultFont;
-use murka_core::draw::{DrawCmd, DrawColor, DrawItem, DrawList, Space};
+use murka_core::classdb::ClassRegistry;
+use murka_core::draw::{
+    DrawCmd, DrawColor, DrawItem, DrawList, DrawOptions, Space, global_position,
+};
 use murka_core::engine::{Engine, NoHooks};
 use murka_core::node::{NodeKind, ObjectData, Shape, TextData};
 use murka_core::physics::{Geometry, body_outline};
@@ -15,7 +18,8 @@ use murka_core::scene::InstantiateOptions;
 use murka_core::scenecode::{
     Kind, Lit, ObjectBox, Project, SceneCode, Status, scene_doc_json_full,
 };
-use murka_core::tree::NodeId;
+use murka_core::scroll::scroll_of;
+use murka_core::tree::{NodeId, SceneTree};
 use murka_core::value::{Color, DataValue};
 use murka_core::vfs::{OverlayVfs, ResPath, Vfs};
 use murka_core::view::ViewFit;
@@ -238,6 +242,10 @@ impl ScenePreview {
         engine.set_instantiate_options(InstantiateOptions {
             missing_resource: murka_core::scene::Severity::Warning,
         });
+        // Joysticks hidden until touched are drawn as ghosts (`docs/m15.1.md` §11).
+        engine.set_draw_options(DrawOptions {
+            editor_preview: true,
+        });
         engine.start(&mut NoHooks).map_err(|e| e.to_string())?;
         if code.status == Status::Ok {
             for o in &code.objects {
@@ -270,38 +278,41 @@ impl ScenePreview {
     }
 
     /// The drawn box of every shown object (game pixels, y up; `fixed` ones relative to
-    /// the start camera).
+    /// the start camera). A scroll member is where it is drawn with the scroll at its start
+    /// (in the scroll's space); a scroll's or a joystick's box is its upright area.
     pub fn boxes(&self) -> Vec<ObjectBox> {
         let Some(engine) = &self.engine else {
             return Vec::new();
         };
+        let tree = &engine.world.tree;
         self.nodes
             .iter()
             .map(|id| {
-                let data = id
-                    .and_then(|id| engine.world.tree.get(id))
-                    .and_then(|n| n.kind.object());
-                match data {
-                    Some(o) => {
+                let node = id.and_then(|id| tree.get(id).map(|n| (id, n)));
+                match node.and_then(|(id, n)| n.kind.object().map(|o| (id, n, o))) {
+                    Some((id, n, o)) => {
                         let [w, h] = o.effective_size();
-                        let (x, y, w, h) = if o.fixed {
+                        let [px, py] = global_position(tree, id).unwrap_or([o.x, o.y]);
+                        let (x, y, w, h) = if shown_fixed(tree, id) {
                             let c = self.camera;
                             (
-                                c.x + o.x / c.zoom,
-                                c.y + o.y / c.zoom,
+                                c.x + px / c.zoom,
+                                c.y + py / c.zoom,
                                 w * o.scale / c.zoom,
                                 h * o.scale / c.zoom,
                             )
                         } else {
-                            (o.x, o.y, w * o.scale, h * o.scale)
+                            (px, py, w * o.scale, h * o.scale)
                         };
+                        let upright =
+                            matches!(n.kind, NodeKind::Scroll(..) | NodeKind::Joystick(..));
                         ObjectBox {
                             x,
                             y,
-                            w,
-                            h,
-                            rotation: o.rotation,
-                            circle: o.shape == Some(Shape::Circle),
+                            w: w.abs(),
+                            h: h.abs(),
+                            rotation: if upright { 0.0 } else { o.rotation },
+                            circle: o.shape == Some(Shape::Circle) && !upright,
                         }
                     }
                     None => ObjectBox {
@@ -328,6 +339,11 @@ impl ScenePreview {
             return;
         };
         let c = self.camera;
+        let fixed = shown_fixed(&engine.world.tree, id);
+        // A scroll member's node is relative to its scroll.
+        let origin = scroll_of(&engine.world.tree, id)
+            .and_then(|s| global_position(&engine.world.tree, s))
+            .unwrap_or([0.0, 0.0]);
         let Some(node) = engine.world.tree.get_mut(id) else {
             return;
         };
@@ -336,7 +352,7 @@ impl ScenePreview {
             return;
         };
         self.saved = Some((id, data.clone()));
-        let (x, y, w, h) = if data.fixed {
+        let (x, y, w, h) = if fixed {
             (
                 (o.x - c.x) * c.zoom,
                 (o.y - c.y) * c.zoom,
@@ -346,8 +362,8 @@ impl ScenePreview {
         } else {
             (o.x, o.y, o.w, o.h)
         };
-        data.x = x;
-        data.y = y;
+        data.x = x - origin[0];
+        data.y = y - origin[1];
         data.rotation = o.rotation;
         if is_text {
             if let Some([_, th]) = data.text_size {
@@ -531,10 +547,14 @@ fn make_object(
     o: &murka_core::scenecode::Object,
     log: &mut Vec<String>,
 ) -> (Option<NodeId>, bool, Option<String>) {
-    let kind = if o.base == "Text" {
-        NodeKind::Text(ObjectData::default(), TextData::default())
-    } else {
-        NodeKind::GameObject(ObjectData::default())
+    let kind = match o.base {
+        "Text" => NodeKind::Text(ObjectData::default(), TextData::default()),
+        // With the registry's defaults (a see-through scroll, a translucent joystick base).
+        "Scroll" => NodeKind::for_class(ClassRegistry::SCROLL)
+            .unwrap_or(NodeKind::GameObject(ObjectData::default())),
+        "Joystick" => NodeKind::for_class(ClassRegistry::JOYSTICK)
+            .unwrap_or(NodeKind::GameObject(ObjectData::default())),
+        _ => NodeKind::GameObject(ObjectData::default()),
     };
     let world = &mut engine.world;
     let id = match world.create_object(&o.name, kind) {
@@ -564,6 +584,27 @@ fn make_object(
     let _ = world.resolve_text(id);
     let mut placeholder = false;
     let mut picture_error = None;
+    if o.base == "Joystick" {
+        // The touch area is invisible in the game: the editor outlines it. A picture that
+        // cannot be read leaves that part (base or knob) as its default circle.
+        placeholder = true;
+        for _ in 0..2 {
+            let Err(e) = world.resolve_texture(id) else {
+                break;
+            };
+            log.push(format!("warning: {e}\n"));
+            picture_error.get_or_insert(e);
+            if let Some(NodeKind::Joystick(data, j)) = world.tree.get_mut(id).map(|n| &mut n.kind) {
+                if data.texture.is_some() && data.texture_id.is_none() {
+                    data.texture = None;
+                } else {
+                    j.knob_texture = None;
+                    j.knob_texture_id = None;
+                }
+            }
+        }
+        return (Some(id), placeholder, picture_error);
+    }
     if let Err(e) = world.resolve_texture(id) {
         picture_error = Some(e.clone());
         // A missing or broken picture: a grey box of the object's size.
@@ -576,6 +617,15 @@ fn make_object(
             data.color = Color::rgb(160.0, 160.0, 160.0);
             data.size = data.size.or(Some(PLACEHOLDER));
         }
+    }
+    if o.base == "Scroll" {
+        // A scroll without a background is invisible: the editor outlines its area.
+        placeholder = world
+            .tree
+            .get(id)
+            .and_then(|n| n.kind.object())
+            .is_some_and(|d| d.texture.is_none() && (d.color.a <= 0.0 || d.alpha <= 0.0));
+        return (Some(id), placeholder, picture_error);
     }
     if o.kind == Kind::Class {
         if let Some(data) = world.tree.get_mut(id).and_then(|n| n.kind.object_mut()) {
@@ -592,6 +642,15 @@ fn make_object(
         }
     }
     (Some(id), placeholder, picture_error)
+}
+
+/// Whether an object is drawn relative to the screen: its own `fixed`, or for a scroll
+/// member its scroll's (members are drawn in the scroll's space).
+fn shown_fixed(tree: &SceneTree, id: NodeId) -> bool {
+    let owner = scroll_of(tree, id).unwrap_or(id);
+    tree.get(owner)
+        .and_then(|n| n.kind.object())
+        .is_some_and(|o| o.fixed)
 }
 
 /// The collision outline of a physics object as JSON (`docs/collision-editor.md` §6):
@@ -742,6 +801,14 @@ fn screen_to_world(cmd: &mut DrawCmd, c: StartCamera) {
             at(to);
             *width /= z;
         }
+        DrawCmd::PushClip { rect } => {
+            let mut lo = [rect[0], rect[1]];
+            let mut hi = [rect[2], rect[3]];
+            at(&mut lo);
+            at(&mut hi);
+            *rect = [lo[0], lo[1], hi[0], hi[1]];
+        }
+        DrawCmd::PopClip => {}
     }
 }
 

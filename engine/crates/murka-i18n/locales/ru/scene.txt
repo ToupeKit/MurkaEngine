@@ -1,0 +1,190 @@
+# Translation of en/scene.txt (Russian; use ё).
+
+# ---- Data file syntax (.mscn, .mproj, .mcol, save files): format/syntax.rs ----
+# "ожидается" has no gender, so every scene.expect.* phrase (nominative) fits.
+scene.syntax.expected = ожидается {what}, а найдено: {found}
+scene.expect.setting_name = имя настройки
+scene.expect.resource_name = имя ресурса
+scene.expect.node_name = имя узла
+scene.expect.node_type = тип узла
+scene.expect.class_name_quoted = имя класса в кавычках
+scene.expect.property_name = имя свойства
+scene.expect.property_name_after_dot = имя свойства после '.'
+scene.expect.node_or_instance = 'node' или 'instance'
+scene.expect.property_node_end = свойство, 'node', 'instance' или 'end'
+scene.expect.property_fields_end = свойство, 'fields' или 'end'
+scene.expect.field_or_end = поле ('name = value') или 'end'
+scene.expect.node_path_quoted = путь к узлу в кавычках
+scene.expect.format_version = версия формата (целое число)
+scene.expect.end_of_line = конец строки
+scene.expect.number_after_minus = число после '-'
+scene.expect.map_key = ключ словаря (имя или текст в кавычках)
+scene.expect.local_res_name = имя локального ресурса после '$'
+scene.expect.argument_name = имя аргумента
+scene.expect.value = значение
+scene.expect.path_quoted = путь в кавычках
+scene.expect.res_call = res("path")
+scene.syntax.value_too_deep = значение вложено слишком глубоко (предел {limit})
+scene.syntax.int_too_small = целое число слишком маленькое
+scene.syntax.int_too_large = целое число слишком большое (максимум 9223372036854775807)
+scene.syntax.fstring_not_allowed = f-строки нельзя использовать в файлах данных
+scene.syntax.duplicate_map_key = ключ '{key}' повторяется
+scene.syntax.dollar_only_mscn = ссылки на ресурсы через '$' можно использовать только в файлах .mscn
+scene.syntax.unknown_local_res = неизвестный локальный ресурс '${name}' (объявите его строкой 'resource {name} = ...' перед корневым узлом)
+scene.syntax.not_a_value = '{name}' — не значение (текст пишется в кавычках: "{name}")
+scene.syntax.unknown_value_type = неизвестный тип значения '{name}' (известные: res, {known})
+scene.syntax.duplicate_argument = аргумент '{name}' повторяется
+scene.syntax.positional_after_named = аргументы без имени должны идти перед именованными
+scene.syntax.empty_res_path = пустой путь к ресурсу
+scene.syntax.expected_res = ожидается res("path")
+
+# ---- Headers and .mscn scene files: format/mscn.rs, format/flat.rs ----
+scene.header.missing = в начале файла должен быть заголовок '{word} {max}'
+scene.header.version_zero = версии формата 0 не существует
+scene.header.too_new = этот файл создан более новой версией движка (версия формата {version}; этот движок читает версии до {max})
+scene.flat.duplicate_setting = настройка '{name}' повторяется
+scene.node_name.empty = имя узла не может быть пустым
+scene.node_name.bad_chars = в имени узла не может быть '/', ':', '"' или '$'
+scene.node_name.control_chars = в имени узла не может быть управляющих символов
+scene.mscn.bad_node_name = узел {name}: {problem}
+scene.mscn.duplicate_resource = ресурс '{name}' повторяется
+scene.mscn.root_needed = сцене нужен корневой блок 'node' или 'instance'
+scene.mscn.one_root = у сцены ровно один корневой узел; остальные узлы поместите внутрь него
+scene.mscn.nested_too_deep = узлы вложены слишком глубоко (предел {limit})
+scene.mscn.missing_end = не хватает 'end' для '{name}' (открыт в строке {line})
+scene.mscn.instance_no_class = instance использует скрипт своей сцены; 'class' здесь нельзя
+scene.mscn.duplicate_class = строка 'class' повторяется
+scene.mscn.instance_no_script = instance использует скрипт своей сцены; 'script' здесь нельзя
+scene.mscn.duplicate_script = строка 'script' повторяется
+scene.mscn.one_fields_node = у узла может быть только один блок 'fields'
+scene.mscn.override_outside_instance = 'override' можно писать только внутри блока 'instance'
+scene.mscn.duplicate_override = override "{path}" повторяется
+scene.mscn.duplicate_node_name = имя узла '{name}' в '{parent}' повторяется (у соседних узлов имена должны быть разными)
+scene.mscn.expected_line_start = ожидается свойство ('{word} = ...'), 'node', 'instance', 'fields' или 'end'
+scene.mscn.class_needs_script = для 'class' нужна строка 'script'
+# "повторяется" has no gender in the present tense; both kinds are neuter anyway.
+scene.mscn.duplicate_item = повторяется {what} '{name}'
+scene.mscn.kind_property = свойство
+scene.mscn.kind_field = поле
+scene.mscn.one_fields_override = у override может быть только один блок 'fields'
+
+# ---- Scene editor edits: scenecode/edit.rs ----
+scene.edit.unsafe = Не удалось безопасно записать изменение; ничего не изменено
+scene.edit.stale = Код изменился; попробуйте ещё раз
+scene.edit.parse_error = {file}, строка {line}: {message}
+scene.edit.fix_in_editor = сначала исправьте это в редакторе кода
+scene.edit.no_script = У этой сцены нет скрипта
+# what: a scene.want.* phrase in the nominative ("ожидается" has no gender).
+scene.edit.must_be = '{key}': ожидается {what}, а получено: {got}
+scene.want.number = число
+scene.want.number_above_0 = число больше 0
+scene.want.number_above_0_or_nil = число больше 0 или nil
+scene.want.number_0_or_more = число, 0 или больше
+scene.want.text = текст
+scene.want.names = список имён
+scene.want.direction = vertical, horizontal или both
+scene.want.bool = true или false
+scene.want.picture = файл картинки в кавычках или nil
+scene.want.body_type = dynamic, static, kinematic или nil
+scene.want.collision = файл .mcol, "box", "circle", "texture" или nil (автоматически)
+scene.want.color = цвет (RGB(r, g, b) или "#rrggbb")
+scene.edit.must_be_above_0 = '{key}': нужно число больше 0
+scene.edit.not_settable = '{key}' — не то значение, которое задаёт редактор
+scene.edit.type_joystick = 'type' у Joystick может быть только fixed, dynamic или following
+scene.edit.type_other = 'type' может быть только dynamic, static, kinematic или nil
+scene.edit.objects_self = Scroll не может содержать сам себя: уберите '{name}' из списка
+scene.edit.objects_kind = '{name}' нельзя поместить в Scroll: в Scroll нельзя класть другой Scroll, Joystick или объект с физическим телом
+scene.edit.group_banner = Несколько объектов называются {name}. Строка вроде `{name}.alpha = 50` меняет только первый {name}, поэтому поворот, непрозрачность, цвет, видимость и физику этого объекта здесь задать нельзя
+scene.edit.group_hint_values = положение, размер и значения из его строки create действуют для каждого {name} (ещё {others})
+scene.edit.group_hint_tip = совет: для группы сделайте класс (его тело задаёт эти значения каждому объекту) или используйте Picture
+scene.edit.locked_name = '{name}' — не простое имя, поэтому {key} здесь задать нельзя
+scene.edit.locked_name_hint = переименуйте объект без пробелов, чтобы задавать это здесь
+scene.edit.locked_code = {key} у {name} задаётся в коде, строка {line}
+scene.edit.locked_code_hint = откройте код, чтобы изменить это
+scene.edit.no_panel_key = у {kind} нет '{key}' на панели
+scene.edit.picture_needs = объекту Picture нужна картинка; чтобы убрать её, удалите объект
+scene.edit.size_both = укажите и ширину, и высоту или ни то, ни другое (тогда берётся размер самой картинки)
+scene.edit.size_both_short = укажите и ширину, и высоту
+scene.edit.new_picture_needs_file = новому объекту Picture нужен файл картинки
+scene.edit.class_needs_class = объекту класса нужен его класс
+scene.edit.no_class = в проекте нет класса '{class}'
+scene.edit.try_name = попробуйте '{name}'
+scene.edit.pasted_renamed = Вставлено как {new}: {why}
+scene.edit.pasted_second_loses = Вставлено как {new}: второй {name} потерял бы значения
+scene.edit.pasted_group_skipped = Вставлен ещё один {name}; не скопировано: {list} (иначе изменился бы первый {name})
+scene.edit.pasted_plain_skipped = Вставлено; не скопировано: {list} ('{name}' — не простое имя)
+scene.edit.code_values_not_copied = значения, заданные в коде, не скопированы: {list}
+scene.edit.camera_code = Камера задаётся в коде
+scene.edit.camera_code_hint = строка камеры написана дважды или её значение — это код; измените её в коде
+scene.edit.camera_no_key = у камеры нет '{key}'
+scene.edit.camera_not_number = {key} камеры должно быть числом
+scene.edit.camera_zoom = zoom камеры должен быть больше 0
+scene.edit.no_camera_lines = В этой сцене нет строк камеры
+
+# ---- Object names the editor writes: scenecode/names.rs ----
+scene.name.empty = имя пустое
+scene.name.not_plain = '{name}' — не простое имя: используйте буквы, цифры и _ (без пробелов), первой должна быть буква
+scene.name.keyword = '{name}' — ключевое слово MurkaPL
+scene.name.builtin = '{name}' — встроенное имя движка
+scene.name.hides = '{name}' — переменная, функция, класс или import скрипта сцены, и она скрыла бы объект
+
+# ---- Scene JSON warnings: scenecode/json.rs ----
+scene.json.needs_init = {class}: нужны значения для init, задайте их в коде ({list})
+scene.json.default_class = Класс
+scene.json.picture_not_found = картинка не найдена
+
+# ---- Moving objects: scenecode/order.rs ----
+# The subject of every why_* clause is "строка {line}" (present tense, no gender).
+scene.order.refuse = Нельзя переместить {name}: строка {line} `{text}` {why}
+scene.order.why_other_code = — это код, через который редактор не может переносить объекты; перенесите объект в коде
+scene.order.why_uses = использует {name}
+scene.order.why_sets = задаёт '{var}', а это имя используют строки {name}
+scene.order.why_creates = создаёт объект {other}, который используют строки {name}
+scene.order.why_fixed = задаёт fixed в коде
+scene.order.no_place = нет позиции {to} (в сцене {n} {n|объект|объекта|объектов})
+scene.order.fixed_code = Нельзя переместить {name}: fixed задаётся в коде
+scene.order.fixed_code_hint = перенесите его в коде
+scene.order.group_lines = Нельзя переместить {name}: у первого {name} есть строки, которые тогда изменили бы другой {name}
+scene.order.oldest_use = Нельзя переместить {name}: {file}, строка {line} `{text}` означает самый старый {name}, а перемещение изменило бы его
+
+# ---- Renaming objects: scenecode/rename.rs ----
+scene.rename.syntax_error = в {file} синтаксическая ошибка в строке {line}; сначала исправьте её
+scene.rename.why_text = имя в виде текста
+scene.rename.why_fstring = f-строка с этим именем
+scene.rename.note_group_kept = Остальные объекты с именем {old} ({count}) сохранят имя, а код, который использует {old}, не изменится
+scene.rename.note_group_made = Объект с именем {new} уже есть; оба станут группой с именем {new}
+scene.rename.name_is = В {file}, строка {line}, '{name}' — это {meaning}; выберите другое имя
+scene.rename.would_mean_object = В {file}, строка {line}, '{name}' стало бы означать объект; выберите другое имя
+
+# ---- Reading scene code: scenecode/read.rs, walk.rs, mod.rs ----
+scene.read.file_unreadable = файл не удаётся прочитать
+scene.read.kind_and_class = '{name}' — это и вид объекта, и ваш класс (напишите create.shape.{name} или create.class.{name})
+scene.read.no_class = в проекте нет класса '{name}'
+scene.read.wrong_arg_count = неверное число аргументов
+scene.read.no_scene = в {file} нет сцены с именем '{scene}'
+scene.read.script_missing = скрипта сцены '{script}' не существует, или это не текстовый файл
+scene.hidden.inside = внутри {place}
+scene.hidden.result_used = результат вызова использует другой код в этой строке
+scene.hidden.name_fstring = имя — это f-строка (его создаёт код)
+scene.hidden.name_not_text = имя — не текст в кавычках
+scene.hidden.xy_code = x или y — это код, а не число
+scene.hidden.not_a_call = это не вызов
+scene.hidden.shares_line = в той же строке есть другой код
+# Used as {place} in scene.hidden.inside ("внутри функции"), so genitive.
+scene.hidden.a_function = функции
+# ---- Opening a project: scenecode/mod.rs ----
+scene.project.cannot_read = не удаётся прочитать {file}: {error}
+scene.project.has_errors = в {file} есть ошибки
+scene.project.has_errors_at = в {file} есть ошибки (строка {line}: {message})
+# ---- Building a scene tree: scene.rs ----
+scene.load.no_file = файл '{path}' не существует
+scene.load.unknown_type = неизвестный тип узла '{type}' (известные: {known})
+scene.load.fields_need_script = 'fields' требует строку 'script' в том же узле
+scene.load.fields_no_script = 'fields' в узле без скрипта
+scene.load.duplicate_name = повторяющееся имя узла '{name}' в '{parent}'
+scene.load.instance_cycle = цикл экземпляров: {chain}
+scene.load.cannot_read_scene = не удаётся прочитать сцену '{path}': {error}
+scene.load.scene_has_errors = в сцене '{path}' есть ошибки
+scene.load.override_missing = переопределение "{node}": в '{path}' нет узла по этому пути (оставлено в файле)
+scene.load.not_stored = (оно не хранится в сценах)
+scene.load.unknown_property = неизвестное свойство '{name}' у {class}{hint}; оно игнорируется

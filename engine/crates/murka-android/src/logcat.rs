@@ -32,17 +32,31 @@ pub fn write(priority: Priority, tag: &str, text: &str) {
     }
 }
 
-/// A log line from the player's log: warnings, errors and plain notes (such as the GL
-/// context description) are told apart by their text.
-pub fn write_engine_message(text: &str) {
-    let priority = if text.starts_with("warning:") || text.contains(": warning:") {
+/// The severity of an engine message, by the English label the engine keeps in front of a
+/// (possibly translated) text: `warning:`, `error:`, `runtime error:`, also after a position
+/// (`main.murka:3:9: runtime error: ...`). The words of the text are not looked at. The
+/// editor's console reads the run log with the same rule (`RunLog.kt` `kindOf`); a warning
+/// wins over an error in one message.
+pub fn priority_of(text: &str) -> Priority {
+    let any = |f: &dyn Fn(&str) -> bool| text.lines().any(f);
+    if any(&|l| l.starts_with("warning:") || l.contains(": warning:")) {
         Priority::Warn
-    } else if text.contains("error") {
+    } else if any(&|l| {
+        l.starts_with("error:")
+            || l.starts_with("runtime error:")
+            || l.contains(": error:")
+            || l.contains(": runtime error:")
+    }) {
         Priority::Error
     } else {
         Priority::Info
-    };
-    write(priority, ENGINE_TAG, text);
+    }
+}
+
+/// A log line from the player's log: warnings, errors and plain notes (such as the GL
+/// context description) are told apart by their English label ([`priority_of`]).
+pub fn write_engine_message(text: &str) {
+    write(priority_of(text), ENGINE_TAG, text);
 }
 
 pub fn info(text: &str) {
@@ -136,6 +150,24 @@ mod tests {
         assert_eq!(s.pending, "half");
         assert_eq!(s.take_lines(" done\n"), ["half done"]);
         assert!(s.pending.is_empty());
+    }
+
+    #[test]
+    fn severity_comes_from_the_english_label() {
+        assert_eq!(priority_of("warning: x\n"), Priority::Warn);
+        assert_eq!(priority_of("a.murka:1:1: warning: x"), Priority::Warn);
+        assert_eq!(priority_of("error: игру остановило"), Priority::Error);
+        assert_eq!(
+            priority_of("main.murka:3:9: runtime error: нельзя сложить\n  at main.murka:3 in f"),
+            Priority::Error
+        );
+        assert_eq!(priority_of("a.murka:1:1: error: x"), Priority::Error);
+        // A translated text without a label, or the word inside a note, is only a note.
+        assert_eq!(priority_of("GL context: error-free Adreno"), Priority::Info);
+        assert_eq!(
+            priority_of("не удалось прочитать project.mproj"),
+            Priority::Info
+        );
     }
 
     #[test]

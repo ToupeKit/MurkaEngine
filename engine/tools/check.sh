@@ -9,14 +9,19 @@
 #   tools/check.sh --android-apk   also builds the player debug APK with Gradle
 #                                  (android/: ./gradlew :player:assembleDebug; needs the
 #                                  Android SDK in ANDROID_HOME or ~/Android/Sdk and JDK 17+)
+#   tools/check.sh --strict        also requires a Russian and a Ukrainian text for every
+#                                  engine message (murka-i18n feature "strict"; before
+#                                  "commit main", docs/m15.1.md §10.2)
 set -euo pipefail
 
 android_apk=0
+strict=0
 for arg in "$@"; do
     case "$arg" in
         --android-apk) android_apk=1 ;;
+        --strict) strict=1 ;;
         -h | --help)
-            sed -n '2,11p' "$0"
+            sed -n '2,14p' "$0"
             exit 0
             ;;
         *)
@@ -52,6 +57,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 step "cargo test (desktop)"
 cargo test --workspace
+
+if [ "$strict" = 1 ]; then
+    step "message catalogue complete (murka-i18n --features strict)"
+    cargo test -p murka-i18n --features strict
+fi
 
 # Exported games carry assets/NOTICES.txt (docs/export.md §15): every third-party crate linked
 # into libmurka.so (murka-android, and murka-export which the editor links in) must be listed

@@ -3,6 +3,8 @@
 
 use std::cmp::Ordering;
 
+use murka_i18n::t;
+
 use crate::heap::{ClassKind, Heap, Object};
 use crate::value::Value;
 
@@ -15,7 +17,7 @@ pub const MAX_LIST_LEN: u64 = u32::MAX as u64;
 /// Fails when a list would grow beyond [`MAX_LIST_LEN`].
 pub fn check_list_len(len: usize) -> Result<(), String> {
     if len as u64 > MAX_LIST_LEN {
-        Err("list is too long".to_owned())
+        Err(t!(LangOpListTooLong))
     } else {
         Ok(())
     }
@@ -104,10 +106,7 @@ pub fn type_name(heap: &Heap, v: Value) -> &str {
 }
 
 fn overflow(a: i64, op: ArithOp, b: i64) -> String {
-    format!(
-        "integer overflow: {a} {} {b} does not fit in an int",
-        op.symbol()
-    )
+    t!(LangOpIntOverflow, a = a, op = op.symbol(), b = b)
 }
 
 /// Applies a binary arithmetic or bitwise operator.
@@ -138,13 +137,13 @@ fn int_arith(op: ArithOp, a: i64, b: i64) -> Result<Value, String> {
         ArithOp::Div => Ok(Value::Float(a as f64 / b as f64)),
         ArithOp::IDiv => {
             if b == 0 {
-                return Err("integer division by zero".to_owned());
+                return Err(t!(LangOpDivByZero));
             }
             checked(floor_div(a, b))
         }
         ArithOp::Mod => {
             if b == 0 {
-                return Err("integer modulo by zero".to_owned());
+                return Err(t!(LangOpModByZero));
             }
             Ok(Value::Int(floor_mod(a, b)))
         }
@@ -160,7 +159,7 @@ fn int_arith(op: ArithOp, a: i64, b: i64) -> Result<Value, String> {
         ArithOp::BitXor => Ok(Value::Int(a ^ b)),
         ArithOp::Shl => {
             if b < 0 {
-                return Err(format!("negative shift count {b}"));
+                return Err(t!(LangOpNegativeShift, count = b));
             }
             if a == 0 {
                 return Ok(Value::Int(0));
@@ -178,7 +177,7 @@ fn int_arith(op: ArithOp, a: i64, b: i64) -> Result<Value, String> {
         }
         ArithOp::Shr => {
             if b < 0 {
-                return Err(format!("negative shift count {b}"));
+                return Err(t!(LangOpNegativeShift, count = b));
             }
             // Arithmetic shift; shifting by 64 or more leaves only the sign.
             Ok(Value::Int(a >> b.min(63)))
@@ -243,7 +242,7 @@ fn string_arith(heap: &mut Heap, op: ArithOp, a: Value, b: Value) -> Result<Valu
         (ArithOp::Add, Some(x), _) => heap.as_string(b).map(|y| {
             let len = x.as_str().len() + y.as_str().len();
             if len > MAX_STRING_BYTES {
-                return Err("string is too long".to_owned());
+                return Err(t!(LangOpStringTooLong));
             }
             let mut s = String::with_capacity(len);
             s.push_str(x.as_str());
@@ -251,14 +250,14 @@ fn string_arith(heap: &mut Heap, op: ArithOp, a: Value, b: Value) -> Result<Valu
             Ok(s)
         }),
         (ArithOp::Mul, Some(x), Value::Int(n)) => Some(if n < 0 {
-            Err(format!("cannot repeat a string {n} times"))
+            Err(t!(LangOpRepeatNegative, count = n))
         } else {
             match usize::try_from(n).ok().filter(|&n| {
                 n.checked_mul(x.as_str().len())
                     .is_some_and(|t| t <= MAX_STRING_BYTES)
             }) {
                 Some(n) => Ok(x.as_str().repeat(n)),
-                None => Err("string is too long".to_owned()),
+                None => Err(t!(LangOpStringTooLong)),
             }
         }),
         _ => None,
@@ -279,8 +278,8 @@ fn string_arith(heap: &mut Heap, op: ArithOp, a: Value, b: Value) -> Result<Valu
     }
     let (ta, tb) = (type_name(heap, a), type_name(heap, b));
     let message = match op {
-        ArithOp::Add => format!("cannot add {ta} and {tb}"),
-        _ => format!("cannot apply '{}' to {ta} and {tb}", op.symbol()),
+        ArithOp::Add => t!(LangOpCannotAdd, left = ta, right = tb),
+        _ => t!(LangOpCannotApply, op = op.symbol(), left = ta, right = tb),
     };
     if op == ArithOp::Add && is_text_and_number(ta, tb) {
         return Err(with_text_number_note(message));
@@ -305,9 +304,7 @@ fn with_text_number_note(message: String) -> String {
         &[
             "usage: f\"Score: {score}\" or \"Score: \" + str(score)".to_owned(),
             "example: print(f\"Lives: {lives}\")".to_owned(),
-            "note: + joins two texts only: put a number into an f-string or turn it into a \
-             text with str(...)"
-                .to_owned(),
+            format!("note: {}", t!(LangOpJoinNote)),
         ],
     )
 }
@@ -321,14 +318,7 @@ fn with_call_note(message: String, heap: &Heap, values: &[Value]) -> String {
     if !values.iter().any(|&v| type_name(heap, v) == "func") {
         return message;
     }
-    crate::vm::join_hints(
-        message,
-        &[
-            "note: a function is used as a value here: did you forget the () to call it, \
-           like random.float() or str(score)?"
-                .to_owned(),
-        ],
-    )
+    crate::vm::join_hints(message, &[format!("note: {}", t!(LangOpFuncValueNote))])
 }
 
 /// Unary minus.
@@ -337,9 +327,9 @@ pub fn negate(heap: &Heap, v: Value) -> Result<Value, String> {
         Value::Int(i) => i
             .checked_neg()
             .map(Value::Int)
-            .ok_or_else(|| format!("integer overflow: -({i}) does not fit in an int")),
+            .ok_or_else(|| t!(LangOpNegateOverflow, value = i)),
         Value::Float(f) => Ok(Value::Float(-f)),
-        _ => Err(format!("cannot negate {}", type_name(heap, v))),
+        _ => Err(t!(LangOpCannotNegate, ty = type_name(heap, v))),
     }
 }
 
@@ -347,7 +337,7 @@ pub fn negate(heap: &Heap, v: Value) -> Result<Value, String> {
 pub fn bit_not(heap: &Heap, v: Value) -> Result<Value, String> {
     match v {
         Value::Int(i) => Ok(Value::Int(!i)),
-        _ => Err(format!("cannot apply '~' to {}", type_name(heap, v))),
+        _ => Err(t!(LangOpCannotBitNot, ty = type_name(heap, v))),
     }
 }
 
@@ -401,30 +391,21 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> bool {
 /// string, a value of a range.
 pub fn contains(heap: &Heap, value: Value, container: Value) -> Result<bool, String> {
     let Value::Obj(r) = container else {
-        return Err(format!(
-            "cannot use 'in' with {} (expected a list, map, string or range)",
-            type_name(heap, container)
-        ));
+        return Err(t!(LangOpCannotUseIn, ty = type_name(heap, container)));
     };
     match heap.get(r) {
         Object::List(items) => Ok(items.iter().any(|&x| values_equal(heap, x, value))),
         Object::Map(m) => Ok(heap.lookup_key(value).is_some_and(|k| m.contains(k))),
         Object::String(s) => match heap.as_string(value) {
             Some(needle) => Ok(s.as_str().contains(needle.as_str())),
-            None => Err(format!(
-                "'in' with a string needs a string on the left, got {}",
-                type_name(heap, value)
-            )),
+            None => Err(t!(LangOpInNeedsString, ty = type_name(heap, value))),
         },
         Object::Range(range) => Ok(match value {
             Value::Int(i) => range.contains(i),
             Value::Float(f) if f.trunc() == f && f.abs() < 9.2e18 => range.contains(f as i64),
             _ => false,
         }),
-        _ => Err(format!(
-            "cannot use 'in' with {} (expected a list, map, string or range)",
-            type_name(heap, container)
-        )),
+        _ => Err(t!(LangOpCannotUseIn, ty = type_name(heap, container))),
     }
 }
 
@@ -441,11 +422,11 @@ pub fn compare(heap: &Heap, op: CompareOp, a: Value, b: Value) -> Result<bool, S
             (Some(s), Some(t)) => Some(s.as_str().cmp(t.as_str())),
             _ => {
                 return Err(with_call_note(
-                    format!(
-                        "cannot compare {} and {} with '{}'",
-                        type_name(heap, a),
-                        type_name(heap, b),
-                        op.symbol()
+                    t!(
+                        LangOpCannotCompare,
+                        left = type_name(heap, a),
+                        right = type_name(heap, b),
+                        op = op.symbol()
                     ),
                     heap,
                     &[a, b],

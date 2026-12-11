@@ -36,6 +36,8 @@ pub enum TraceError {
     TooBig { width: u32, height: u32 },
 }
 
+/// The English fragment for debugging only: people read the messages of `store::trace_file`
+/// (catalogue keys `core.trace.*`).
 impl std::fmt::Display for TraceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

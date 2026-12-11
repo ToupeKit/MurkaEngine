@@ -85,11 +85,23 @@ object RunLogReader {
 
     private val place = Regex("""^(.+?):(\d+):(\d+): (?:runtime error|error|warning|note): """)
 
-    /** The kind of an engine message by its text (like murka-android `logcat.rs`). */
-    fun kindOf(message: String): ConsoleKind = when {
-        message.startsWith("warning:") || message.contains(": warning:") -> ConsoleKind.Warning
-        message.contains("error") -> ConsoleKind.Error
-        else -> ConsoleKind.Info
+    /**
+     * The kind of an engine message by the English severity label the engine always keeps in
+     * front of a (possibly translated) text: `error:`, `runtime error:`, `warning:`, also after
+     * a position (`main.murka:3:9: runtime error: ...`). The words of the text itself are not
+     * looked at (Russian and Ukrainian messages have no English "error" in them). The same rule
+     * as murka-android `logcat.rs` `priority_of`; a warning wins over an error in one message.
+     */
+    fun kindOf(message: String): ConsoleKind {
+        val lines = message.lines()
+        return when {
+            lines.any { it.startsWith("warning:") || it.contains(": warning:") } -> ConsoleKind.Warning
+            lines.any {
+                it.startsWith("error:") || it.startsWith("runtime error:") ||
+                    it.contains(": error:") || it.contains(": runtime error:")
+            } -> ConsoleKind.Error
+            else -> ConsoleKind.Info
+        }
     }
 
     fun parse(log: String): RunOutput {

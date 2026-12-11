@@ -15,6 +15,7 @@ pub mod mcol;
 pub mod store;
 pub mod trace;
 
+use murka_i18n::t;
 use murka_physics::Geometry;
 
 use crate::value::DataValue;
@@ -235,14 +236,14 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn error(shape: usize, message: String, hints: &[&str]) -> Problem {
+    fn error(shape: usize, message: String, hints: &[String]) -> Problem {
         Problem {
             shape,
             point: None,
             at: None,
             error: true,
             message,
-            hints: hints.iter().map(|h| (*h).to_owned()).collect(),
+            hints: hints.to_vec(),
         }
     }
 }
@@ -287,7 +288,7 @@ pub fn capsule_ends(center: [f64; 2], size: [f64; 2], rotation: f64) -> ([f64; 2
 
 /// "shape 3 (polygon)" for messages (shapes count from 1, as people count).
 pub fn shape_label(index: usize, kind: &ShapeKind) -> String {
-    format!("shape {} ({})", index + 1, kind.word())
+    t!(CoreCollisionShapeLabel, n = index + 1, word = kind.word())
 }
 
 /// Splits every shape into convex pieces. Shapes that cannot be used (a polygon that
@@ -334,11 +335,12 @@ pub fn build(doc: &CollisionDoc) -> (ConvexSet, Vec<Problem>) {
     if set.pieces.len() > MAX_PIECES {
         problems.push(Problem::error(
             usize::MAX,
-            format!(
-                "the shapes make {} convex pieces; at most {MAX_PIECES} are allowed",
-                set.pieces.len()
+            t!(
+                CoreCollisionTooManyPieces,
+                count = set.pieces.len(),
+                max = MAX_PIECES
             ),
-            &["note: use fewer points (Auto with less Detail) or fewer shapes"],
+            &[t!(CoreCollisionNoteFewerPieces)],
         ));
         set.pieces.truncate(MAX_PIECES);
         set.shape_of_piece.truncate(MAX_PIECES);
@@ -347,10 +349,7 @@ pub fn build(doc: &CollisionDoc) -> (ConvexSet, Vec<Problem>) {
             error: false,
             ..Problem::error(
                 usize::MAX,
-                format!(
-                    "this collision has {} pieces; fewer points make the game faster",
-                    set.pieces.len()
-                ),
+                t!(CoreCollisionManyPieces, count = set.pieces.len()),
                 &[],
             )
         });
@@ -368,13 +367,13 @@ fn outline_problem(
     match e {
         OutlineError::TooFewPoints => Problem::error(
             shape,
-            format!("{label} needs at least 3 different points"),
-            &["note: points closer than 0.01 pixels or on a straight line count as one"],
+            t!(CoreCollisionTooFewPoints, label = label),
+            &[t!(CoreCollisionNoteClosePoints)],
         ),
         OutlineError::ZeroArea => Problem::error(
             shape,
-            format!("{label} has no area: its points lie on one line"),
-            &["note: drag a point away from the line"],
+            t!(CoreCollisionZeroArea, label = label),
+            &[t!(CoreCollisionNoteDragPoint)],
         ),
         OutlineError::Crosses { at, edges } => {
             // The point that starts the second crossing edge is the one to drag.
@@ -384,12 +383,13 @@ fn outline_problem(
                 point: Some(point),
                 at: Some(at),
                 error: true,
-                message: format!(
-                    "{label} crosses itself near ({}, {})",
-                    mcol::format_number(at[0]),
-                    mcol::format_number(at[1])
+                message: t!(
+                    CoreCollisionCrosses,
+                    label = label,
+                    x = mcol::format_number(at[0]),
+                    y = mcol::format_number(at[1])
                 ),
-                hints: vec!["note: drag the points so the lines do not cross".to_owned()],
+                hints: vec![t!(CoreCollisionNoteNoCross)],
             }
         }
     }
@@ -400,7 +400,7 @@ fn outline_problem(
 pub fn first_error(doc: &CollisionDoc, problems: &[Problem]) -> Option<String> {
     let p = problems.iter().find(|p| p.error)?;
     Some(match doc.shapes.get(p.shape).map(|s| s.line) {
-        Some(line) if line > 0 => format!("line {line}: {}", p.message),
+        Some(line) if line > 0 => t!(CoreMcolLinePrefix, line = line, message = p.message),
         _ => p.message.clone(),
     })
 }

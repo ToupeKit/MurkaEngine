@@ -51,6 +51,12 @@ android {
         compose = true
     }
 
+    // Only our languages (docs/m15.1.md §10.1): AppCompat and Compose libraries carry 80+
+    // translations of their own strings, which would only grow the APK.
+    androidResources {
+        localeFilters += listOf("en", "ru", "uk")
+    }
+
     testOptions {
         // Plain JVM tests: the logic under test never touches the Android framework.
         unitTests.isReturnDefaultValues = false
@@ -74,6 +80,10 @@ dependencies {
     implementation("androidx.compose.ui:ui")
 
     implementation("androidx.activity:activity-compose:1.13.0")
+    // Per-app languages (docs/m15.1.md §10.1): AppCompatDelegate.setApplicationLocales applies
+    // the choice on Android 8+ (the platform's own LocaleManager only exists on 13+).
+    // Apache-2.0. MainActivity is an AppCompatActivity because of it.
+    implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.navigation3:navigation3-runtime:1.2.2")

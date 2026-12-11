@@ -7,6 +7,8 @@
 
 use std::cmp::Ordering;
 
+use murka_i18n::t;
+
 use crate::docs::Doc;
 use crate::ops;
 use crate::stdlib::{expect_int, expect_list, expect_number, float_to_int};
@@ -226,11 +228,10 @@ fn atan2<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeE
 
 fn abs<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeError> {
     match args[0] {
-        Value::Int(i) => i.checked_abs().map(Value::Int).ok_or_else(|| {
-            RuntimeError::new(format!(
-                "integer overflow: math.abs({i}) does not fit in an int"
-            ))
-        }),
+        Value::Int(i) => i
+            .checked_abs()
+            .map(Value::Int)
+            .ok_or_else(|| RuntimeError::new(t!(LangMathAbsOverflow, value = i))),
         v => Ok(Value::Float(expect_number(vm, "math.abs", v)?.abs())),
     }
 }
@@ -243,9 +244,10 @@ fn to_int<H>(vm: &Vm<H>, name: &str, v: Value, f: fn(f64) -> f64) -> Result<Valu
     }
     let x = expect_number(vm, name, v)?;
     float_to_int(f(x)).map(Value::Int).ok_or_else(|| {
-        RuntimeError::new(format!(
-            "{name}() cannot convert {} to int",
-            format_float(x)
+        RuntimeError::new(t!(
+            LangMathCannotConvert,
+            name = name,
+            value = format_float(x)
         ))
     })
 }
@@ -286,9 +288,7 @@ fn extreme<H>(
     let args = match args {
         [one] => match vm.list_items(*one) {
             Some([]) => {
-                return Err(RuntimeError::new(format!(
-                    "{name}() of an empty list: the list has no items"
-                )));
+                return Err(RuntimeError::new(t!(LangMathEmptyList, name = name)));
             }
             Some(items) => items,
             None => args,
@@ -332,13 +332,13 @@ fn clamp<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeE
         .iter()
         .any(|b| matches!(b, Value::Float(f) if f.is_nan()))
     {
-        return Err(RuntimeError::new("clamp bounds must not be nan"));
+        return Err(RuntimeError::new(t!(LangMathClampNan)));
     }
     if cmp_numbers(lo, hi) == Some(Ordering::Greater) {
-        return Err(RuntimeError::new(format!(
-            "math.clamp() needs lo <= hi, got lo = {} and hi = {}",
-            vm.display(lo),
-            vm.display(hi)
+        return Err(RuntimeError::new(t!(
+            LangMathClampBounds,
+            lo = vm.display(lo),
+            hi = vm.display(hi)
         )));
     }
     Ok(if cmp_numbers(x, lo) == Some(Ordering::Less) {
@@ -394,9 +394,7 @@ fn random_int<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Run
     let a = expect_int(vm, "random.int", args[0])?;
     let b = expect_int(vm, "random.int", args[1])?;
     if a > b {
-        return Err(RuntimeError::new(format!(
-            "random.int() needs min <= max, got min = {a} and max = {b}"
-        )));
+        return Err(RuntimeError::new(t!(LangRandomIntBounds, min = a, max = b)));
     }
     // b - a fits in a u64 (it is at most 2^64 - 1).
     let width = b.wrapping_sub(a) as u64;
@@ -419,7 +417,7 @@ fn choice<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Runtime
     let r = expect_list(vm, "random.choice", args[0])?;
     let len = vm.heap.list(r).map_or(0, Vec::len);
     if len == 0 {
-        return Err(RuntimeError::new("random.choice() on an empty list"));
+        return Err(RuntimeError::new(t!(LangRandomChoiceEmpty)));
     }
     // A list length fits in a u64 and the result is below it.
     let i = below(&mut vm.rng_state, len as u64) as usize;

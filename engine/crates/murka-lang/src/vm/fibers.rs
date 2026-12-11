@@ -19,6 +19,8 @@
 use std::rc::Rc;
 use std::time::Instant;
 
+use murka_i18n::t;
+
 use super::{CallOutcome, Fiber, Raise, RuntimeError, Target, Vm};
 use crate::diagnostic::{MurkaError, ScriptError};
 use crate::heap::{Heap, ModuleState, Object, Upvalue};
@@ -80,13 +82,9 @@ pub(super) enum NoWait {
 impl NoWait {
     fn message(&self) -> String {
         match self {
-            NoWait::NotFiber => {
-                "wait cannot be used here: this code was not started as a fiber".to_owned()
-            }
-            NoWait::Native => "wait cannot be used in a function that is called by a built-in \
-                               function (such as a sort key function or toString)"
-                .to_owned(),
-            NoWait::Import => "wait does not work while a file is being imported".to_owned(),
+            NoWait::NotFiber => t!(LangFiberNoWaitHere),
+            NoWait::Native => t!(LangFiberNoWaitNative),
+            NoWait::Import => t!(LangFiberNoWaitImport),
             NoWait::Host(message) => message.to_string(),
         }
     }
@@ -323,9 +321,7 @@ impl<H> Vm<H> {
     /// objects run afterwards, as after [`Vm::call`].
     pub fn resume(&mut self, host: &mut H, id: FiberId) -> FiberResult {
         if self.native_depth != 0 {
-            return FiberResult::Failed(host_error(
-                "a fiber can only be resumed by the host, not while a script runs",
-            ));
+            return FiberResult::Failed(host_error(&t!(LangFiberResumeFromScript)));
         }
         self.resume_fiber(host, id)
     }
@@ -337,9 +333,9 @@ impl<H> Vm<H> {
     /// [`Vm::resume`]. Resuming a fiber that is running (the caller itself) fails.
     pub fn resume_nested(&mut self, host: &mut H, id: FiberId) -> FiberResult {
         if self.native_depth >= self.config.max_native_depth {
-            return FiberResult::Failed(host_error(&format!(
-                "stack overflow (more than {} nested calls through native functions)",
-                self.config.max_native_depth
+            return FiberResult::Failed(host_error(&t!(
+                LangFiberNestedOverflow,
+                limit = self.config.max_native_depth
             )));
         }
         self.resume_fiber(host, id)
@@ -354,12 +350,10 @@ impl<H> Vm<H> {
             .filter(|s| s.generation == id.generation)
             .and_then(|s| s.entry.as_mut())
         else {
-            return FiberResult::Failed(host_error(
-                "this fiber does not exist any more (it finished or was cancelled)",
-            ));
+            return FiberResult::Failed(host_error(&t!(LangFiberGone)));
         };
         if entry.running {
-            return FiberResult::Failed(host_error("this fiber is running already"));
+            return FiberResult::Failed(host_error(&t!(LangFiberRunning)));
         }
         entry.running = true;
         let start = entry.start.take();

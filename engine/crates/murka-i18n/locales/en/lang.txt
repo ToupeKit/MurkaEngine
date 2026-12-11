@@ -1,0 +1,463 @@
+# MurkaPL compiler and VM messages (crate murka-lang). English is the source: keys and
+# placeholders are defined here; ru/ and uk/ translate them. Format: see build.rs and
+# docs/m15.1.md §10.2 ("How to migrate a message").
+
+# Parser
+lang.parse.nothing_to_close = unexpected {token} (nothing to close here)
+lang.parse.unexpected_inside = unexpected {token} inside '{opener}'
+
+# Names
+lang.name.undefined = undefined name '{name}'
+# summary: the documented mistake's advice ("use nil").
+lang.name.undefined_summary = undefined name '{name}' ({summary})
+lang.name.undefined_did_you_mean = undefined name '{name}' (did you mean '{suggestion}'?)
+# suggestion: a module member such as math.round, written without quotes.
+lang.name.undefined_did_you_mean_member = undefined name '{name}' (did you mean {suggestion}?)
+
+# Calls. expected: one of the lang.call.args_* texts.
+lang.call.wrong_count = {name}() takes {expected} but {given} {given|was|were} given
+lang.call.args_none = no arguments
+lang.call.args_exact = {count} {count|argument|arguments}
+lang.call.args_range = {min} to {max} arguments
+lang.call.args_at_least = at least {min} {min|argument|arguments}
+# list: the other counts joined with ", " ("1, 2"); last: the last count ("4").
+lang.call.args_one_of = {list} or {last} {last|arguments|arguments}
+lang.call.too_many_args = a call can pass at most {max} arguments
+
+# Operators. left/right: type names (int, string, ...), which stay English.
+lang.op.cannot_add = cannot add {left} and {right}
+lang.op.cannot_apply = cannot apply '{op}' to {left} and {right}
+
+# Diagnostics
+lang.diag.too_many_errors = too many errors; stopping
+
+# Token names (shown in "expected X, found Y")
+# name: the identifier as written
+lang.token.name = name '{name}'
+lang.token.integer = integer
+lang.token.float = float
+lang.token.string = string
+lang.token.fstring = f-string
+lang.token.end_of_line = end of line
+lang.token.end_of_file = end of file
+
+# Lexer
+lang.lex.slash_comment = comments start with '#' in MurkaPL ('//' divides whole numbers)
+lang.lex.tilde_eq = use '!=' for 'not equal' in MurkaPL ('~=' is Lua)
+lang.lex.triple_eq = use '==' to compare in MurkaPL ('===' is JavaScript)
+lang.lex.bang_eq_eq = use '!=' for 'not equal' in MurkaPL ('!==' is JavaScript)
+lang.lex.bang = unexpected character '!' (use 'not' for negation)
+lang.lex.leading_dot = a float literal needs a digit before '.' (write 0.5, not .5)
+lang.lex.dot_dot = '..' is not an operator in MurkaPL: join texts with '+' or an f-string
+lang.lex.dot_dot_note = numbers from a to b: range(a, b + 1)
+lang.lex.unexpected_char = unexpected character '{char}'
+# op: ++ or --; fix: the replacement code (x += 1)
+lang.lex.no_increment = MurkaPL has no '{op}': write {fix}
+lang.lex.non_ascii = non-ASCII identifiers are not supported yet
+lang.lex.reserved_word = '{word}' is reserved for future use and cannot be used as a name
+lang.lex.bad_number = invalid number literal
+lang.lex.number_underscore = '_' in a number must be between two digits
+lang.lex.float_range = float literal is out of range
+lang.lex.int_too_large = integer literal is too large (the maximum is 9223372036854775807)
+lang.lex.unterminated_string = unterminated string
+lang.lex.unterminated_string_multiline = unterminated string (use """ for strings that span lines)
+lang.lex.nested_too_deeply = expression or block is nested too deeply (limit {limit})
+lang.lex.unterminated_fstring_brace = unterminated '{{' in f-string: close it with '}}'
+lang.lex.empty_fstring_expr = empty expression in f-string
+lang.lex.escape_at_line_end = unknown escape sequence '\\' at the end of a line
+lang.lex.escape_hex = '\\x' must be followed by two hex digits
+lang.lex.escape_unicode = invalid unicode escape (write \\u{{HHHH}} with a valid code point)
+lang.lex.escape_unknown = unknown escape sequence '\\{char}'
+
+# Operators (run time)
+lang.op.list_too_long = list is too long
+# op: the operator symbol (+, *, <<, ...)
+lang.op.int_overflow = integer overflow: {a} {op} {b} does not fit in an int
+lang.op.div_by_zero = integer division by zero
+lang.op.mod_by_zero = integer modulo by zero
+lang.op.negative_shift = negative shift count {count}
+lang.op.string_too_long = string is too long
+lang.op.repeat_negative = cannot repeat a string {count} times
+lang.op.join_note = + joins two texts only: put a number into an f-string or turn it into a text with str(...)
+lang.op.func_value_note = a function is used as a value here: did you forget the () to call it, like random.float() or str(score)?
+lang.op.negate_overflow = integer overflow: -({value}) does not fit in an int
+# ty: a type name (int, string, ...), stays English
+lang.op.cannot_negate = cannot negate {ty}
+lang.op.cannot_bit_not = cannot apply '~' to {ty}
+lang.op.cannot_use_in = cannot use 'in' with {ty} (expected a list, map, string or range)
+lang.op.in_needs_string = 'in' with a string needs a string on the left, got {ty}
+lang.op.cannot_compare = cannot compare {left} and {right} with '{op}'
+
+# Argument checks and built-in functions (stdlib)
+# func: the function name; ty: a type name (stays English)
+lang.expect.int = {func}() expects an int, got {ty}
+lang.expect.number = {func}() expects a number, got {ty}
+lang.expect.string = {func}() expects a string, got {ty}
+lang.expect.list = {func}() expects a list, got {ty}
+# value: a number or a type name
+lang.convert.to_int = cannot convert {value} to int
+lang.convert.string_to_int = cannot convert the string "{text}" to int
+lang.convert.to_float = cannot convert {value} to float
+lang.convert.string_to_float = cannot convert the string "{text}" to float
+lang.range.too_long = range is too long
+lang.len.expects = len() expects a string, list, map or range, got {ty}
+lang.range.expects_int = range() expects int arguments, got {ty}
+lang.range.step_zero = range() step cannot be 0
+lang.assert.failed = assertion failed
+# message: the text the script gave to assert
+lang.assert.failed_with = assertion failed: {message}
+lang.wait.expects_number = wait() expects a number of seconds, got {ty}
+lang.wait.nan = wait() expects a number of seconds, got nan
+lang.wait.negative = wait() cannot wait a negative time ({seconds} seconds)
+lang.wait.infinite = wait() needs a finite number of seconds
+
+# Methods of lists, maps and strings
+lang.list.pop_empty = list.pop() on an empty list
+lang.list.insert_range = list.insert() index {index} is out of range (length {len})
+lang.list.sort_kind = list.sort() can only sort numbers or strings, found {ty}
+lang.list.sort_mixed = list.sort() cannot compare numbers with strings
+lang.string.split_empty = string.split() separator cannot be empty
+lang.string.replace_empty = string.replace() cannot replace an empty string
+
+# math and random
+lang.math.abs_overflow = integer overflow: math.abs({value}) does not fit in an int
+lang.math.cannot_convert = {name}() cannot convert {value} to int
+lang.math.empty_list = {name}() of an empty list: the list has no items
+lang.math.clamp_nan = clamp bounds must not be nan
+lang.math.clamp_bounds = math.clamp() needs lo <= hi, got lo = {lo} and hi = {hi}
+lang.random.int_bounds = random.int() needs min <= max, got min = {min} and max = {max}
+lang.random.choice_empty = random.choice() on an empty list
+
+# Map keys
+lang.map.key_nil = map keys cannot be nil
+lang.map.key_nan = map keys cannot be nan
+
+# Globals, fibers, events (VM)
+lang.global.no_value = global '{name}' has no value yet (its 'global' declaration has not run)
+lang.global.const_assign = cannot assign to constant '{name}'
+lang.global.missing = there is no global '{name}'
+lang.field.cannot_set = cannot set field '{name}' on {ty}
+lang.fiber.no_wait_here = wait cannot be used here: this code was not started as a fiber
+lang.fiber.no_wait_native = wait cannot be used in a function that is called by a built-in function (such as a sort key function or toString)
+lang.fiber.no_wait_import = wait does not work while a file is being imported
+lang.fiber.resume_from_script = a fiber can only be resumed by the host, not while a script runs
+lang.fiber.nested_overflow = stack overflow (more than {limit} nested calls through native functions)
+lang.fiber.gone = this fiber does not exist any more (it finished or was cancelled)
+lang.fiber.running = this fiber is running already
+lang.smooth.no_engine = '{name}.smooth' cannot run here: smooth changes need the game engine
+lang.action.nothing_class = this line does nothing: '{name}' is a class, not an action
+lang.action.nothing_value = this line does nothing: '{name}' is a value, not an action
+
+# Engine objects (VM)
+lang.describe.module = module '{name}'
+# name: the engine class name or a type name
+lang.object.freed = the {name} object was freed
+# target: a type name or "module 'x'"
+lang.property.read_only = cannot assign to read-only property '{name}' of {target}
+lang.index.cannot = cannot index {target}
+lang.index.cannot_assign = cannot assign to an index of {target}
+lang.class.cannot_create = cannot create {class}: engine class {name} cannot be created by scripts
+lang.class.not_creatable = engine class {name} cannot be created by scripts
+
+# Imports and modules
+lang.import.ambiguous = import "{spec}" is ambiguous: both '{murka}' and '{mpl}' exist (write the extension)
+lang.import.leaves_project = import "{spec}" leaves the project folder
+# tried: the quoted file names, comma separated
+lang.import.not_found = cannot find module "{spec}" (looked for {tried})
+lang.import.path_leaves = the path leaves the project folder
+lang.import.no_loader = no source loader is configured
+lang.import.file_not_found = file not found
+lang.import.too_large = source file is too large ({size} bytes; the limit is {limit})
+lang.import.cannot_no_loader = cannot import "{spec}": no source loader is configured
+lang.import.cannot_read = cannot read module '{path}': {message}
+lang.import.imported_here = '{path}' is imported here
+lang.module.failed = module '{path}' failed to load (its top-level code raised an error)
+lang.module.no_member = module '{path}' has no member '{name}'
+lang.module.no_member_did_you_mean = module '{path}' has no member '{name}' (did you mean '{suggestion}'?)
+lang.module.private = '{name}' is private to module '{path}'
+# cycle: file names joined with ->
+lang.module.loading = '{name}' is not defined yet: module '{path}' is still loading (import cycle: {cycle})
+lang.module.read_only = cannot assign to '{name}' of module '{path}': modules are read-only
+
+# Declarations, assignment targets and module paths (resolver)
+# the allowed numbers of a property: '0 to 100'
+lang.value_range.between = {min} to {max}
+lang.value_range.at_least = {min} or more
+lang.value_range.at_most = at most {max}
+lang.value_range.any = any number
+lang.decl.already_in_module = '{name}' is already declared in this module
+lang.decl.first_here = first declared here
+lang.decl.already_in_function = '{name}' is already declared in this function
+lang.path.empty = the module path is empty
+lang.path.control_char = invalid module path: it contains a control character
+lang.path.backslash = invalid module path "{path}": use '/' to separate folders
+lang.path.leading_slash = invalid module path "{path}": paths are relative to the file or to the project folder (remove the leading '/')
+lang.path.invalid = invalid module path "{path}"
+lang.assign.const = cannot assign to constant '{name}'
+lang.assign.functions_const = cannot assign to '{name}': top-level functions are constant
+lang.assign.classes_const = cannot assign to '{name}': classes are constant
+lang.assign.imports_const = cannot assign to '{name}': imported names are constant
+
+# Compiler limits
+lang.limit.locals = too many local variables in one function (the limit is {limit})
+lang.limit.upvalues = too many captured variables in one function (the limit is {limit})
+
+# Maps
+lang.map.too_large = map is too large
+
+# Parser: expected-X contexts (the part after 'expected {kind}')
+# word: a keyword or symbol written in the code
+lang.ctx.after = after '{word}'
+lang.ctx.to_import = to import
+lang.ctx.event_name = after the event name
+lang.ctx.close_event_names = to close the event handler's names
+lang.ctx.loop_vars = after the loop variables
+lang.ctx.module_path = after the module path
+lang.ctx.constant_name = after the constant name
+lang.ctx.params_start = to start the parameter list
+lang.ctx.for_param = for a parameter
+lang.ctx.params_close = to close the parameter list
+lang.ctx.for_type = for a type
+lang.ctx.close_index = to close the index
+lang.ctx.super = after 'super' (write super.method(...))
+lang.ctx.global = after 'global' (write global.name)
+lang.ctx.close_paren = to close '('
+lang.ctx.close_key = to close the computed key
+lang.ctx.map_key = after the map key
+lang.ctx.close_map = to close the map
+lang.ctx.close_arguments = to close the arguments
+lang.ctx.close_list = to close the list
+
+# Parser: block headers
+lang.header.while = the 'while' condition
+lang.header.if = the 'if' condition
+lang.header.elif = the 'elif' condition
+lang.header.for = the 'for' header
+
+# Parser
+# kind/found: token names; context: one of the lang.ctx.* texts
+lang.parse.expected_ctx = expected {kind} {context}, found {found}
+lang.parse.expected_name = expected a name {context}, found {found}
+lang.parse.expected_string = expected a string {context}, found {found}
+lang.parse.function_keyword = 'function' is a keyword (the same as 'func')
+# hint line (the label note: is added by the code)
+lang.parse.function_keyword_note = it cannot be used as a name; pick another one, for example 'callback' or 'action'
+lang.parse.expected_newline = expected a new line or ';' after the statement, found {found}
+lang.parse.use_elif = use 'elif' instead of '{word}'
+lang.parse.else_if_note = use 'elif' instead of 'else if'
+lang.parse.elif_else_note = 'elif' and 'else' belong to an 'if' and come before its 'end'
+lang.parse.no_matching_end = this '{opener}' has no matching 'end' (found {found} instead)
+lang.parse.end_note = every '{opener}' block ends with its own 'end'
+lang.parse.habit_func = MurkaPL declares functions with 'func', not '{word}'
+lang.parse.habit_var_typed = MurkaPL declares variables with 'var': write var name: {ty} = value (or just var name = value)
+lang.parse.habit_var = MurkaPL declares variables with 'var', not '{word}'
+lang.parse.global_const_value = a global constant needs a value: global const {name} = ...
+lang.parse.const_value = a constant needs a value: const {name} = ...
+lang.parse.handler_misplaced = event handlers are only allowed at the top level of a file or in a class
+lang.parse.handler_class = expected 'class' after '{event}.' (write func {event}.class("Name"))
+lang.parse.handler_names = an event handler takes names in quotes: func {event}("Name"), found {found}
+# name: the object name, e.g. Enemy.
+lang.parse.param_index = {name}[...] cannot be a parameter: a parameter is a plain name, and an event handler takes a name in quotes: func pressed("{name}")
+lang.parse.param_index_note = to react to one object only, check it inside: if event.object == {name}[1] then ... end
+# what: one of the lang.header.* texts
+lang.parse.header_colon = use {keyword} instead of ':' after {what}; the block ends with 'end'
+lang.parse.header_assign = '=' stores a value; use '==' to compare in {what}
+lang.parse.header_expected = expected {keyword} after {what}, found {found}
+lang.parse.else_colon = no ':' after 'else': the block ends with 'end'
+lang.parse.try_needs = 'try' needs a 'catch' or a 'finally' block
+lang.parse.top_level_only = '{what}' is only allowed at the top level of a file
+lang.parse.parent_extends = a parent class is written with 'extends': class {name} extends {base}
+lang.parse.class_body = only fields, constants, methods and property settings are allowed in a class body: put this code into func ready()
+lang.parse.params_colon = no ':' after the parameters: the function body ends with 'end'
+lang.parse.assign_count = assignment has {targets} target(s) but {values} value(s)
+lang.parse.compound_one_target = '{op}=' takes exactly one target
+lang.parse.compound_one_value_add = '{op}=' takes exactly one value (to add a list, write [a, b])
+lang.parse.compound_one_value_use = '{op}=' takes exactly one value (to use a list, write [a, b])
+lang.parse.smooth_assign = a smooth change is written with '=': object.property.smooth = value, seconds
+lang.parse.smooth_other = smooth works on object properties only
+lang.parse.smooth_only_target = a smooth change must be the only target of the assignment
+lang.parse.smooth_needs_values = a smooth change needs the new value and the time in seconds: object.property.smooth = value, seconds
+lang.parse.expected_assign = expected '=' after the assignment targets, found {found}
+lang.parse.eq_nothing = this comparison does nothing (did you mean '=' instead of '=='?)
+lang.parse.expr_nothing = this expression does nothing: only a call can be used as a statement
+lang.parse.missing_parens = missing parentheses: write {callee}({arg}) to call '{callee}' with a value
+lang.parse.cannot_assign = cannot assign to this (only to a name, a field or an index)
+lang.parse.chained_comparison = comparisons cannot be chained (write 'a < b and b < c' instead of 'a < b < c')
+lang.parse.int_too_large = integer literal is too large
+lang.parse.expected_expr = expected an expression, found {found}
+lang.parse.expected_map_key = expected a map key (a name, a literal or [expr]), found {found}
+lang.parse.fstring_unexpected = unexpected {found} in f-string expression
+
+# Compiler: names, declarations, locks
+# what a name means; used in 'the name ... is ...' messages of the editor
+lang.name_meaning.local = a local variable or parameter
+lang.name_meaning.member = a member of the class
+lang.name_meaning.module = a variable, function or class of the file
+lang.name_meaning.global = a global variable
+lang.name_meaning.builtin = a built-in name
+lang.name_meaning.object = an object
+lang.name_meaning.sound = a sound
+lang.name_meaning.undefined = not defined
+lang.decl.global_already_in_file = global '{name}' is already declared in this file
+lang.decl.global_builtin = '{name}' is a built-in name and cannot be a global
+# this/other: the declarations as code (global x: int)
+lang.decl.global_mismatch = '{this}' does not match the declaration of the same global in another file ('{other}'): declarations of one global must agree
+lang.decl.other_here = the other declaration is here
+lang.member.field = field
+lang.member.constant = constant
+lang.member.method = method
+lang.member.property = property
+# kind/native_kind: lang.member.* words
+lang.class.native_clash = {kind} '{name}' in class {class} clashes with {native_kind} '{name}' of engine class {native_class}
+# found/lock: type names, stay English
+lang.lock.cannot_assign = cannot assign {found} to '{name}' (locked to {lock})
+lang.limit.function_too_large = function is too large to compile
+lang.limit.literal_too_many = literal has too many elements
+lang.lock.nil = a variable cannot be locked to nil
+lang.lock.qualified_unsupported = type '{text}' is not supported: a qualified type has the form module.Class
+lang.lock.not_imported = '{name}' is not an imported module
+lang.lock.unknown_module = unknown module '{name}' in type '{text}'
+
+# Compiler: statements, imports, ranges
+lang.flow.return_outside = 'return' outside a function
+lang.flow.break_outside = 'break' outside a loop
+lang.flow.continue_outside = 'continue' outside a loop
+lang.flow.duplicate_loop_var = duplicate loop variable '{name}'
+# header: the function header as code
+lang.callback.takes_none = {name} takes no parameters: {header}
+lang.callback.takes_one = {name} takes one parameter: {header}
+lang.callback.takes_many = {name} takes {count} {count|parameter|parameters}: {header}
+# hint line (the label note: is added by the code)
+lang.callback.note = the engine calls {name}({params}) itself
+# call: code such as math.random()
+lang.warn.function_value = {name} is a function; did you mean {call}?
+lang.warn.value_list_continues = the value list continues on the next line because this line ends with ','; remove the trailing ',' if this is a new statement
+lang.import.bad_name = '{name}' cannot be used as a name for this module; write: import "{path}" as <name>
+lang.import.private_name = cannot import '{name}': names starting with '_' are private to their module
+# what: the quoted property name; range: a lang.value_range.* text
+lang.range.out_of_range = {value} is out of range for {what} ({range})
+
+# Compiler: classes, members, parameters
+# summary: the advice of the documented mistake
+lang.module.no_member_summary = module '{path}' has no member '{name}' ({summary})
+lang.assign.builtin_member = '{name}' is a built-in name, so it does not mean self.{name} here: write self.{name} = ... to set the property, or var {name} = ... for a new variable
+lang.assign.builtin = cannot assign to the built-in name '{name}' inside a method: write var {name} = ... for a new variable
+lang.assign.method = cannot assign to '{name}': it is a method of {owner}
+lang.assign.read_only_property = cannot assign to '{name}': it is a read-only property of {class}
+lang.limit.params = a function can have at most {max} parameters
+lang.decl.duplicate_param = duplicate parameter '{name}'
+lang.decl.param_needs_default = parameter '{name}' needs a default value because an earlier parameter has one
+lang.decl.field_in_parent = field '{name}' is already declared in class {owner}
+lang.decl.already_in_class = '{name}' is already declared in class {class}
+lang.class_body.not_property = cannot set '{name}' in the class body: '{head}' is not a property of class {class}
+lang.class_body.is_method = cannot set '{name}' in the class body: it is a method of the class
+lang.class_body.is_constant = cannot set '{name}' in the class body: it is a constant of the class
+lang.class_body.is_read_only = cannot set '{name}' in the class body: it is a read-only property of the class
+lang.class.extend_itself = class {name} cannot extend itself
+lang.class.parent_later = class {parent} must be declared before class {name}, which extends it
+lang.class.parent_module = '{name}' is a module, not a class
+lang.class.parent_not_class = '{name}' is not a class
+lang.warn.hidden_method = '{name}' here is the built-in {name}, not the method {class}.{name}: write self.{name} to use the method
+lang.warn.hidden_field = '{name}' here is the built-in {name}, not the field {class}.{name}: write self.{name} to use the field
+
+# Compiler: self, super, globals, events, warnings
+lang.warn.no_field = {class} has no field '{name}'
+lang.warn.no_field_did_you_mean = {class} has no field '{name}' (did you mean '{suggestion}'?)
+lang.callback.takes_no_args = {name}() takes no arguments: write func {name}()
+lang.self.outside_method = 'self' can only be used inside a method
+lang.super.outside_method = 'super' can only be used inside a method
+lang.super.no_parent = 'super' used in class {name}, which does not extend another class
+lang.warn.object_and_sound = '{name}' is both an object and a sound; this means the object — write {module}.{name} for the sound
+lang.limit.globals = too many global variables in one module
+lang.global.undeclared = there is no global '{name}': no file declares it with 'global {name}'
+lang.global.undeclared_did_you_mean = there is no global '{name}': no file declares it with 'global {name}' (did you mean '{suggestion}'?)
+lang.event.unknown = unknown event '{name}'
+lang.event.unknown_need_engine = unknown event '{name}' (event handlers need the game engine)
+lang.event.unknown_did_you_mean = unknown event '{name}' (did you mean '{suggestion}'?)
+# summary: the advice of the documented mistake
+lang.event.unknown_summary = unknown event '{name}' ({summary})
+lang.event.no_class_form = the event '{name}' has no '.class' form
+lang.event.takes_no_name = {name}() takes no name: write func {name}()
+lang.event.takes_names = the event '{name}' takes {count} name(s) in quotes, found {found}
+lang.event.takes_names_range = the event '{name}' takes {min} to {max} name(s) in quotes, found {found}
+lang.warn.no_object = no object named '{name}' is known; check the name (names are case-sensitive)
+lang.warn.no_object_did_you_mean = no object named '{name}' is known; check the name (names are case-sensitive); did you mean '{suggestion}'?
+lang.warn.renamed_method = '{name}' was renamed to '{new}': this method is not called automatically
+lang.action.nothing_class_create = this line does nothing: '{name}' is a class, not an action (write create.class.{name}(...) to make an object)
+
+# Compiler: types and misc
+lang.lock.not_type = '{name}' is not a class or a lockable type
+lang.lock.unknown_type = unknown type '{name}'
+lang.lock.unknown_type_did_you_mean = unknown type '{name}' (did you mean '{suggestion}'?)
+lang.call.module_not_function = '{name}' is a module, not a function
+lang.assign.object_index = '{name}[...]' is an object, not a place that can be assigned
+# hint line (the label note: is added by the code)
+lang.assign.object_index_note1 = change a property of it instead: {name}[0].x = 5
+# hint line (the label note: is added by the code)
+lang.assign.object_index_note2 = {name}[i] is the same as find.objects("{name}")[i]
+
+# VM: calls, classes, indexes, limits
+# expected: a phrase such as 'a color' written by the engine (translated there)
+lang.arg.must_be = argument {n} must be {expected}, got {got}
+# param: the parameter name as in the usage
+lang.arg.of_func_param = argument {n} ({param}) of {name}() must be {expected}, got {got}
+lang.arg.of_func = argument {n} of {name}() must be {expected}, got {got}
+lang.fiber.cannot_wait_here = cannot wait here: only a function call can wait
+lang.to_string.not_string = toString() must return a string, got {ty}
+lang.call.cannot_call = cannot call {ty}
+# hint line (the label note: is added by the code)
+lang.call.cannot_call_note = only functions, methods and classes can be called with (...)
+lang.stack_overflow = stack overflow (more than {limit} nested calls)
+# limit: a duration (lang.duration.*)
+lang.script_timeout = script timeout (a script call ran longer than {limit})
+lang.duration.seconds = {value} s
+lang.duration.millis = {value} ms
+lang.is.needs_class = 'is' needs a class or a type name, got {ty}
+lang.class.cannot_extend = class {name} cannot extend {ty} (expected a class)
+lang.class.owner_script = class {name}
+lang.class.owner_engine = engine class {name}
+# owner: lang.class.owner_* text
+lang.decl.field_in_owner = field '{name}' is already declared in {owner}
+# kind/other_kind: lang.member.* words; owner: lang.class.owner_* text
+lang.class.clash = {kind} '{name}' in class {class} clashes with {other_kind} '{name}' of {owner}
+lang.limit.fields = class {name} has too many fields
+# what: a type name (list, string)
+lang.index.not_int = {what} index must be an int, got {ty}
+lang.index.out_of_range = {what} index {index} is out of range (length {len})
+
+# VM: members, assignment, iteration
+lang.member_what.field_or_method = field or method
+lang.member_what.property_or_method = property or method
+lang.member_what.property = property
+lang.member_what.method = method
+lang.member_what.field = field
+# what: one of the lang.member_what.* texts
+lang.member.missing = {class} has no {what} '{name}'
+lang.member.missing_did_you_mean = {class} has no {what} '{name}' (did you mean '{suggestion}'?)
+# summary: the advice of the documented mistake
+lang.member.missing_summary = {class} has no {what} '{name}' ({summary})
+lang.member.missing_bare = no {what} '{name}'
+# map: the variable name
+lang.map.no_field = map has no field '{name}'; use {map}["{name}"]
+lang.class.no_constant = class {class} has no constant '{name}'
+lang.class.no_constant_did_you_mean = class {class} has no constant '{name}' (did you mean '{suggestion}'?)
+lang.super.class_no_parent = class {name} has no parent class
+# kind: a lang.member.* word
+lang.assign.member = cannot assign to {kind} '{name}' of {target}
+lang.assign.module_read_only = cannot assign to '{module}.{name}': modules are read-only
+lang.assign.class_read_only = cannot assign to '{class}.{name}': classes are read-only
+lang.field.cannot_set_did_you_mean = cannot set field '{name}' on {ty} (did you mean 'smooth'?)
+# hint line (the label note: is added by the code)
+lang.smooth.plain_note = smooth works on object properties only, not on a plain variable
+# hint line (the label note: is added by the code)
+lang.smooth.class_note = for a variable of a class, name the object: Player.score.smooth = 5, 1
+lang.unknown_name = unknown name '{name}'
+lang.index.cannot_assign_type = cannot assign to an index of {ty}
+lang.index.string_immutable = cannot assign to an index of a string (strings are immutable)
+lang.iter.cannot = cannot iterate over {ty} (expected a list, map, range or string)
+# hint line (the label note: is added by the code)
+lang.iter.function_note = this is a function: did you forget the parentheses?
+lang.iter.map_changed = map changed during iteration (a key was added or removed)
+
+# Diagnostics
+lang.diag.more_frames = ... {hidden} more frames ...

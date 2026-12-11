@@ -36,6 +36,7 @@ import io.github.rosemoe.sora.lang.styling.line.LineAnchorStyle
 import io.github.rosemoe.sora.lang.styling.line.LineSideIcon
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.component.EditorAutoCompletion
+import io.github.rosemoe.sora.widget.component.EditorDiagnosticTooltipWindow
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 import io.github.rosemoe.sora.widget.style.DiagnosticIndicatorStyle
 
@@ -96,6 +97,7 @@ private class EditorBinding(val editor: CodeEditor) : DiagnosticProvider, ExtraS
  * documents keeps each one's text, cursor and undo history), MurkaPL colors from the app
  * theme, [diagnostics] as underlines with gutter markers; a tap on a marker calls
  * [onMarker] with that line's messages. [onEditor] hands out the view for undo/redo.
+ * [tooltips] false hides the diagnostic tooltip (while something covers the editor).
  */
 @Composable
 fun CodeEditorView(
@@ -106,6 +108,7 @@ fun CodeEditorView(
     onChanged: () -> Unit,
     onEditor: (CodeEditor?) -> Unit,
     modifier: Modifier = Modifier,
+    tooltips: Boolean = true,
 ) {
     val settings = LocalAppSettings.current
     val dark = settings.isDark()
@@ -134,6 +137,7 @@ fun CodeEditorView(
                 setInterceptParentHorizontalScrollIfNeeded(true)
                 diagnosticIndicatorStyle = DiagnosticIndicatorStyle.WAVY_LINE
                 setEditorLanguage(MurkaLanguage())
+                props.autoIndent = settings.autoIndent
                 // Decided for M13.2: no autocomplete.
                 getComponent(EditorAutoCompletion::class.java).isEnabled = false
                 registerDiagnosticProvider(binding)
@@ -167,6 +171,9 @@ fun CodeEditorView(
                 scheme.setColor(EditorColorScheme.DIAGNOSTIC_TOOLTIP_DETAILED_MSG, colors.onSurfaceVariant.toArgb())
                 scheme.setColor(EditorColorScheme.DIAGNOSTIC_TOOLTIP_ACTION, colors.primary.toArgb())
             }
+            // Sora's autoIndent keeps the line's indentation and adds the language's advance;
+            // off, Enter starts the new line at the left edge.
+            if (editor.props.autoIndent != settings.autoIndent) editor.props.autoIndent = settings.autoIndent
             if (binding.doc !== doc || editor.text !== doc.content) {
                 binding.doc = doc
                 // Reuses the document's own text model (cursor and undo history stay).
@@ -174,6 +181,10 @@ fun CodeEditorView(
                 binding.diagnostics = emptyList()
             }
             binding.updateDiagnostics(diagnostics)
+            // Sora's diagnostic tooltip is a PopupWindow, drawn above all Compose content
+            // (the drawer too): disabled, it is dismissed and does not come back.
+            val tooltip = editor.getComponent(EditorDiagnosticTooltipWindow::class.java)
+            if (tooltip.isEnabled != tooltips) tooltip.isEnabled = tooltips
         },
         onRelease = { editor ->
             onEditor(null)

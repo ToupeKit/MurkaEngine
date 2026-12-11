@@ -20,6 +20,26 @@ class MprojDocumentTest {
         |""".trimMargin()
 
     @Test
+    fun clearColorDefaultsReadsAndWritesKeepingOtherKeys() {
+        val d = MprojDocument.parse(sample)
+        assertEquals("#1d1d26", d.clearColor)
+        d.setClearColor("#FF8800")
+        assertEquals("#ff8800", d.clearColor)
+        assertEquals("#ff8800", MprojDocument.parse(d.text).clearColor)
+        assertTrue(d.text.contains("# a comment the editor must keep"))
+        assertTrue(d.text.contains("future = {anything: [1, 2]}"))
+        val withFilter = MprojDocument.parse(sample + "rendering = {defaultFilter: \"nearest\"}\n")
+        withFilter.setClearColor("#000000")
+        assertTrue(withFilter.text.contains("defaultFilter"))
+        withFilter.resetClearColor()
+        assertEquals("#1d1d26", withFilter.clearColor)
+        assertTrue(withFilter.text.contains("defaultFilter"))
+        d.resetClearColor()
+        assertTrue(!d.text.contains("rendering"))
+        assertThrows(IllegalArgumentException::class.java) { d.setClearColor("red") }
+    }
+
+    @Test
     fun readsTheSettingsTheEditorShows() {
         val d = MprojDocument.parse(sample)
         assertEquals("Cat Runner", d.name)
@@ -69,6 +89,28 @@ class MprojDocumentTest {
             ),
             d["display"],
         )
+    }
+
+    @Test
+    fun autoOrientationStoresPortraitNumbers() {
+        // From landscape: the design size is turned to portrait numbers, the engine turns it
+        // back with the phone (docs/m15.1.md §7).
+        val d = MprojDocument.parse(sample)
+        d.setOrientation(Orientation.Auto)
+        assertEquals(Orientation.Auto, d.orientation)
+        assertTrue(
+            d.text,
+            d.text.contains("display = {width: 720, height: 1280, stretch: \"expand\", orientation: \"auto\"}\n"),
+        )
+        assertEquals(Orientation.Auto, MprojDocument.parse(d.text).orientation)
+        // Back to landscape: the design is wider than tall again.
+        d.setOrientation(Orientation.Landscape)
+        assertTrue(d.text, d.text.contains("{width: 1280, height: 720, stretch: \"expand\", orientation: \"landscape\"}"))
+
+        val auto = MprojDocument.newProject(NewProjectSettings("A", "a.b", Orientation.Auto, 60, ScriptExtension.Murka))
+        assertTrue(auto, auto.contains("display = {width: 720, height: 1280, stretch: \"expand\", orientation: \"auto\"}\n"))
+        assertEquals(Orientation.Auto, MprojDocument.parse(auto).orientation)
+        assertEquals("auto", Orientation.Auto.id)
     }
 
     @Test

@@ -5,6 +5,7 @@
 //! The editor's model is sent as `.mcol` text (any formatting, comments allowed); Rust
 //! parses it, checks it, splits it into pieces and answers with the canonical text.
 
+use murka_i18n::t;
 use murka_lang::SourceId;
 
 use super::mcol::{McolRead, format_number, parse_mcol, write_mcol};
@@ -233,8 +234,8 @@ pub fn analyze_json(model: &str) -> String {
 fn failure(errors: &[murka_lang::Diagnostic]) -> String {
     let first = errors.first();
     let message = first.map_or_else(
-        || "the collision could not be read".to_owned(),
-        |d| format!("line {}: {}", d.loc.line, d.message),
+        || t!(CoreMcolUnreadable),
+        |d| t!(CoreMcolLinePrefix, line = d.loc.line, message = d.message),
     );
     Object::new()
         .bool("ok", false)
@@ -247,7 +248,7 @@ fn failure(errors: &[murka_lang::Diagnostic]) -> String {
 }
 
 fn too_big() -> String {
-    format!("the picture is too big to trace (max {MAX_TRACE_SIDE}×{MAX_TRACE_SIDE})")
+    t!(CoreTraceSheetTooBig, max = MAX_TRACE_SIDE)
 }
 
 /// The decoded mask's raw outlines of one picture, kept while the editor's Auto sheet is
@@ -260,9 +261,13 @@ pub struct TraceHandle {
 impl TraceHandle {
     /// Decodes and walks the picture. The error is a sentence for the sheet.
     pub fn open(vfs: &dyn Vfs, picture: &ResPath) -> Result<TraceHandle, String> {
-        let bytes = vfs
-            .read(picture)
-            .map_err(|e| format!("cannot read the picture '{picture}': {e}"))?;
+        let bytes = vfs.read(picture).map_err(|e| {
+            t!(
+                CoreTraceCannotRead,
+                path = picture.as_str(),
+                error = e.to_string()
+            )
+        })?;
         if let Some((w, h)) = image_size(&bytes) {
             if w > MAX_TRACE_SIDE || h > MAX_TRACE_SIDE {
                 return Err(too_big());
@@ -271,7 +276,7 @@ impl TraceHandle {
         let img = decode_image(&bytes, picture.as_str())?;
         drop(bytes);
         let contours = trace_contours(&img).map_err(|e| match e {
-            TraceError::NoOpaquePixels => "no opaque pixels in this picture".to_owned(),
+            TraceError::NoOpaquePixels => t!(CoreTraceSheetNoOpaque),
             TraceError::TooBig { .. } => too_big(),
         })?;
         Ok(TraceHandle { contours })

@@ -9,6 +9,7 @@
 //! center and y up, angles in degrees with positive = clockwise, `alpha`/`volume`/`gravity`
 //! in percent, color channels 0–255 (color alpha 0–100).
 
+use murka_i18n::t;
 use std::collections::HashMap;
 
 use crate::value::{Color, DataValue, clamp_finite};
@@ -72,14 +73,14 @@ impl ResKind {
         }
     }
 
-    fn what(self) -> &'static str {
+    fn what(self) -> String {
         match self {
-            ResKind::Texture => "a picture",
-            ResKind::Font => "a font",
-            ResKind::Script => "a script",
-            ResKind::Scene => "a scene",
-            ResKind::Audio => "a sound",
-            ResKind::Collision => "a collision file",
+            ResKind::Texture => t!(CorePropWhatPicture),
+            ResKind::Font => t!(CorePropWhatFont),
+            ResKind::Script => t!(CorePropWhatScript),
+            ResKind::Scene => t!(CorePropWhatScene),
+            ResKind::Audio => t!(CorePropWhatSound),
+            ResKind::Collision => t!(CorePropWhatCollision),
         }
     }
 }
@@ -98,6 +99,9 @@ pub enum PropType {
     Resource(ResKind),
     /// One of these strings (`type = "dynamic"`).
     Choice(&'static [&'static str]),
+    /// A list of object names (`objects = ["Skin1", "Skin2"]` of a `Scroll`); one text is a
+    /// list of one, `nil` an empty list.
+    Names,
 }
 
 /// A typed property value (what nodes store and the VM bindings will exchange).
@@ -111,6 +115,8 @@ pub enum PropValue {
     Pair([f64; 2]),
     Color(Color),
     Res(ResPath),
+    /// Object names ([`PropType::Names`]).
+    Names(Vec<String>),
 }
 
 impl PropValue {
@@ -127,6 +133,9 @@ impl PropValue {
             }
             PropValue::Color(c) => c.to_data(),
             PropValue::Res(path) => DataValue::Res(path.clone()),
+            PropValue::Names(names) => {
+                DataValue::List(names.iter().map(|n| DataValue::Str(n.clone())).collect())
+            }
         }
     }
 
@@ -171,10 +180,10 @@ impl Range {
             }
         };
         match (self.min, self.max) {
-            (Some(lo), Some(hi)) => format!("{} to {}", num(lo), num(hi)),
-            (Some(lo), None) => format!("{} or more", num(lo)),
-            (None, Some(hi)) => format!("at most {}", num(hi)),
-            (None, None) => "any number".to_owned(),
+            (Some(lo), Some(hi)) => t!(CoreRangeBetween, min = num(lo), max = num(hi)),
+            (Some(lo), None) => t!(CoreRangeAtLeast, min = num(lo)),
+            (None, Some(hi)) => t!(CoreRangeAtMost, max = num(hi)),
+            (None, None) => t!(CoreRangeAny),
         }
     }
 
@@ -268,36 +277,40 @@ impl PropertyInfo {
     }
 
     fn convert_unclamped(&self, value: &DataValue) -> Result<PropValue, String> {
+        if *value == DataValue::Nil && self.ty == PropType::Names {
+            return Ok(PropValue::Names(Vec::new()));
+        }
         if *value == DataValue::Nil {
             return if self.nullable {
                 Ok(PropValue::Nil)
             } else {
-                Err(format!("'{}' cannot be nil", self.name))
+                Err(t!(CorePropCannotBeNil, name = self.name))
             };
         }
-        let wrong = |expected: &str| {
-            Err(format!(
-                "'{}' needs {expected}, found {}",
-                self.name,
-                value.type_name()
+        let wrong = |expected: String| {
+            Err(t!(
+                CorePropNeeds,
+                name = self.name,
+                expected = expected,
+                found = value.type_name()
             ))
         };
         match self.ty {
             PropType::Bool => match value {
                 DataValue::Bool(b) => Ok(PropValue::Bool(*b)),
-                _ => wrong("true or false"),
+                _ => wrong(t!(CorePropExpectBool)),
             },
             PropType::Int => match value {
                 DataValue::Int(i) => Ok(PropValue::Int(*i)),
-                _ => wrong("a whole number"),
+                _ => wrong(t!(CorePropExpectInt)),
             },
             PropType::Float => match value.as_f64() {
                 Some(f) => Ok(PropValue::Float(f)),
-                None => wrong("a number"),
+                None => wrong(t!(CorePropExpectNumber)),
             },
             PropType::String => match value {
                 DataValue::Str(s) => Ok(PropValue::Str(s.clone())),
-                _ => wrong("a text"),
+                _ => wrong(t!(CorePropExpectText)),
             },
             // `A.xy = 1, 2, 3` packs the values into a list: name what was written, not
             // "a list" (`docs/engine-api.md` §22.4).
@@ -305,29 +318,26 @@ impl PropertyInfo {
                 DataValue::List(items) if items.len() == 2 => {
                     match (items[0].as_f64(), items[1].as_f64()) {
                         (Some(x), Some(y)) => Ok(PropValue::Pair([x, y])),
-                        _ => Err(format!(
-                            "'{}' needs two numbers, got {} and {}",
-                            self.name,
-                            items[0].type_name(),
-                            items[1].type_name()
+                        _ => Err(t!(
+                            CorePropPairTypes,
+                            name = self.name,
+                            first = items[0].type_name(),
+                            second = items[1].type_name()
                         )),
                     }
                 }
-                DataValue::List(items) => Err(format!(
-                    "'{}' needs two numbers, got {} value{}",
-                    self.name,
-                    items.len(),
-                    if items.len() == 1 { "" } else { "s" }
-                )),
-                _ => Err(format!(
-                    "'{}' needs two numbers, got one {}",
-                    self.name,
-                    value.type_name()
+                DataValue::List(items) => {
+                    Err(t!(CorePropPairCount, name = self.name, count = items.len()))
+                }
+                _ => Err(t!(
+                    CorePropPairOne,
+                    name = self.name,
+                    found = value.type_name()
                 )),
             },
             PropType::Color => Color::from_data(value)
                 .map(PropValue::Color)
-                .map_err(|e| format!("'{}': {e}", self.name)),
+                .map_err(|e| t!(CorePropNameReason, name = self.name, reason = e)),
             PropType::Resource(kind) => match value {
                 DataValue::Res(path) => {
                     let ext = path.extension().map(str::to_ascii_lowercase);
@@ -337,22 +347,43 @@ impl PropertyInfo {
                     {
                         Ok(PropValue::Res(path.clone()))
                     } else {
-                        Err(format!(
-                            "'{}' needs {} ({}), found '{path}'",
-                            self.name,
-                            kind.what(),
-                            kind.extensions().join(", ")
+                        Err(t!(
+                            CorePropNeedsResource,
+                            name = self.name,
+                            what = kind.what(),
+                            extensions = kind.extensions().join(", "),
+                            path = path.to_string()
                         ))
                     }
                 }
-                _ => wrong("res(\"path\")"),
+                _ => wrong(t!(CorePropExpectRes)),
+            },
+            PropType::Names => match value {
+                DataValue::Str(s) => Ok(PropValue::Names(vec![s.clone()])),
+                DataValue::List(items) => items
+                    .iter()
+                    .map(|item| match item {
+                        DataValue::Str(s) => Ok(s.clone()),
+                        other => Err(t!(
+                            CorePropNamesInQuotes,
+                            name = self.name,
+                            found = other.type_name()
+                        )),
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(PropValue::Names),
+                _ => wrong(t!(CorePropExpectNames)),
             },
             PropType::Choice(options) => match value {
                 DataValue::Str(s) if options.contains(&s.as_str()) => Ok(PropValue::Str(s.clone())),
                 _ => {
                     let list: Vec<String> = options.iter().map(|o| format!("\"{o}\"")).collect();
-                    let nil = if self.nullable { " or nil" } else { "" };
-                    wrong(&format!("one of {}{nil}", list.join(", ")))
+                    let list = list.join(", ");
+                    wrong(if self.nullable {
+                        t!(CorePropExpectChoiceNil, list = list)
+                    } else {
+                        t!(CorePropExpectChoice, list = list)
+                    })
                 }
             },
         }
@@ -387,6 +418,12 @@ pub struct ClassInfo {
     pub kind: ClassKind,
     /// Properties declared by this class (not inherited ones).
     pub properties: Vec<PropertyInfo>,
+    /// Inherited properties with another default in this class (a `Scroll` is see-through:
+    /// its `color` has alpha 0). See [`ClassRegistry::default_of`].
+    pub default_overrides: Vec<(&'static str, PropValue)>,
+    /// Some property of this class replaces an inherited one of the same name
+    /// ([`ClassRegistry::properties`]).
+    pub overrides: bool,
     pub doc: &'static str,
 }
 
@@ -403,12 +440,19 @@ pub const BODY_TYPES: &[&str] = &["dynamic", "static", "kinematic"];
 pub const SHAPES: &[&str] = &["Square", "Circle"];
 /// `body.shape` (`engine-api.md` §10.2).
 pub const BODY_SHAPES: &[&str] = &["auto", "box", "circle", "texture", "collision"];
+/// `direction` of a `Scroll` (`docs/m15.1.md` §6).
+pub const SCROLL_DIRECTIONS: &[&str] = &["vertical", "horizontal", "both"];
+/// `type` of a `Joystick` (`docs/m15.1.md` §8): it replaces the body type there.
+pub const JOYSTICK_TYPES: &[&str] = &["fixed", "dynamic", "following"];
 
 impl ClassRegistry {
     pub const NODE: ClassId = ClassId(0);
     pub const GAME_OBJECT: ClassId = ClassId(1);
     pub const TEXT: ClassId = ClassId(2);
     pub const CAMERA: ClassId = ClassId(3);
+    /// Registered after the value types and modules, so the older ids stay as they were.
+    pub const SCROLL: ClassId = ClassId(23);
+    pub const JOYSTICK: ClassId = ClassId(24);
 
     /// The built-in classes of `engine-api.md` §18. Properties that later milestones
     /// implement (drawing M6, text M9, physics M10) are registered now, so scenes can store
@@ -598,7 +642,7 @@ impl ClassRegistry {
                     "orientation",
                     T::Choice(&["portrait", "landscape"]),
                     V::Str("portrait".to_owned()),
-                    "Set in the project settings.",
+                    "The current orientation: set in the project settings, or the phone's for Auto.",
                 )
                 .read_only(),
                 PropertyInfo::new("dpi", T::Float, V::Float(160.0), "Physical dots per inch.")
@@ -639,7 +683,206 @@ impl ClassRegistry {
         ] {
             r.add(name, None, ClassKind::Module, "Engine module.", Vec::new());
         }
+        r.add(
+            "Scroll",
+            Some(Self::GAME_OBJECT),
+            ClassKind::Node,
+            "A scrolling area: its objects move inside it and are cut off at its edges.",
+            vec![
+                PropertyInfo::new(
+                    "objects",
+                    T::Names,
+                    V::Names(Vec::new()),
+                    "Names of the objects inside; later objects with these names join too.",
+                ),
+                PropertyInfo::float(
+                    "deadzone",
+                    10.0,
+                    Unit::Pixels,
+                    "How far a finger moves before it scrolls instead of pressing.",
+                )
+                .range(Range::NON_NEGATIVE)
+                .no_smooth(),
+                PropertyInfo::new(
+                    "direction",
+                    T::Choice(SCROLL_DIRECTIONS),
+                    V::Str("vertical".to_owned()),
+                    "\"vertical\", \"horizontal\" or \"both\".",
+                ),
+                PropertyInfo::new(
+                    "momentum",
+                    T::Bool,
+                    V::Bool(true),
+                    "true: a quick swipe keeps it moving for a while (fling).",
+                ),
+                PropertyInfo::float(
+                    "scroll.x",
+                    0.0,
+                    Unit::Pixels,
+                    "Pixels scrolled to the right from the start.",
+                )
+                .range(Range::NON_NEGATIVE),
+                PropertyInfo::float(
+                    "scroll.y",
+                    0.0,
+                    Unit::Pixels,
+                    "Pixels scrolled down from the start.",
+                )
+                .range(Range::NON_NEGATIVE),
+                PropertyInfo {
+                    unit: Unit::Pixels,
+                    ..PropertyInfo::new(
+                        "scroll.maxX",
+                        T::Float,
+                        V::Float(0.0),
+                        "How far it can scroll to the right.",
+                    )
+                }
+                .read_only(),
+                PropertyInfo {
+                    unit: Unit::Pixels,
+                    ..PropertyInfo::new(
+                        "scroll.maxY",
+                        T::Float,
+                        V::Float(0.0),
+                        "How far it can scroll down.",
+                    )
+                }
+                .read_only(),
+            ],
+        );
+        debug_assert_eq!(r.id("Scroll"), Some(Self::SCROLL));
+        r.set_default(
+            Self::SCROLL,
+            "color",
+            V::Color(Color {
+                a: 0.0,
+                ..Color::WHITE
+            }),
+        );
+        let read_float = |name, doc| {
+            PropertyInfo {
+                unit: Unit::Pixels,
+                ..PropertyInfo::new(name, T::Float, V::Float(0.0), doc)
+            }
+            .read_only()
+        };
+        r.add(
+            "Joystick",
+            Some(Self::GAME_OBJECT),
+            ClassKind::Node,
+            "An on-screen joystick: its rectangle is where a finger can start it.",
+            vec![
+                // Replaces the body type: a joystick never has a physics body.
+                PropertyInfo::new(
+                    "type",
+                    T::Choice(JOYSTICK_TYPES),
+                    V::Str("fixed".to_owned()),
+                    "\"fixed\" (always shown at the center), \"dynamic\" (appears where the \
+                     finger lands) or \"following\" (dynamic, and follows a finger that goes \
+                     further).",
+                ),
+                PropertyInfo::float(
+                    "radius",
+                    crate::joystick::DEFAULT_RADIUS,
+                    Unit::Pixels,
+                    "How far the knob moves from the center (the base circle's radius).",
+                )
+                .range(Range::NON_NEGATIVE),
+                PropertyInfo::float(
+                    "deadzone",
+                    crate::joystick::DEFAULT_DEADZONE,
+                    Unit::Pixels,
+                    "How far the finger moves from the center before the joystick counts.",
+                )
+                .range(Range::NON_NEGATIVE)
+                .no_smooth(),
+                PropertyInfo::new(
+                    "knob.color",
+                    T::Color,
+                    V::Color(Color {
+                        a: crate::joystick::KNOB_ALPHA,
+                        ..Color::WHITE
+                    }),
+                    "Fill color of the knob, tint of its picture.",
+                ),
+                PropertyInfo::new(
+                    "knob.texture",
+                    T::Resource(ResKind::Texture),
+                    V::Nil,
+                    "The knob's picture.",
+                )
+                .nullable(),
+                PropertyInfo {
+                    unit: Unit::Pixels,
+                    ..PropertyInfo::new(
+                        "knob.size",
+                        T::Float,
+                        V::Nil,
+                        "The knob's diameter; nil = the radius (half the base).",
+                    )
+                }
+                .nullable()
+                .range(Range::NON_NEGATIVE),
+                PropertyInfo::new(
+                    "strength",
+                    T::Int,
+                    V::Int(0),
+                    "How far it is pushed: 0 (inside the deadzone) to 100 (at the edge).",
+                )
+                .read_only(),
+                read_float("direction.x", "-1 (left) to 1 (right), times the strength."),
+                read_float("direction.y", "-1 (down) to 1 (up), times the strength."),
+                PropertyInfo {
+                    unit: Unit::Degrees,
+                    ..PropertyInfo::new(
+                        "angle",
+                        T::Float,
+                        V::Nil,
+                        "Degrees clockwise, 0 = up, 90 = right; nil inside the deadzone.",
+                    )
+                }
+                .nullable()
+                .read_only(),
+                PropertyInfo::new(
+                    "active",
+                    T::Bool,
+                    V::Bool(false),
+                    "true while a finger holds it.",
+                )
+                .read_only(),
+            ],
+        );
+        debug_assert_eq!(r.id("Joystick"), Some(Self::JOYSTICK));
+        r.set_default(
+            Self::JOYSTICK,
+            "color",
+            V::Color(Color {
+                a: crate::joystick::BASE_ALPHA,
+                ..Color::WHITE
+            }),
+        );
         r
+    }
+
+    fn set_default(&mut self, class: ClassId, name: &'static str, value: PropValue) {
+        self.classes[class.0 as usize]
+            .default_overrides
+            .push((name, value));
+    }
+
+    /// The default of property `prop` in `class`: the nearest override of the class or its
+    /// parents, else the property's own default.
+    pub fn default_of<'a>(&'a self, class: ClassId, prop: &'a PropertyInfo) -> &'a PropValue {
+        let mut current = Some(class);
+        while let Some(c) = current {
+            let info = self.class(c);
+            if let Some((_, v)) = info.default_overrides.iter().find(|(n, _)| *n == prop.name) {
+                return v;
+            }
+            current = info.parent;
+        }
+        &prop.default
     }
 
     fn add(
@@ -652,6 +895,12 @@ impl ClassRegistry {
     ) {
         // The built-in table has a few dozen entries.
         let id = ClassId(self.classes.len() as u32);
+        let overrides = parent.is_some_and(|p| {
+            let inherited = self.properties(p);
+            properties
+                .iter()
+                .any(|own| inherited.iter().any(|q| q.name == own.name))
+        });
         self.by_name.insert(name, id);
         self.classes.push(ClassInfo {
             id,
@@ -659,6 +908,8 @@ impl ClassRegistry {
             parent,
             kind,
             properties,
+            default_overrides: Vec::new(),
+            overrides,
             doc,
         });
     }
@@ -698,11 +949,24 @@ impl ClassRegistry {
             chain.push(c);
             current = self.class(c).parent;
         }
-        chain
+        let mut out: Vec<&PropertyInfo> = chain
             .iter()
             .rev()
             .flat_map(|&c| self.class(c).properties.iter())
-            .collect()
+            .collect();
+        if chain.iter().any(|&c| self.class(c).overrides) {
+            // A class that declares an inherited name again replaces it in place
+            // (`Joystick.type`), so the order of the base class stays.
+            let mut merged: Vec<&PropertyInfo> = Vec::with_capacity(out.len());
+            for p in out {
+                match merged.iter_mut().find(|q| q.name == p.name) {
+                    Some(slot) => *slot = p,
+                    None => merged.push(p),
+                }
+            }
+            out = merged;
+        }
+        out
     }
 
     /// A property by name (own or inherited) and its position in [`Self::properties`].
@@ -782,6 +1046,32 @@ mod tests {
         let (index, alpha) = r.property(ClassRegistry::TEXT, "alpha").unwrap();
         assert_eq!(alpha.unit, Unit::Percent);
         assert_eq!(names[index], "alpha");
+    }
+
+    #[test]
+    fn a_joystick_replaces_the_inherited_type_in_place() {
+        let r = ClassRegistry::builtin();
+        let base: Vec<&str> = r
+            .properties(ClassRegistry::GAME_OBJECT)
+            .iter()
+            .map(|p| p.name)
+            .collect();
+        let joy = r.properties(ClassRegistry::JOYSTICK);
+        // Same position as in GameObject, the joystick's values.
+        assert_eq!(
+            joy[..base.len()].iter().map(|p| p.name).collect::<Vec<_>>(),
+            base
+        );
+        let (index, ty) = r.property(ClassRegistry::JOYSTICK, "type").unwrap();
+        assert_eq!(base[index], "type");
+        assert_eq!(ty.ty, PropType::Choice(JOYSTICK_TYPES));
+        assert!(ty.convert(&DataValue::Str("following".into())).is_ok());
+        assert!(ty.convert(&DataValue::Str("static".into())).is_err());
+        assert!(r.class(ClassRegistry::JOYSTICK).overrides);
+        assert!(!r.class(ClassRegistry::SCROLL).overrides);
+        // GameObject itself keeps the body types.
+        let (_, body) = r.property(ClassRegistry::GAME_OBJECT, "type").unwrap();
+        assert_eq!(body.ty, PropType::Choice(BODY_TYPES));
     }
 
     #[test]

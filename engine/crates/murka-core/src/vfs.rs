@@ -5,6 +5,7 @@
 //! APK (`ApkAssetVfs` in `murka-android`, exported games). Writing (saves) does not go
 //! through the VFS.
 
+use murka_i18n::t;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -32,13 +33,11 @@ pub enum ResPathError {
 
 impl fmt::Display for ResPathError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            ResPathError::Absolute => {
-                "a project path must not start with '/' (paths are relative to the project folder)"
-            }
-            ResPathError::Backslash => "a project path uses '/' as the separator, not '\\'",
-            ResPathError::EscapesRoot => "the path leaves the project folder",
-            ResPathError::ControlChar => "the path contains a control character",
+        f.write_str(&match self {
+            ResPathError::Absolute => t!(CoreVfsPathAbsolute),
+            ResPathError::Backslash => t!(CoreVfsPathBackslash),
+            ResPathError::EscapesRoot => t!(CoreVfsPathEscapesRoot),
+            ResPathError::ControlChar => t!(CoreVfsPathControlChar),
         })
     }
 }
@@ -148,7 +147,7 @@ pub trait Vfs {
         String::from_utf8(self.read(path)?).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("'{path}' is not valid UTF-8 text"),
+                t!(CoreVfsNotUtf8, path = path.as_str()),
             )
         })
     }
@@ -186,7 +185,7 @@ impl DirVfs {
         if !root.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotADirectory,
-                format!("'{}' is not a directory", root.display()),
+                t!(CoreVfsRootNotDir, path = root.display().to_string()),
             ));
         }
         Ok(DirVfs { root })
@@ -208,7 +207,7 @@ impl DirVfs {
         if !real.starts_with(&self.root) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("'{path}' points outside the project folder"),
+                t!(CoreVfsOutsideProject, path = path.as_str()),
             ));
         }
         Ok(real)
@@ -287,7 +286,10 @@ impl MemoryVfs {
 impl Vfs for MemoryVfs {
     fn read(&self, path: &ResPath) -> io::Result<Vec<u8>> {
         self.files.get(path).cloned().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, format!("'{path}' does not exist"))
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                t!(CoreVfsNotExist, path = path.as_str()),
+            )
         })
     }
 
@@ -299,7 +301,7 @@ impl Vfs for MemoryVfs {
         if !self.is_dir(dir) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("'{dir}' is not a directory"),
+                t!(CoreVfsNotDir, path = dir.as_str()),
             ));
         }
         let prefix = if dir.is_root() {
@@ -393,7 +395,7 @@ impl Vfs for OverlayVfs {
         if !base_ok && entries.is_empty() && !dir.is_root() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("'{dir}' is not a directory"),
+                t!(CoreVfsNotDir, path = dir.as_str()),
             ));
         }
         Ok(entries

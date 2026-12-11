@@ -13,6 +13,7 @@
 //!   so code iterating a snapshot of ids never sees a half-destroyed node.
 //! - A freed slot bumps its generation, so old [`NodeId`]s are detected as destroyed.
 
+use murka_i18n::t;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -134,12 +135,12 @@ pub enum TreeError {
 impl fmt::Display for TreeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TreeError::NotAlive(id) => write!(f, "node {id} was destroyed"),
-            TreeError::HasParent(id) => write!(f, "node {id} already has a parent"),
-            TreeError::Cycle => {
-                f.write_str("a node cannot become a child of itself or its descendants")
+            TreeError::NotAlive(id) => f.write_str(&t!(CoreTreeNodeDestroyed, id = id.to_string())),
+            TreeError::HasParent(id) => {
+                f.write_str(&t!(CoreTreeNodeHasParent, id = id.to_string()))
             }
-            TreeError::Full => f.write_str("too many objects"),
+            TreeError::Cycle => f.write_str(&t!(CoreTreeCycle)),
+            TreeError::Full => f.write_str(&t!(CoreTreeTooManyObjects)),
         }
     }
 }
@@ -349,6 +350,41 @@ impl SceneTree {
         } else {
             Vec::new()
         })
+    }
+
+    /// Moves an in-tree node under another in-tree parent at position `index` (clamped),
+    /// without leaving the tree: no exit or enter, the name index and the node's state stay
+    /// (scroll membership, `crate::scroll`).
+    pub fn move_node(&mut self, id: NodeId, parent: NodeId, index: usize) -> Result<(), TreeError> {
+        let node = self.get(id).ok_or(TreeError::NotAlive(id))?;
+        let old_parent = node.parent;
+        let parent_node = self.get(parent).ok_or(TreeError::NotAlive(parent))?;
+        if !node.in_tree || !parent_node.in_tree {
+            return Err(TreeError::NotAlive(id));
+        }
+        if parent == id || self.is_ancestor_of(id, parent) {
+            return Err(TreeError::Cycle);
+        }
+        if let Some(p) = old_parent.and_then(|p| self.slot_node_mut(p)) {
+            p.children.retain(|&c| c != id);
+        }
+        let Some(parent_node) = self.get_mut(parent) else {
+            return Err(TreeError::NotAlive(parent));
+        };
+        let index = index.min(parent_node.children.len());
+        parent_node.children.insert(index, id);
+        if let Some(n) = self.get_mut(id) {
+            n.parent = Some(parent);
+        }
+        Ok(())
+    }
+
+    /// The point a scroll member's `x`/`y` are relative to (its scroll's position), or
+    /// `None` for other nodes. Scripts and scenes see members in the same coordinates as
+    /// every other object (`docs/m15.1.md` §6, answer 81a).
+    fn member_origin(&self, id: NodeId) -> Option<[f64; 2]> {
+        let scroll = crate::scroll::scroll_of(self, id)?;
+        crate::draw::global_xform(self, scroll).map(|xf| [xf.x, xf.y])
     }
 
     /// True when `ancestor` is above `id` (following parent links).
@@ -671,7 +707,16 @@ impl SceneTree {
         if name == "name" {
             return Some(PropValue::Str(node.name.clone()));
         }
-        node.kind.get(name)
+        let value = node.kind.get(name)?;
+        if let (Some([ox, oy]), "x" | "y" | "xy") = (self.member_origin(id), name) {
+            return Some(match value {
+                PropValue::Float(v) if name == "x" => PropValue::Float(v + ox),
+                PropValue::Float(v) => PropValue::Float(v + oy),
+                PropValue::Pair([x, y]) => PropValue::Pair([x + ox, y + oy]),
+                other => other,
+            });
+        }
+        Some(value)
     }
 
     /// Converts, clamps and writes a property (`name` renames the node).
@@ -708,6 +753,12 @@ impl SceneTree {
                 .rename(id, new_name)
                 .map_err(|_| PropertyError::NotAlive);
         }
+        let value = match (self.member_origin(id), info.name, value) {
+            (Some([ox, _]), "x", PropValue::Float(v)) => PropValue::Float(v - ox),
+            (Some([_, oy]), "y", PropValue::Float(v)) => PropValue::Float(v - oy),
+            (Some([ox, oy]), "xy", PropValue::Pair([x, y])) => PropValue::Pair([x - ox, y - oy]),
+            (_, _, value) => value,
+        };
         let node = self.get_mut(id).ok_or(PropertyError::NotAlive)?;
         node.kind.set(info.name, value).map_err(|e| match e {
             SetError::Unknown => PropertyError::Unknown(info.name.to_owned()),
@@ -740,9 +791,9 @@ pub enum PropertyError {
 impl fmt::Display for PropertyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PropertyError::NotAlive => f.write_str("the object was destroyed"),
-            PropertyError::Unknown(n) => write!(f, "unknown property '{n}'"),
-            PropertyError::ReadOnly(n) => write!(f, "'{n}' cannot be changed"),
+            PropertyError::NotAlive => f.write_str(&t!(CoreTreeObjectDestroyed)),
+            PropertyError::Unknown(n) => f.write_str(&t!(CoreTreeUnknownProperty, name = n)),
+            PropertyError::ReadOnly(n) => f.write_str(&t!(CoreObjectReadOnly, name = n)),
             PropertyError::Type(m) => f.write_str(m),
         }
     }

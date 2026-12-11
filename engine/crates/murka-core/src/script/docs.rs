@@ -3,7 +3,9 @@
 //! member, engine class member, handler event and special argument kind. A test checks that
 //! every registered engine native and property has an entry.
 
+use murka_i18n::t;
 use murka_lang::Doc;
+use murka_lang::docs::{example_label, note_line, usage_label};
 
 /// `usage:` and `example:` of property `name` of engine class `class` (`GameObject`
 /// members also apply to `Text` and script classes), for a wrong value.
@@ -15,6 +17,16 @@ pub(crate) fn property_hints(class: &str, name: &str) -> Vec<String> {
     // A part's property (`body.friction`) is documented under its part (`Body.friction`).
     let part = || {
         let (part, member) = name.split_once('.')?;
+        let named = match part {
+            "scroll" => Some("ScrollPosition"),
+            "knob" => Some("JoystickKnob"),
+            "direction" => Some("JoystickDirection"),
+            _ => None,
+        };
+        if let Some(named) = named {
+            let key = format!("{named}.{member}");
+            return DOCS.iter().find(|d| d.name == key);
+        }
         let mut chars = part.chars();
         let first = chars.next()?.to_ascii_uppercase();
         let key = format!("{first}{}.{member}", chars.as_str());
@@ -23,13 +35,10 @@ pub(crate) fn property_hints(class: &str, name: &str) -> Vec<String> {
     let Some(doc) = find(class).or_else(|| find("GameObject")).or_else(part) else {
         return Vec::new();
     };
-    let mut hints = vec![
-        format!("usage: {}", doc.usage),
-        format!("example: {}", doc.example),
-    ];
+    let mut hints = usage_example(doc);
     if class == "Text" && name == "size" {
         // `T.size = 20` meant bigger letters.
-        hints.push(format!("note: {TEXT_SIZE_NOTE}"));
+        hints.push(note_line(&t!(DocsHintTextSizeNote)));
     }
     hints
 }
@@ -37,27 +46,40 @@ pub(crate) fn property_hints(class: &str, name: &str) -> Vec<String> {
 /// `usage:` and `example:` of the entry `key` (`game.paused`, `camera.zoom`).
 pub(crate) fn doc_hints(key: &str) -> Vec<String> {
     match DOCS.iter().find(|d| d.name == key) {
-        Some(doc) => vec![
-            format!("usage: {}", doc.usage),
-            format!("example: {}", doc.example),
-        ],
+        Some(doc) => usage_example(doc),
         None => Vec::new(),
     }
+}
+
+/// The `usage:` and `example:` lines of `doc` (code stays English, the labels follow the
+/// process language).
+fn usage_example(doc: &Doc) -> Vec<String> {
+    vec![
+        format!("{} {}", usage_label(), doc.usage),
+        format!("{} {}", example_label(), doc.example),
+    ]
+}
+
+/// `usage:`, `example:` and a note for the short form `Enemy[index]`, under the errors of a
+/// numbered object (`docs/m15.1.md` §3.2). The form is the user's, not `find.objectAt`'s.
+pub(crate) fn numbered_object_hints() -> Vec<String> {
+    vec![
+        format!("{} Name[index]", usage_label()),
+        format!("{} Enemy[0].x = 100", example_label()),
+        note_line(&t!(DocsHintNumberedNote)),
+    ]
 }
 
 /// The hints for a value that is not a color (`A.color = "red"`): the forms a color can
 /// have.
 pub(crate) fn color_hints(class: &str) -> Vec<String> {
     let mut hints = property_hints(class, "color");
-    hints.push(
-        "note: a color is 3 or 4 numbers, \"#rrggbb\", RGB(r, g, b) or RGBA(r, g, b, alpha); \
-         colors have no names"
-            .to_owned(),
-    );
+    hints.push(note_line(&t!(DocsHintColorNote)));
     hints
 }
 
-/// Under a wrong letter size of a text (`T.fontSize = 20`, `T.size = 20`).
+/// Under a wrong letter size of a text (`T.fontSize = 20`, `T.size = 20`). The hint line
+/// is the message `docs.hint.text_size_note` (same English text).
 pub(crate) const TEXT_SIZE_NOTE: &str =
     "a text's size is its touch box, measured from the letters; scale makes the letters bigger";
 
@@ -95,7 +117,10 @@ pub(crate) static DOCS: &[Doc] = &[
         "a physics body that falls and is pushed",
         "type = dynamic",
     )
-    .notes(&["it gets a rectangle of its size (a circle for create.Circle) to collide with"])
+    .notes(&[
+        "it gets a rectangle of its size (a circle for create.Circle) to collide with",
+        "for a Joystick (Move.type = dynamic): it appears where the finger lands",
+    ])
     .aliases(&["Dynamic", "DYNAMIC", "rigid"]),
     Doc::constant(
         "static",
@@ -116,6 +141,50 @@ pub(crate) static DOCS: &[Doc] = &[
         "move it with Lift.move(dx, dy); it pushes dynamic objects and carries them",
     ])
     .aliases(&["Kinematic", "KINEMATIC"]),
+    Doc::constant(
+        "vertical",
+        "Shop.direction = vertical",
+        "a scroll that moves up and down (the default)",
+        "Shop.direction = vertical",
+    )
+    .notes(&["the same as \"vertical\" in quotes"])
+    .aliases(&["Vertical", "VERTICAL", "updown", "y"]),
+    Doc::constant(
+        "fixed",
+        "Move.type = fixed",
+        "a joystick that is always shown at the center of its rectangle (the default)",
+        "Move.type = fixed",
+    )
+    .notes(&[
+        "the same as \"fixed\" in quotes; inside a class write type = \"fixed\" (there \
+         fixed is the object's own fixed property)",
+        "obj.fixed = true is another thing: it keeps an object on the screen",
+    ]),
+    Doc::constant(
+        "following",
+        "Move.type = following",
+        "a joystick that appears where the finger lands and follows a finger that goes \
+         further than its radius",
+        "Move.type = following",
+    )
+    .notes(&["the same as \"following\" in quotes; hidden while nobody holds it"])
+    .aliases(&["Following", "follow", "floating"]),
+    Doc::constant(
+        "horizontal",
+        "Shop.direction = horizontal",
+        "a scroll that moves left and right",
+        "Shop.direction = horizontal",
+    )
+    .notes(&["the same as \"horizontal\" in quotes"])
+    .aliases(&["Horizontal", "HORIZONTAL", "leftright", "x"]),
+    Doc::constant(
+        "both",
+        "Shop.direction = both",
+        "a scroll that moves in every direction",
+        "Map.direction = both",
+    )
+    .notes(&["the same as \"both\" in quotes"])
+    .aliases(&["Both", "BOTH", "free", "all"]),
     // ---- create ------------------------------------------------------------------------
     Doc::module(
         "create",
@@ -129,21 +198,21 @@ pub(crate) static DOCS: &[Doc] = &[
         "a rectangle object",
         "create.Square(\"Wall\", 0, -300, 600, 40)",
     )
-    .aliases(&["Rect", "Rectangle", "Box", "square"]),
+    .aliases(&["Rect", "Rectangle", "Box"]),
     Doc::function(
         "create.Circle",
         "create.Circle(name, x, y, radius)",
         "a circle object",
         "create.Circle(\"Ball\", 0, 0, 25)",
     )
-    .aliases(&["circle", "Ball"]),
+    .aliases(&["Ball"]),
     Doc::function(
         "create.Text",
         "create.Text(name, x, y, scale, color, text)",
         "a text object",
         "create.Text(\"Score\", 0, 300, 1, RGB(255, 255, 255), \"Score: 0\")",
     )
-    .aliases(&["text", "Label"]),
+    .aliases(&["Label"]),
     Doc::function(
         "create.Picture",
         "create.Picture(name, x, y, path)",
@@ -152,7 +221,7 @@ pub(crate) static DOCS: &[Doc] = &[
     )
     .more_usage(&["create.Picture(name, x, y, path, width, height)"])
     .notes(&["give both width and height, or neither (then the picture's own size is used)"])
-    .aliases(&["Image", "Sprite", "Texture", "picture", "image", "sprite"]),
+    .aliases(&["Image", "Sprite", "Texture", "image", "sprite"]),
     Doc::function(
         "create.Animation",
         "create.Animation(name, picture, ...)",
@@ -163,7 +232,95 @@ pub(crate) static DOCS: &[Doc] = &[
         "then play it on an object: Player.animation.play(\"CatRun\", 12, true)",
         "the pictures are loaded at once: a missing file is an error of this line",
     ])
-    .aliases(&["animation", "Anim", "anim", "AnimatedSprite", "SpriteAnimation", "Frames"]),
+    .aliases(&["Anim", "anim", "AnimatedSprite", "SpriteAnimation", "Frames"]),
+    // The lowercase spellings (`docs/m15.1.md` §4) show the capitalized form: one canonical way
+    // to write it, the same usage and example in every error.
+    Doc::function(
+        "create.square",
+        "create.Square(name, x, y, width, height)",
+        "a rectangle object (create.square works too)",
+        "create.square(\"Wall\", 0, -300, 600, 40)",
+    ),
+    Doc::function(
+        "create.circle",
+        "create.Circle(name, x, y, radius)",
+        "a circle object (create.circle works too)",
+        "create.circle(\"Ball\", 0, 0, 25)",
+    ),
+    Doc::function(
+        "create.text",
+        "create.Text(name, x, y, scale, color, text)",
+        "a text object (create.text works too)",
+        "create.text(\"Score\", 0, 300, 1, RGB(255, 255, 255), \"Score: 0\")",
+    ),
+    Doc::function(
+        "create.picture",
+        "create.Picture(name, x, y, path)",
+        "an object showing a picture (create.picture works too)",
+        "create.picture(\"Cat\", 0, 0, \"pictures/cat.png\")",
+    )
+    .more_usage(&["create.Picture(name, x, y, path, width, height)"]),
+    Doc::function(
+        "create.animation",
+        "create.Animation(name, picture, ...)",
+        "a frame animation (create.animation works too)",
+        "create.animation(\"CatRun\", \"cat1.png\", \"cat2.png\")",
+    ),
+    Doc::function(
+        "create.Scroll",
+        "create.Scroll(name, x, y, width, height)",
+        "a scrolling area: the objects in it move together inside it and are cut off at its \
+         edges",
+        "create.Scroll(\"Shop\", 0, 0, 600, 800)",
+    )
+    .notes(&[
+        "put objects in it by name: Shop.objects = \"Skin1\", \"Skin2\", \"Back\"",
+        "it is invisible; give it a color or a picture for a background: Shop.color = \
+         RGB(40, 40, 40)",
+        "it moves with the camera like every object; Shop.fixed = true keeps it on the screen",
+    ])
+    .aliases(&["ScrollView", "ScrollArea", "List", "ListView", "Scroller", "scrollView"]),
+    Doc::function(
+        "create.scroll",
+        "create.Scroll(name, x, y, width, height)",
+        "a scrolling area (create.scroll works too)",
+        "create.scroll(\"Shop\", 0, 0, 600, 800)",
+    ),
+    Doc::function(
+        "create.Joystick",
+        "create.Joystick(name, x, y, width, height, radius)",
+        "an on-screen joystick: the rectangle is where a finger can start it, radius is how \
+         far the knob moves",
+        "create.Joystick(\"Move\", -400, -250, 500, 500, 100)",
+    )
+    .notes(&[
+        "read it in update: Cat.move(Move.direction.x * 300 * dt, Move.direction.y * 300 * dt)",
+        "Move.strength is 0 to 100, Move.angle is in degrees (0 = up, 90 = right)",
+        "Move.type = fixed (default), dynamic or following; Move.fixed = true keeps it on \
+         the screen when the camera moves",
+    ])
+    .aliases(&[
+        "Stick",
+        "stick",
+        "Joy",
+        "Joypad",
+        "Gamepad",
+        "VirtualJoystick",
+        "Thumbstick",
+        "Dpad",
+    ]),
+    Doc::function(
+        "create.joystick",
+        "create.Joystick(name, x, y, width, height, radius)",
+        "an on-screen joystick (create.joystick works too)",
+        "create.joystick(\"Move\", -400, -250, 500, 500, 100)",
+    ),
+    Doc::function(
+        "create.scene",
+        "create.Scene(name)",
+        "removed: scenes are made in the editor",
+        "scene.switch(\"Menu\")",
+    ),
     Doc::function(
         "create.Scene",
         "create.Scene(name)",
@@ -193,6 +350,18 @@ pub(crate) static DOCS: &[Doc] = &[
         "create.shape.Circle(name, x, y, radius)",
         "a circle object",
         "create.shape.Circle(\"Ball\", 0, 0, 25)",
+    ),
+    Doc::method(
+        "create.shape.square",
+        "create.shape.Square(name, x, y, width, height)",
+        "a rectangle object (create.shape.square works too)",
+        "create.shape.square(\"Wall\", 0, -300, 600, 40)",
+    ),
+    Doc::method(
+        "create.shape.circle",
+        "create.shape.Circle(name, x, y, radius)",
+        "a circle object (create.shape.circle works too)",
+        "create.shape.circle(\"Ball\", 0, 0, 25)",
     ),
     // ---- destroy and find --------------------------------------------------------------
     Doc::module(
@@ -230,7 +399,7 @@ pub(crate) static DOCS: &[Doc] = &[
         "find",
         "looks up objects",
         "var score = find.object(\"Score\")",
-        &["find.object", "find.class"],
+        &["find.object", "find.objects", "find.class"],
     ),
     Doc::function(
         "find.object",
@@ -239,6 +408,29 @@ pub(crate) static DOCS: &[Doc] = &[
         "var score = find.object(\"Score\")",
     )
     .aliases(&["obj", "get"]),
+    Doc::function(
+        "find.objects",
+        "find.objects(name)",
+        "a list of every object with this name, the oldest first (empty if none)",
+        "for e in find.objects(\"Enemy\") do e.alpha = 50 end",
+    )
+    .notes(&[
+        "the list is a snapshot: objects made later are not added to it",
+        "one object of many: find.objects(\"Enemy\")[2], or short: Enemy[2] (0 is the oldest)",
+        "a destroyed object stays in the list: skip it with if e.exists then",
+    ])
+    .aliases(&["objectsNamed", "byName", "named", "list"]),
+    Doc::function(
+        "find.objectAt",
+        "find.objectAt(name, index)",
+        "the object at this place of find.objects(name); Enemy[index] is the short form",
+        "find.objectAt(\"Coin\", 0).x = 100",
+    )
+    .notes(&[
+        "Enemy[2] is the short form of find.objectAt(\"Enemy\", 2); 0 is the oldest, -1 the newest",
+        "count them with len(find.objects(\"Enemy\"))",
+    ])
+    .aliases(&["objectAtIndex", "nth", "at", "index"]),
     Doc::function(
         "find.class",
         "find.class(className)",
@@ -435,19 +627,25 @@ pub(crate) static DOCS: &[Doc] = &[
         "screen.width",
         "width of the visible area in game pixels",
         "var right = screen.width / 2",
-    ),
+    )
+    .notes(&["changes when an auto-orientation game turns with the phone: read it in update"]),
     Doc::property(
         "screen.height",
         "screen.height",
         "height of the visible area in game pixels",
         "var top = screen.height / 2",
-    ),
+    )
+    .notes(&["changes when an auto-orientation game turns with the phone: read it in update"]),
     Doc::property(
         "screen.orientation",
         "screen.orientation",
-        "\"portrait\" or \"landscape\"",
+        "\"portrait\" or \"landscape\": how the game is shown now",
         "if screen.orientation == \"portrait\" then print(\"tall\") end",
-    ),
+    )
+    .notes(&[
+        "a game set to Auto in the project settings follows the phone: the value changes when it turns",
+        "never \"auto\"",
+    ]),
     Doc::property(
         "screen.dpi",
         "screen.dpi",
@@ -551,9 +749,9 @@ pub(crate) static DOCS: &[Doc] = &[
     // ---- camera ------------------------------------------------------------------------
     Doc::module(
         "camera",
-        "what part of the world is shown",
+        "what part of the world is shown (also written Camera)",
         "camera.follow(\"Player\")",
-        &["camera.follow", "camera.zoom", "camera.reset"],
+        &["camera.follow", "camera.zoom", "camera.shake", "camera.reset"],
     ),
     Doc::property(
         "camera.x",
@@ -592,6 +790,18 @@ pub(crate) static DOCS: &[Doc] = &[
         "nothing beyond these lines is shown",
         "camera.limit.left = 0",
     ),
+    Doc::function(
+        "camera.shake",
+        "camera.shake(magnitude, frequency, seconds)",
+        "the whole view shakes for a while, fading out (fixed objects stay still)",
+        "camera.shake(50, 5, 1)",
+    )
+    .notes(&[
+        "magnitude in pixels, frequency = shakes per second, seconds = how long",
+        "camera.shake(0, 0, 0) stops it; camera.x and camera.y do not change",
+        "Camera.shake(...) is the same: Camera is another spelling of camera",
+    ])
+    .aliases(&["shakeScreen", "screenShake", "rumble", "vibrate"]),
     Doc::function(
         "camera.follow",
         "camera.follow(name)",
@@ -966,6 +1176,17 @@ pub(crate) static DOCS: &[Doc] = &[
     .notes(&["nil after stop and after a play-once animation ended"])
     .aliases(&["current", "playing", "isPlaying", "currentAnimation"]),
     Doc::property(
+        "GameObject.exists",
+        "obj.exists",
+        "true while the object is in the scene, false after it was destroyed",
+        "for e in find.objects(\"Enemy\") do if e.exists then e.x += 5 end end",
+    )
+    .notes(&[
+        "read only; any other use of a destroyed object is an error",
+        "useful in loops over find.objects(\"Enemy\"), which keep destroyed objects",
+    ])
+    .aliases(&["isAlive", "alive", "isDestroyed", "destroyed", "isValid", "valid"]),
+    Doc::property(
         "GameObject.isGrounded",
         "obj.isGrounded",
         "true while it stands on something",
@@ -1007,6 +1228,18 @@ pub(crate) static DOCS: &[Doc] = &[
         "jump only from the ground: if Player.isGrounded then Player.jump(500) end",
     ])
     .aliases(&["hop", "leap"]),
+    Doc::method(
+        "GameObject.shake",
+        "obj.shake(magnitude, frequency, seconds)",
+        "shakes the picture of the object for a while, fading out",
+        "Player.shake(10, 8, 0.5)",
+    )
+    .notes(&[
+        "magnitude in pixels, frequency = shakes per second, seconds = how long",
+        "Player.shake(0, 0, 0) stops it; a new shake replaces the running one",
+        "only what is drawn moves: x, y, physics and touches stay; draw() drawings do not shake",
+    ])
+    .aliases(&["wobble", "vibrate", "jitter", "rumble"]),
     Doc::method(
         "GameObject.isTouching",
         "obj.isTouching(name)",
@@ -1054,6 +1287,196 @@ pub(crate) static DOCS: &[Doc] = &[
     )
     .notes(&["a font is a .ttf or .otf file of the project, loaded with load.font(path)"])
     .aliases(&["typeface", "fontFamily", "fontName"]),
+    // ---- Joystick (docs/m15.1.md §8) ----------------------------------------------------
+    Doc::property(
+        "Joystick.type",
+        "joystick.type = fixed / dynamic / following",
+        "how the joystick moves: fixed is always shown at the center of its rectangle, \
+         dynamic appears where the finger lands, following also follows a finger that goes \
+         further than the radius",
+        "Move.type = dynamic",
+    )
+    .notes(&[
+        "bare words or in quotes: Move.type = \"dynamic\"",
+        "an untouched dynamic or following joystick is hidden",
+        "inside a class, fixed means the object's own fixed (true/false): write type = \
+         \"fixed\" there",
+        "a joystick has no physics body: static, kinematic and body.* do not apply",
+    ])
+    .aliases(&["mode", "kind", "style"]),
+    Doc::property(
+        "Joystick.radius",
+        "joystick.radius = pixels",
+        "how far the knob moves from the center; also the base circle's radius",
+        "Move.radius = 120",
+    )
+    .aliases(&["range", "maxDistance", "travel"]),
+    Doc::property(
+        "Joystick.deadzone",
+        "joystick.deadzone = pixels",
+        "how far the finger moves from the center before the joystick counts (10)",
+        "Move.deadzone = 5",
+    )
+    .notes(&["inside the deadzone strength is 0, direction is 0, 0 and angle is nil"])
+    .aliases(&["deadZone", "threshold", "dead"]),
+    Doc::property(
+        "Joystick.strength",
+        "joystick.strength",
+        "how far it is pushed, a whole number: 0 (not pushed) to 100 (at the edge) (read only)",
+        "var speed = 0\nif Move.strength == 100 then\n    speed = 7\nelif Move.strength > 0 then\n    \
+         speed = 3\nend",
+    )
+    .notes(&["percent of the radius; past the edge it stays 100"])
+    .aliases(&["power", "force", "magnitude", "amount", "distance", "value"]),
+    Doc::property(
+        "Joystick.direction",
+        "joystick.direction.x, joystick.direction.y",
+        "where it is pushed, each -1 to 1, already times the strength (read only)",
+        "func update(dt)\n    Cat.move(Move.direction.x * 300 * dt, Move.direction.y * 300 * dt)\nend",
+    )
+    .notes(&[
+        "right and up are positive, like all coordinates; a half push right gives 0.5, 0",
+        "0, 0 inside the deadzone and when nobody holds it",
+    ])
+    .aliases(&["dir", "vector", "axis", "dx", "dy"]),
+    Doc::property(
+        "JoystickDirection.x",
+        "joystick.direction.x",
+        "-1 (left) to 1 (right), times the strength (read only)",
+        "func update(dt)\n    Cat.x += Move.direction.x * 300 * dt\nend",
+    ),
+    Doc::property(
+        "JoystickDirection.y",
+        "joystick.direction.y",
+        "-1 (down) to 1 (up), times the strength (read only)",
+        "func update(dt)\n    Cat.y += Move.direction.y * 300 * dt\nend",
+    ),
+    Doc::property(
+        "Joystick.angle",
+        "joystick.angle",
+        "where it is pushed in degrees clockwise: 0 = up, 90 = right, 180 = down (read only)",
+        "if Move.strength > 0 then Arrow.rotation = Move.angle end",
+    )
+    .notes(&["nil inside the deadzone and when nobody holds it: check Move.strength > 0 first"])
+    .aliases(&["heading", "degrees"]),
+    Doc::property(
+        "Joystick.active",
+        "joystick.active",
+        "true while a finger holds it (read only)",
+        "if not Move.active then Cat.alpha = 50 end",
+    )
+    .aliases(&["pressed", "touched", "held", "isActive", "isPressed"]),
+    Doc::property(
+        "Joystick.knob",
+        "joystick.knob.color, joystick.knob.texture, joystick.knob.size",
+        "the knob, the circle under the finger",
+        "Move.knob.color = RGB(255, 200, 0)",
+    )
+    .notes(&[
+        "the joystick's own color, alpha and texture style the base",
+        "Move.knob.texture = load.texture(\"knob.png\") shows a picture instead of a circle",
+    ])
+    .aliases(&["thumb", "handle", "stick", "dot"]),
+    Doc::property(
+        "JoystickKnob.color",
+        "joystick.knob.color = RGB(r, g, b)",
+        "fill color of the knob (white, 70 % alpha), tint of its picture",
+        "Move.knob.color = RGBA(255, 255, 255, 90)",
+    )
+    .notes(&["set the whole color: Move.knob.color = RGB(255, 0, 0)"]),
+    Doc::property(
+        "JoystickKnob.texture",
+        "joystick.knob.texture = load.texture(path)",
+        "a picture for the knob instead of the circle (nil = the circle)",
+        "Move.knob.texture = load.texture(\"knob.png\")",
+    )
+    .aliases(&["picture", "image", "sprite"]),
+    Doc::property(
+        "JoystickKnob.size",
+        "joystick.knob.size = pixels",
+        "the knob's diameter (the radius when not set, half the base)",
+        "Move.knob.size = 80",
+    )
+    .aliases(&["radius", "diameter", "width"]),
+    // ---- Scroll (docs/m15.1.md §6) ------------------------------------------------------
+    Doc::property(
+        "Scroll.objects",
+        "scroll.objects = \"Name\", \"Name\", ...",
+        "the objects inside the scroll, by name (or objects); replaces the list",
+        "Shop.objects = \"Skin1\", \"Skin2\", \"Back\"",
+    )
+    .notes(&[
+        "a name takes every object with it, also ones made later (clones in a loop join too)",
+        "place them where they are when the scroll is at its start; their x and y keep \
+         reading that place",
+        "not allowed inside: another Scroll, a Joystick, and objects with a physics body (type)",
+        "Shop.objects = nil empties it: the objects stay where they are on the screen",
+    ])
+    .aliases(&["children", "items", "content", "members", "add", "list"]),
+    Doc::property(
+        "Scroll.deadzone",
+        "scroll.deadzone = pixels",
+        "how far a finger moves before it scrolls instead of pressing (10)",
+        "Shop.deadzone = 15",
+    )
+    .notes(&[
+        "pressed runs at once; when the finger passes the deadzone the object gets released \
+         with event.scrolled == true",
+        "do the action in released: if not event.scrolled then ... end",
+    ])
+    .aliases(&["threshold", "slop", "touchSlop", "deadZone"]),
+    Doc::property(
+        "Scroll.direction",
+        "scroll.direction = vertical / horizontal / both",
+        "which way it scrolls (vertical)",
+        "Shop.direction = horizontal",
+    )
+    .notes(&["bare words or in quotes: Shop.direction = \"horizontal\""])
+    .aliases(&["orientation", "axis", "dir"]),
+    Doc::property(
+        "Scroll.momentum",
+        "scroll.momentum = true / false",
+        "true: a quick swipe keeps it moving and slowing down (fling)",
+        "Shop.momentum = false",
+    )
+    .aliases(&["fling", "inertia", "kinetic"]),
+    Doc::property(
+        "Scroll.scroll",
+        "scroll.scroll.x, scroll.scroll.y",
+        "how far it is scrolled from the start, in pixels",
+        "Shop.scroll.y = 0",
+    )
+    .notes(&["scroll.maxX and scroll.maxY: how far it can scroll"])
+    .aliases(&["offset", "position", "scrollY", "scrollX", "scrollPosition"]),
+    Doc::property(
+        "ScrollPosition.x",
+        "scroll.scroll.x = pixels",
+        "pixels scrolled to the right from the start (0 to scroll.maxX)",
+        "Gallery.scroll.x = 0",
+    )
+    .notes(&["Gallery.scroll.x.smooth = 0, 0.3 scrolls back smoothly"]),
+    Doc::property(
+        "ScrollPosition.y",
+        "scroll.scroll.y = pixels",
+        "pixels scrolled down from the start (0 to scroll.maxY)",
+        "Shop.scroll.y = 0",
+    )
+    .notes(&[
+        "Shop.scroll.y.smooth = 0, 0.3 scrolls back to the top smoothly",
+        "a value past the end stops at the end",
+    ]),
+    Doc::property(
+        "ScrollPosition.maxX",
+        "scroll.scroll.maxX",
+        "how far it can scroll to the right (read only; 0 when the content fits)",
+        "print(Gallery.scroll.maxX)",
+    ),
+    Doc::property(
+        "ScrollPosition.maxY",
+        "scroll.scroll.maxY",
+        "how far it can scroll down (read only; 0 when the content fits)",
+        "if Shop.scroll.y == Shop.scroll.maxY then print(\"the end\") end",
+    ),
     // ---- parts -------------------------------------------------------------------------
     Doc::property(
         "Texture.scale",
@@ -1275,6 +1698,14 @@ pub(crate) static DOCS: &[Doc] = &[
         "the key of a key event",
         "if event.key == \"space\" then jump(500) end",
     ),
+    Doc::property(
+        "Event.scrolled",
+        "event.scrolled",
+        "true in released when a scroll took the finger (it was a drag, not a tap)",
+        "if not event.scrolled then print(\"tapped\") end",
+    )
+    .notes(&["use it in released: func released(\"Skin1\") ... if not event.scrolled then buy() end"])
+    .aliases(&["dragged", "isScrolling", "cancelled", "canceled"]),
     Doc::handler(
         "handler.pressed",
         "func pressed(\"Name\") ... end",

@@ -1139,7 +1139,7 @@ fn every_change_can_be_undone_by_the_inverse_change() {
 fn scene_document_json() {
     let src = "camera.zoom = 2\ncreate.Square(\"A\", 1, 2, 30, 40)\nA.fixed = true\nA.alpha = x\n";
     let json = scene_json(vfs(src, &[]), "Main");
-    assert!(json.starts_with("{\"status\":\"ok\",\"scene\":\"Main\",\"script\":\"main.murka\",\"design\":{\"w\":1280,\"h\":720,\"stretch\":\"expand\"},\"camera\":{\"present\":true,\"locked\":false,\"x\":0,\"y\":0,\"zoom\":2,\"line\":1}"), "{json}");
+    assert!(json.starts_with("{\"status\":\"ok\",\"scene\":\"Main\",\"script\":\"main.murka\",\"design\":{\"w\":1280,\"h\":720,\"stretch\":\"expand\",\"orientation\":\"portrait\"},\"camera\":{\"present\":true,\"locked\":false,\"x\":0,\"y\":0,\"zoom\":2,\"line\":1}"), "{json}");
     assert!(
         json.contains("\"fixed\":true,\"fixedLocked\":false"),
         "{json}"

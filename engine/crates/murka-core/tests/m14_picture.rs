@@ -236,10 +236,6 @@ fn murka_check_finds_literal_mistakes() {
             "did you mean create.Picture?",
         ),
         (
-            "create.picture(\"Cat\", 0, 0, \"pictures/cat.png\")\n",
-            "did you mean create.Picture?",
-        ),
-        (
             "class Picture\nend\ncreate.Picture(\"Cat\", 0, 0, \"pictures/cat.png\")\n",
             "'Picture' is both an engine object kind and your class",
         ),
@@ -252,6 +248,12 @@ fn murka_check_finds_literal_mistakes() {
             assert!(got.contains("usage:"), "{src:?}:\n{got}");
         }
     }
+    // The lowercase spelling is a picture call too: its path is checked.
+    let lower = checked("create.picture(\"Cat\", 0, 0, \"cat.png\")\n");
+    assert!(
+        lower.contains("did you mean 'pictures/cat.png'?"),
+        "{lower}"
+    );
     let missing = checked("create.Picture(\"Cat\", 0, 0, \"cat.png\")\n");
     assert!(
         missing.contains("did you mean 'pictures/cat.png'?"),

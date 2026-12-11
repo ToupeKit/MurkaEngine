@@ -1,5 +1,7 @@
 package com.kbs.murkaengine.editor.engine
 
+import com.kbs.murkaengine.editor.util.AppStrings
+import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.editor.util.MiniJson
 import com.kbs.murkaengine.editor.util.int
 import com.kbs.murkaengine.editor.util.objects
@@ -57,7 +59,7 @@ data class CheckResult(
                 },
             )
         } catch (e: MiniJson.ParseException) {
-            failed("unreadable answer from the engine: ${e.message}")
+            failed(AppStrings.get(R.string.engine_answer_unreadable_detail, e.message.orEmpty()))
         }
     }
 }

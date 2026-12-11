@@ -24,6 +24,8 @@ pub mod zip;
 
 use std::fmt;
 use std::path::PathBuf;
+
+use murka_i18n::t;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 pub use aab::build_aab;
@@ -244,12 +246,11 @@ impl ExportError {
     }
 
     pub(crate) fn io(what: &str, e: &std::io::Error) -> Self {
-        ExportError::new(ErrorKind::Io, format!("{what}: {e}"))
-            .hint("hint: check that the file exists, is readable and that the disk is not full")
+        ExportError::new(ErrorKind::Io, format!("{what}: {e}")).hint(t!(ExportIoHint))
     }
 
     pub(crate) fn cancelled() -> Self {
-        ExportError::new(ErrorKind::Cancelled, "the export was cancelled")
+        ExportError::new(ErrorKind::Cancelled, t!(ExportCancelled))
     }
 }
 

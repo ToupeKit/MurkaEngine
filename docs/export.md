@@ -227,8 +227,9 @@ tested with).
   across parts, `?`; matched against `/`-separated relative paths). The rules move from the
   Gradle `PackGame` task into `murka-export::pack`; `PackGame` keeps its Kotlin copy for the
   `player` debug builds, and a Rust test lists the same cases so both stay aligned.
-- `assets/game/<path>` for every file and `assets/game.index` (`murka-index 1`, sorted paths,
-  §13.5 of ARCHITECTURE). Old `assets/game/**` and `assets/game.index` entries of the template
+- `assets/game/<path>` for every file and `assets/game.index` (`murka-index 1`, plus ` lang=ru|uk`
+  when the exporting editor or `murka --lang` is not English (the game's message language,
+  `docs/m15.1.md` §10.2), sorted paths, §13.5 of ARCHITECTURE). Old `assets/game/**` and `assets/game.index` entries of the template
   are dropped.
 - Names are UTF-8 (ZIP flag bit 11 for non-ASCII names, so `котик.png` works). A name with a
   line break or another control character is a `BadProject` error with a rename hint (it would
@@ -270,7 +271,7 @@ the resource map (`label` 0x01010001, `screenOrientation` 0x0101001e, `versionCo
 | `<manifest>` | `android:versionCode` | `versionCode` (`TYPE_INT_DEC`) |
 | `<manifest>` | `android:versionName` | `version` (string) |
 | `<application>` | `android:label` | `name` (string, any Unicode) |
-| `<activity>` | `android:screenOrientation` | `sensorLandscape` = 6 / `sensorPortrait` = 7 |
+| `<activity>` | `android:screenOrientation` | `sensorLandscape` = 6 / `sensorPortrait` = 7 / `fullUser` = 13 (`display.orientation = "auto"`, M15.1) |
 
 New strings are **appended** to the string pool (indices of the resource-mapped strings must not
 move); the pool and all chunk sizes are rewritten with their 4-byte padding. The unused old
@@ -897,7 +898,7 @@ User answer 70a: APK first, then AAB inside M15. Built as §16 planned, with the
   as raw field lists, so untouched parts round-trip byte for byte; attributes are found by
   resource id; text values get `value` (and a compiled `str` if aapt2 wrote one), numbers
   `value` + `prim.int_decimal_value` (`versionCode`, `screenOrientation` as
-  `sensorLandscape`/`sensorPortrait` + 6/7). The same guards as the binary patch: no
+  `sensorLandscape`/`sensorPortrait`/`fullUser` + 6/7/13). The same guards as the binary patch: no
   debuggable/test-only kit, no value derived from the placeholder package. Export writes
   `base/assets.pb` (every asset folder, empty targeting, as AGP does) and `base/native.pb`
   (`lib/<abi>` with `Abi.alias` 3 / 2), so bundletool makes per-ABI split APKs. Libraries come

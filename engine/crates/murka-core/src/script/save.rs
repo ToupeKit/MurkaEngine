@@ -4,6 +4,7 @@
 //! file). Without a save directory the values live only while the game runs. A damaged
 //! file is not lost: before the first new write it is renamed to `save.msav.broken-<n>`.
 
+use murka_i18n::t;
 use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -72,11 +73,11 @@ impl SaveStore {
             Err(e) => return (Vec::new(), Some(format!("{}: {e}", path.display()))),
         };
         let backup = free_backup_path(dir);
-        let message = format!(
-            "{}: the save file is damaged ({problem}); starting without saves; \
-             it is kept as {} when the game saves next",
-            path.display(),
-            backup.display()
+        let message = t!(
+            CoreSaveDamaged,
+            path = path.display().to_string(),
+            problem = problem,
+            backup = backup.display().to_string()
         );
         self.backup = Some(backup);
         (Vec::new(), Some(message))
@@ -130,10 +131,11 @@ impl SaveStore {
             let path = dir.join(SAVE_FILE);
             if path.is_file() {
                 fs::rename(&path, backup).map_err(|e| {
-                    format!(
-                        "cannot keep the damaged save file {} as {}: {e}; not saving",
-                        path.display(),
-                        backup.display()
+                    t!(
+                        CoreSaveCannotKeepDamaged,
+                        path = path.display().to_string(),
+                        backup = backup.display().to_string(),
+                        error = e.to_string()
                     )
                 })?;
             }
@@ -147,7 +149,13 @@ impl SaveStore {
             file.sync_all()?;
             fs::rename(&tmp, dir.join(SAVE_FILE))
         };
-        write().map_err(|e| format!("cannot write the save file in {}: {e}", dir.display()))
+        write().map_err(|e| {
+            t!(
+                CoreSaveCannotWrite,
+                dir = dir.display().to_string(),
+                error = e.to_string()
+            )
+        })
     }
 }
 

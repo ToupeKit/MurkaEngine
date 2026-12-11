@@ -241,8 +241,11 @@ fun KeySheet(
                             usable.isEmpty() -> {
                                 passwords.wipe()
                                 val k = infos.firstOrNull()
-                                "the key is an ${k?.algorithm ?: "unknown"} key of ${k?.bits ?: 0} bits; MurkaEngine signs only with RSA keys of 2048 bits or more\n" +
-                                    "hint: create a new key in MurkaEngine (Create key)"
+                                resources.getString(
+                                    R.string.keys_unusable,
+                                    k?.algorithm ?: resources.getString(R.string.keys_algorithm_unknown),
+                                    (k?.bits ?: 0).let { resources.getQuantityString(R.plurals.keys_bits, it, it) },
+                                )
                             }
                             usable.size == 1 -> {
                                 // Registered before this dialog goes away (its scope runs this).

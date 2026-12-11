@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,6 +64,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -136,6 +139,7 @@ internal fun messageText(m: UiMessage): String = when (m.text) {
 fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
     val session = remember(projectId) { app.session(projectId) }
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var dialog by remember { mutableStateOf<WsDialog?>(null) }
@@ -205,6 +209,15 @@ fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     fun closeDrawer() {
         scope.launch { drawerState.close() }
+    }
+    // The keyboard of the code editor (a View) would stay over the opening drawer and hide its
+    // file list: put it away as soon as the drawer starts to open.
+    val hostView = LocalView.current
+    LaunchedEffect(drawerState.targetValue) {
+        if (drawerState.targetValue == DrawerValue.Open) {
+            hostView.context.getSystemService(InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(hostView.windowToken, 0)
+        }
     }
 
     BoxWithConstraints {
@@ -405,6 +418,8 @@ fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
                                 onChanged = { editTick++ },
                                 onEditor = { editor = it },
                                 modifier = Modifier.fillMaxSize(),
+                                // The tooltip popup would float over the opening drawer.
+                                tooltips = permanent || (drawerState.currentValue == DrawerValue.Closed && drawerState.targetValue == DrawerValue.Closed),
                             )
                         }
                     }
@@ -462,7 +477,7 @@ fun WorkspaceScreen(app: EditorApplication, nav: Navigator, projectId: String) {
                     session.runOutput?.error?.let { append(it.text) }
                 }
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("MurkaEngine console", text))
+                clipboard.setPrimaryClip(ClipData.newPlainText(resources.getString(R.string.console_clip_label), text))
             },
             onClear = { session.clearConsole() },
             onDismiss = { sheet = null },

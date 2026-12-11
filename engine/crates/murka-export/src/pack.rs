@@ -5,11 +5,13 @@
 //! keys at any depth and the manifest's `exportExclude` patterns. The Gradle `PackGame` task of
 //! `android/player` keeps a Kotlin copy of the first three rules for debug builds of the player.
 
+use murka_i18n::t;
 use std::path::{Path, PathBuf};
 
 use crate::{ErrorKind, ExportError};
 
-/// The first line of `assets/game.index`.
+/// The first line of `assets/game.index`, optionally followed by ` lang=<code>` (the language
+/// of the engine's messages in the exported game, [`index_header`]).
 pub const INDEX_HEADER: &str = "murka-index 1";
 /// Where the game goes in the APK.
 pub const GAME_PREFIX: &str = "assets/game/";
@@ -129,9 +131,9 @@ pub fn list_game_files(project: &Path, exclude: &[String]) -> Result<Vec<GameFil
     {
         return Err(ExportError::new(
             ErrorKind::BadProject,
-            format!("{} has no project.mproj", project.display()),
+            t!(ExportPackNoManifest, folder = project.display().to_string()),
         )
-        .hint("hint: export the folder that holds project.mproj"));
+        .hint(t!(ExportManifestReadHint)));
     }
     Ok(files)
 }
@@ -142,19 +144,16 @@ fn check_name(rel: &str) -> Result<(), ExportError> {
     if rel.chars().any(char::is_control) {
         return Err(ExportError::new(
             ErrorKind::BadProject,
-            format!("the file name {rel:?} has a line break or another control character in it"),
+            t!(ExportPackBadChar, name = format!("{rel:?}")),
         )
-        .hint("hint: rename it with letters, digits, spaces, '-' and '_'"));
+        .hint(t!(ExportPackRenameHint)));
     }
     Ok(())
 }
 
 fn link_loop(rel: &str) -> ExportError {
-    ExportError::new(
-        ErrorKind::BadProject,
-        format!("the link {rel} leads back into a folder that holds it (a link loop)"),
-    )
-    .hint("hint: a folder link that points to its own parent? Remove it")
+    ExportError::new(ErrorKind::BadProject, t!(ExportPackLinkLoop, link = rel))
+        .hint(t!(ExportPackLinkLoopHint))
 }
 
 /// Did the OS give up following links (`ELOOP`)?
@@ -189,9 +188,9 @@ impl Walker<'_> {
         if self.folders.len() > MAX_DEPTH + 1 {
             return Err(ExportError::new(
                 ErrorKind::BadProject,
-                format!("folders nest too deep at {}", dir.display()),
+                t!(ExportPackTooDeep, folder = dir.display().to_string()),
             )
-            .hint("hint: a folder link that points to its own parent? Remove it"));
+            .hint(t!(ExportPackLinkLoopHint)));
         }
         let read =
             std::fs::read_dir(dir).map_err(|e| ExportError::io(&dir.display().to_string(), &e))?;
@@ -201,9 +200,9 @@ impl Walker<'_> {
             let Ok(name) = entry.file_name().into_string() else {
                 return Err(ExportError::new(
                     ErrorKind::BadProject,
-                    format!("the file name {} is not valid text", path.display()),
+                    t!(ExportPackNotText, name = path.display().to_string()),
                 )
-                .hint("hint: rename it with letters, digits, '-' and '_'"));
+                .hint(t!(ExportPackRenameHintShort)));
             };
             if name.starts_with('.') {
                 continue;
@@ -241,11 +240,20 @@ impl Walker<'_> {
                 if !real.starts_with(self.root) {
                     return Err(ExportError::new(
                         ErrorKind::BadProject,
-                        format!("the link {rel} points outside the project (to {})", real.display()),
+                        t!(
+                            ExportPackLinkOutside,
+                            link = &rel,
+                            target = real.display().to_string()
+                        ),
                     )
-                    .hint(format!(
-                        "hint: copy the {} into the project instead of linking it, then delete the link {rel}",
-                        if is_dir { "folder" } else { "file" }
+                    .hint(t!(
+                        ExportPackLinkOutsideHint,
+                        what = if is_dir {
+                            t!(ExportPackKindFolder)
+                        } else {
+                            t!(ExportPackKindFile)
+                        },
+                        link = &rel
                     )));
                 }
                 // A link named like a picture must not ship a key that sits in the project.
@@ -277,9 +285,34 @@ impl Walker<'_> {
     }
 }
 
-/// The text of `assets/game.index`.
+/// The first line of `assets/game.index`: [`INDEX_HEADER`], plus ` lang=ru` or ` lang=uk`
+/// when the game shows the engine's messages in that language (English needs nothing).
+pub fn index_header(lang: murka_i18n::Lang) -> String {
+    match lang {
+        murka_i18n::Lang::En => INDEX_HEADER.to_owned(),
+        other => format!("{INDEX_HEADER} lang={}", other.code()),
+    }
+}
+
+/// Is `line` the first line of a `game.index` this engine reads ([`index_header`]; options
+/// after the version are `key=value` words)?
+pub fn is_index_header(line: &str) -> bool {
+    line.strip_prefix(INDEX_HEADER).is_some_and(|rest| {
+        rest.is_empty()
+            || (rest.starts_with(' ') && rest.split_whitespace().all(|w| w.contains('=')))
+    })
+}
+
+/// The text of `assets/game.index`, with the process language ([`murka_i18n::lang`]): an
+/// exported game shows errors in the editor's language at export time (docs/m15.1.md
+/// §10.2, answer 99c).
 pub fn index_text(files: &[GameFile]) -> String {
-    let mut text = String::from(INDEX_HEADER);
+    index_text_in(files, murka_i18n::lang())
+}
+
+/// [`index_text`] with the game's message language given.
+pub fn index_text_in(files: &[GameFile], lang: murka_i18n::Lang) -> String {
+    let mut text = index_header(lang);
     text.push('\n');
     for f in files {
         text.push_str(&f.path);

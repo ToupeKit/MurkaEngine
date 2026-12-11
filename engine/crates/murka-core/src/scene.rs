@@ -6,6 +6,7 @@
 //! subtree enter the tree and yields the post-order list for `ready()`. Scripts are only
 //! recorded on the nodes ([`ScriptSpec`]); the MurkaPL bindings create the instances.
 
+use murka_i18n::t;
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
@@ -44,7 +45,14 @@ impl SceneError {
     /// A readable message with `file:line:col` positions.
     pub fn render(&self, sources: &SourceMap) -> String {
         match self {
-            SceneError::Io { path, error } => format!("cannot read '{path}': {error}\n"),
+            SceneError::Io { path, error } => format!(
+                "{}\n",
+                t!(
+                    CoreSceneCannotRead,
+                    path = path.as_str(),
+                    error = error.to_string()
+                )
+            ),
             SceneError::Invalid(d) => render_diagnostics(d, sources),
             SceneError::Tree(e) => format!("{e}\n"),
         }
@@ -54,10 +62,14 @@ impl SceneError {
 impl fmt::Display for SceneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SceneError::Io { path, error } => write!(f, "cannot read '{path}': {error}"),
+            SceneError::Io { path, error } => f.write_str(&t!(
+                CoreSceneCannotRead,
+                path = path.as_str(),
+                error = error.to_string()
+            )),
             SceneError::Invalid(d) => match d.first() {
                 Some(first) => write!(f, "{}:{}: {}", first.loc.line, first.loc.col, first.message),
-                None => f.write_str("invalid scene"),
+                None => f.write_str(&t!(CoreSceneInvalid)),
             },
             SceneError::Tree(e) => write!(f, "{e}"),
         }
@@ -233,10 +245,26 @@ impl Builder<'_> {
         value.clone()
     }
 
+    /// The node types a scene file may use, in registry order (`Node, GameObject, ...`).
+    fn known_node_types(&self) -> String {
+        self.registry
+            .classes()
+            .iter()
+            .filter(|c| c.kind == ClassKind::Node && NodeKind::for_class(c.id).is_some())
+            .map(|c| c.name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn check_file(&mut self, scene: &LoadedScene, at: murka_lang::Span, path: &ResPath) {
         if !self.vfs.exists(path) {
             let severity = self.options.missing_resource;
-            self.report(severity, scene, at, format!("file '{path}' does not exist"));
+            self.report(
+                severity,
+                scene,
+                at,
+                t!(SceneLoadNoFile, path = path.as_str()),
+            );
         }
     }
 
@@ -248,6 +276,16 @@ impl Builder<'_> {
         desc: &NodeDesc,
     ) -> Result<Option<NodeId>, SceneError> {
         let at = desc.pos.0;
+        // `Camera` is the camera (`docs/m15.1.md` §5.1): only a node of kind `Camera` may
+        // have that name (it is the scene's camera, `Camera.zoom` controls it).
+        let is_camera_node = matches!(&desc.source, NodeSource::Type(t) if t == "Camera");
+        if desc.name == "Camera" && !is_camera_node {
+            if let Some((message, hints)) = crate::script::reserved_name_problem(&desc.name) {
+                self.errors
+                    .push(Diagnostic::error(scene.source, at, message).with_hints(hints));
+                return Ok(None);
+            }
+        }
         let id = match &desc.source {
             NodeSource::Type(type_name) => {
                 let class = self.registry.id(type_name);
@@ -255,7 +293,12 @@ impl Builder<'_> {
                     .filter(|&c| self.registry.class(c).kind == ClassKind::Node)
                     .and_then(NodeKind::for_class);
                 let Some(kind) = kind else {
-                    self.error(scene, at, format!("unknown node type '{type_name}' (known: Node, GameObject, Text, Camera)"));
+                    let known = self.known_node_types();
+                    self.error(
+                        scene,
+                        at,
+                        t!(SceneLoadUnknownType, type = type_name, known = known),
+                    );
                     return Ok(None);
                 };
                 let id = self
@@ -275,11 +318,7 @@ impl Builder<'_> {
                         });
                     }
                 } else if !desc.fields.is_empty() {
-                    self.error(
-                        scene,
-                        desc.fields[0].pos.0,
-                        "'fields' needs a 'script' line on the same node".to_owned(),
-                    );
+                    self.error(scene, desc.fields[0].pos.0, t!(SceneLoadFieldsNeedScript));
                 }
                 id
             }
@@ -299,7 +338,11 @@ impl Builder<'_> {
                     self.error(
                         scene,
                         child.pos.0,
-                        format!("duplicate node name '{}' under '{}'", child.name, desc.name),
+                        t!(
+                            SceneLoadDuplicateName,
+                            name = &child.name,
+                            parent = &desc.name
+                        ),
                     );
                 }
                 self.tree
@@ -320,18 +363,33 @@ impl Builder<'_> {
         if self.stack.contains(path) {
             let mut chain: Vec<&str> = self.stack.iter().map(ResPath::as_str).collect();
             chain.push(path.as_str());
-            self.error(scene, at, format!("instance cycle: {}", chain.join(" -> ")));
+            self.error(
+                scene,
+                at,
+                t!(SceneLoadInstanceCycle, chain = chain.join(" -> ")),
+            );
             return Ok(None);
         }
         let sub = match self.library.load(self.vfs, path) {
             Ok(sub) => sub,
             Err(SceneError::Io { error, .. }) => {
-                self.error(scene, at, format!("cannot read scene '{path}': {error}"));
+                self.error(
+                    scene,
+                    at,
+                    t!(
+                        SceneLoadCannotReadScene,
+                        path = path.as_str(),
+                        error = error.to_string()
+                    ),
+                );
                 return Ok(None);
             }
             Err(SceneError::Invalid(diagnostics)) => {
-                let mut d =
-                    Diagnostic::error(scene.source, at, format!("scene '{path}' has errors"));
+                let mut d = Diagnostic::error(
+                    scene.source,
+                    at,
+                    t!(SceneLoadSceneHasErrors, path = path.as_str()),
+                );
                 for inner in &diagnostics {
                     d = d.with_note(inner.loc, inner.message.clone());
                 }
@@ -359,9 +417,10 @@ impl Builder<'_> {
                     self.warnings.push(Diagnostic::warning(
                         scene.source,
                         o.pos.0,
-                        format!(
-                            "override \"{}\": no node at this path in '{path}' (kept in the file)",
-                            o.path
+                        t!(
+                            SceneLoadOverrideMissing,
+                            node = &o.path,
+                            path = path.as_str()
                         ),
                     ));
                 }
@@ -391,7 +450,7 @@ impl Builder<'_> {
         let values = self.fields(scene, fields);
         let has_script = self.tree.get(target).is_some_and(|n| n.script.is_some());
         if !has_script {
-            self.error(scene, at, "'fields' on a node without a script".to_owned());
+            self.error(scene, at, t!(SceneLoadFieldsNoScript));
             return;
         }
         if let Some(spec) = self.tree.get_mut(target).and_then(|n| n.script.as_mut()) {
@@ -420,16 +479,18 @@ impl Builder<'_> {
             let info = self.registry.property(class, &p.name).map(|(_, i)| i);
             let Some(info) = info.filter(|i| i.saved) else {
                 let hint = if info.is_some() {
-                    " (it is not stored in scenes)"
+                    format!(" {}", t!(SceneLoadNotStored))
                 } else {
-                    ""
+                    String::new()
                 };
                 self.warnings.push(Diagnostic::warning(
                     scene.source,
                     at,
-                    format!(
-                        "unknown property '{}' for {class_name}{hint}; it is ignored",
-                        p.name
+                    t!(
+                        SceneLoadUnknownProperty,
+                        name = &p.name,
+                        class = class_name,
+                        hint = hint
                     ),
                 ));
                 continue;

@@ -8,6 +8,8 @@
 
 use std::rc::Rc;
 
+use murka_i18n::t;
+
 use super::{CallOutcome, NativeFn, Raise, Target, Vm};
 use crate::bytecode::{HandlerProto, ModuleProto};
 use crate::diagnostic::ScriptError;
@@ -158,10 +160,7 @@ impl<H> Vm<H> {
         let property = self.constant(module, k)?;
         let Some(hook) = self.tween_hook else {
             let name = self.as_str(property).unwrap_or("?").to_owned();
-            return Err(format!(
-                "'{name}.smooth' cannot run here: smooth changes need the game engine"
-            )
-            .into());
+            return Err(t!(LangSmoothNoEngine, name = name).into());
         };
         let len = self.fiber.stack.len();
         let [object, targets, seconds] = [
@@ -189,17 +188,15 @@ impl<H> Vm<H> {
         if !self.is_action(callee) {
             let text = self.constant(module, k)?;
             let text = self.as_str(text).unwrap_or("?");
-            let what = if callee
+            let is_class = callee
                 .as_obj()
-                .is_some_and(|r| self.heap.class(r).is_some())
-            {
-                "a class"
+                .is_some_and(|r| self.heap.class(r).is_some());
+            let message = if is_class {
+                t!(LangActionNothingClass, name = text)
             } else {
-                "a value"
+                t!(LangActionNothingValue, name = text)
             };
-            return Err(
-                format!("this line does nothing: '{text}' is {what}, not an action").into(),
-            );
+            return Err(message.into());
         }
         self.call_value(host, 0)
     }

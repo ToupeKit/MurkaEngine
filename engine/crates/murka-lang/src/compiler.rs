@@ -15,6 +15,8 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use murka_i18n::t;
+
 use crate::ast::*;
 use crate::bytecode::{
     ClassBinding, ClassLock, ClassProto, Constant, FieldProto, FunctionProto, GlobalDecl,
@@ -81,16 +83,16 @@ pub enum NameMeaning {
 
 impl NameMeaning {
     /// "a local variable", for messages.
-    pub fn describe(self) -> &'static str {
+    pub fn describe(self) -> String {
         match self {
-            NameMeaning::Local => "a local variable or parameter",
-            NameMeaning::Member => "a member of the class",
-            NameMeaning::Module => "a variable, function or class of the file",
-            NameMeaning::Global => "a global variable",
-            NameMeaning::Builtin => "a built-in name",
-            NameMeaning::Object => "an object",
-            NameMeaning::Sound => "a sound",
-            NameMeaning::Undefined => "not defined",
+            NameMeaning::Local => t!(LangNameMeaningLocal),
+            NameMeaning::Member => t!(LangNameMeaningMember),
+            NameMeaning::Module => t!(LangNameMeaningModule),
+            NameMeaning::Global => t!(LangNameMeaningGlobal),
+            NameMeaning::Builtin => t!(LangNameMeaningBuiltin),
+            NameMeaning::Object => t!(LangNameMeaningObject),
+            NameMeaning::Sound => t!(LangNameMeaningSound),
+            NameMeaning::Undefined => t!(LangNameMeaningUndefined),
         }
     }
 }
@@ -153,9 +155,9 @@ fn compile_with(
                 Diagnostic::error(
                     module.source,
                     global.span,
-                    format!("'{name}' is already declared in this module"),
+                    t!(LangDeclAlreadyInModule, name = name.as_str()),
                 )
-                .with_note(var.span.loc(module.source), "first declared here"),
+                .with_note(var.span.loc(module.source), t!(LangDeclFirstHere)),
             );
         }
     }
@@ -182,6 +184,7 @@ fn compile_with(
         global_index: HashMap::new(),
         handlers: Vec::new(),
         watch,
+        choice_word: None,
     };
     compiler.compile_block(&module.body);
     let end = module.body.last().map_or(Span::new(1, 1, 1, 1), |s| s.span);
@@ -263,9 +266,9 @@ fn collect_own_globals(
                 Diagnostic::error(
                     module.source,
                     info.span,
-                    format!("global '{name}' is already declared in this file"),
+                    t!(LangDeclGlobalAlreadyInFile, name = name.as_str()),
                 )
-                .with_note(first.span.loc(module.source), "first declared here"),
+                .with_note(first.span.loc(module.source), t!(LangDeclFirstHere)),
             );
             continue;
         }
@@ -273,7 +276,7 @@ fn collect_own_globals(
             diagnostics.push(Diagnostic::error(
                 module.source,
                 info.span,
-                format!("'{name}' is a built-in name and cannot be a global"),
+                t!(LangDeclGlobalBuiltin, name = name.as_str()),
             ));
         }
         let other = env.globals().get(&name).and_then(|decls| {
@@ -286,17 +289,13 @@ fn collect_own_globals(
                 Diagnostic::error(
                     module.source,
                     info.span,
-                    format!(
-                        "'{}' does not match the declaration of the same global in another \
-                         file ('{}'): declarations of one global must agree",
-                        info.describe(&name),
-                        other.describe(&name)
+                    t!(
+                        LangDeclGlobalMismatch,
+                        this = info.describe(&name),
+                        other = other.describe(&name)
                     ),
                 )
-                .with_note(
-                    other.span.loc(other.source),
-                    "the other declaration is here",
-                ),
+                .with_note(other.span.loc(other.source), t!(LangDeclOtherHere)),
             );
         }
         let ty = module.body.iter().find_map(|stmt| match &stmt.kind {
@@ -619,15 +618,36 @@ pub(crate) fn native_clash(
     native_kind: &str,
     native_class: &str,
 ) -> String {
-    format!(
-        "{kind} '{name}' in class {class} clashes with {native_kind} '{name}' of engine class \
-         {native_class}"
+    t!(
+        LangClassNativeClash,
+        kind = member_word(kind),
+        name = name,
+        class = class,
+        native_kind = member_word(native_kind),
+        native_class = native_class
     )
+}
+
+/// The kind of a class member (`field`, `constant`, `method`, `property`) in the process
+/// language.
+pub(crate) fn member_word(kind: &str) -> String {
+    match kind {
+        "field" => t!(LangMemberField),
+        "constant" => t!(LangMemberConstant),
+        "method" => t!(LangMemberMethod),
+        "property" => t!(LangMemberProperty),
+        other => other.to_owned(),
+    }
 }
 
 /// The error for a store that does not fit a lock (the same text at compile and run time).
 pub(crate) fn lock_error(found: &str, name: &str, lock: &str) -> String {
-    format!("cannot assign {found} to '{name}' (locked to {lock})")
+    t!(
+        LangLockCannotAssign,
+        found = found,
+        name = name,
+        lock = lock
+    )
 }
 
 struct Compiler<'e> {
@@ -664,6 +684,9 @@ struct Compiler<'e> {
     handlers: Vec<Rc<HandlerProto>>,
     /// See [`compile_watching`].
     watch: Option<NameWatch>,
+    /// The bare word being assigned to a choice property (`Move.type = hello`): the span of
+    /// the word and the property, so an undefined word says what the property accepts.
+    choice_word: Option<(Span, String)>,
 }
 
 impl Compiler<'_> {
@@ -682,7 +705,7 @@ impl Compiler<'_> {
         state.code.push(instr);
         if at == MAX_CODE && !self.too_deep {
             self.too_deep = true;
-            self.error(span, "function is too large to compile");
+            self.error(span, t!(LangLimitFunctionTooLarge));
         }
         at
     }
@@ -717,7 +740,7 @@ impl Compiler<'_> {
         match i32::try_from(offset) {
             Ok(o) => o,
             Err(_) => {
-                self.error(span, "function is too large to compile");
+                self.error(span, t!(LangLimitFunctionTooLarge));
                 0
             }
         }
@@ -767,7 +790,7 @@ impl Compiler<'_> {
     /// A count operand (`NewList`, `BuildString`, ...); reports absurdly large literals.
     fn count_operand(&mut self, n: usize, span: Span) -> u32 {
         u32::try_from(n).unwrap_or_else(|_| {
-            self.error(span, "literal has too many elements");
+            self.error(span, t!(LangLimitLiteralTooMany));
             0
         })
     }
@@ -819,7 +842,7 @@ impl Compiler<'_> {
         }
         if name == "nil" {
             if report {
-                self.error(ty.span, "a variable cannot be locked to nil");
+                self.error(ty.span, t!(LangLockNil));
             }
             return None;
         }
@@ -831,13 +854,13 @@ impl Compiler<'_> {
         let found = match module_var {
             // A name taken from another module is checked when the lock is used.
             Some((i, DeclKind::Class | DeclKind::FromImport)) => Ok(ClassBinding::Module(i)),
-            Some((_, DeclKind::Import)) => Err(format!("'{name}' is a module, not a class")),
-            Some(_) => Err(format!("'{name}' is not a class or a lockable type")),
+            Some((_, DeclKind::Import)) => Err(t!(LangClassParentModule, name = name.as_str())),
+            Some(_) => Err(t!(LangLockNotType, name = name.as_str())),
             None => match self.resolver.env().prelude_index(name) {
                 Some(i) if self.resolver.env().is_prelude_class(name) => {
                     Ok(ClassBinding::Prelude(i))
                 }
-                Some(_) => Err(format!("'{name}' is not a class or a lockable type")),
+                Some(_) => Err(t!(LangLockNotType, name = name.as_str())),
                 None => {
                     let mut candidates: Vec<String> = [
                         "int", "float", "bool", "string", "list", "map", "func", "any",
@@ -853,11 +876,17 @@ impl Compiler<'_> {
                             .filter(|v| v.kind == DeclKind::Class)
                             .map(|v| v.name.clone()),
                     );
-                    let hint =
-                        crate::resolver::suggest(name, candidates.iter().map(String::as_str))
-                            .map(|s| format!(" (did you mean '{s}'?)"))
-                            .unwrap_or_default();
-                    Err(format!("unknown type '{name}'{hint}"))
+                    Err(
+                        match crate::resolver::suggest(name, candidates.iter().map(String::as_str))
+                        {
+                            Some(s) => t!(
+                                LangLockUnknownTypeDidYouMean,
+                                name = name.as_str(),
+                                suggestion = s
+                            ),
+                            None => t!(LangLockUnknownType, name = name.as_str()),
+                        },
+                    )
                 }
             },
         };
@@ -884,9 +913,7 @@ impl Compiler<'_> {
             .collect::<Vec<_>>()
             .join(".");
         let [module, class] = ty.path.as_slice() else {
-            return Err(format!(
-                "type '{text}' is not supported: a qualified type has the form module.Class"
-            ));
+            return Err(t!(LangLockQualifiedUnsupported, text = text.as_str()));
         };
         match self.resolver.module.lookup(&module.name) {
             Some((var, v)) if matches!(v.kind, DeclKind::Import | DeclKind::FromImport) => {
@@ -898,8 +925,12 @@ impl Compiler<'_> {
                     },
                 }))
             }
-            Some(_) => Err(format!("'{}' is not an imported module", module.name)),
-            None => Err(format!("unknown module '{}' in type '{text}'", module.name)),
+            Some(_) => Err(t!(LangLockNotImported, name = module.name.as_str())),
+            None => Err(t!(
+                LangLockUnknownModule,
+                name = module.name.as_str(),
+                text = text.as_str()
+            )),
         }
     }
 
@@ -1038,10 +1069,7 @@ impl Compiler<'_> {
         }
         if self.depth >= MAX_NESTING {
             self.too_deep = true;
-            self.error(
-                span,
-                format!("expression or block is nested too deeply (limit {MAX_NESTING})"),
-            );
+            self.error(span, t!(LangLexNestedTooDeeply, limit = MAX_NESTING));
             return false;
         }
         self.depth += 1;
@@ -1119,7 +1147,7 @@ impl Compiler<'_> {
                     if no_name {
                         self.error(
                             name.span,
-                            format!("{0}() takes no arguments: write func {0}()", name.name),
+                            t!(LangCallbackTakesNoArgs, name = name.name.as_str()),
                         );
                     }
                 }
@@ -1153,10 +1181,7 @@ impl Compiler<'_> {
             } => self.compile_tween(object, property, values, span),
             StmtKind::Handler(handler) => {
                 if self.resolver.in_function() {
-                    self.error(
-                        span,
-                        "event handlers are only allowed at the top level of a file or in a class",
-                    );
+                    self.error(span, t!(LangParseHandlerMisplaced));
                 } else if let Some(proto) = self.compile_handler(handler, None) {
                     self.handlers.push(Rc::new(proto));
                 }
@@ -1210,7 +1235,7 @@ impl Compiler<'_> {
             }
             StmtKind::Return(value) => {
                 if !self.resolver.in_function() {
-                    self.error(span, "'return' outside a function");
+                    self.error(span, t!(LangFlowReturnOutside));
                     return;
                 }
                 // The value stays on the stack while the `finally` copies run.
@@ -1225,7 +1250,7 @@ impl Compiler<'_> {
             }
             StmtKind::Break => {
                 let Some(close) = self.state().loops.last().map(|l| l.close_slots.clone()) else {
-                    self.error(span, "'break' outside a loop");
+                    self.error(span, t!(LangFlowBreakOutside));
                     return;
                 };
                 let keep = self.tries_outside_loop();
@@ -1245,7 +1270,7 @@ impl Compiler<'_> {
                     .last()
                     .map(|l| (l.start, l.close_slots.clone()))
                 else {
-                    self.error(span, "'continue' outside a loop");
+                    self.error(span, t!(LangFlowContinueOutside));
                     return;
                 };
                 let keep = self.tries_outside_loop();
@@ -1285,17 +1310,32 @@ impl Compiler<'_> {
         if required <= given && given <= func.params.len() {
             return;
         }
-        let takes = match given {
-            0 => "no parameters".to_owned(),
-            1 => "one parameter".to_owned(),
-            n => format!("{n} parameters"),
-        };
         let header = sig.header();
-        let message = format!("{} takes {takes}: {header}", sig.name);
+        let message = match given {
+            0 => t!(
+                LangCallbackTakesNone,
+                name = sig.name.as_str(),
+                header = header
+            ),
+            1 => t!(
+                LangCallbackTakesOne,
+                name = sig.name.as_str(),
+                header = header
+            ),
+            n => t!(
+                LangCallbackTakesMany,
+                name = sig.name.as_str(),
+                count = n,
+                header = header
+            ),
+        };
         let hints = vec![format!(
-            "note: the engine calls {}({}) itself",
-            sig.name,
-            sig.params.join(", ")
+            "note: {}",
+            t!(
+                LangCallbackNote,
+                name = sig.name.as_str(),
+                params = sig.params.join(", ")
+            )
         )];
         let span = func
             .params
@@ -1344,7 +1384,11 @@ impl Compiler<'_> {
         };
         self.warn(
             expr.span,
-            format!("{key} is a function; did you mean {call}?"),
+            t!(
+                LangWarnFunctionValue,
+                name = key.as_str(),
+                call = call.as_str()
+            ),
         );
     }
 
@@ -1413,7 +1457,7 @@ impl Compiler<'_> {
         if vars.len() == 2 && vars[0].name == vars[1].name {
             self.error(
                 vars[1].span,
-                format!("duplicate loop variable '{}'", vars[1].name),
+                t!(LangFlowDuplicateLoopVar, name = vars[1].name.as_str()),
             );
             return;
         }
@@ -1501,9 +1545,7 @@ impl Compiler<'_> {
         if !is_identifier(&name) {
             self.error(
                 path_span,
-                format!(
-                    "'{name}' cannot be used as a name for this module; write: import \"{path}\" as <name>"
-                ),
+                t!(LangImportBadName, name = name.as_str(), path = path),
             );
             return;
         }
@@ -1527,10 +1569,7 @@ impl Compiler<'_> {
             if name.name.starts_with('_') {
                 self.error(
                     name.span,
-                    format!(
-                        "cannot import '{}': names starting with '_' are private to their module",
-                        name.name
-                    ),
+                    t!(LangImportPrivateName, name = name.name.as_str()),
                 );
                 continue;
             }
@@ -1731,8 +1770,7 @@ impl Compiler<'_> {
                 if values.len() < 2 {
                     return self.error_hints(
                         span,
-                        "a smooth change needs the new value and the time in seconds: \
-                         object.property.smooth = value, seconds",
+                        t!(LangParseSmoothNeedsValues),
                         crate::docs::smooth_hints(),
                     );
                 }
@@ -1752,11 +1790,7 @@ impl Compiler<'_> {
             for pair in values.windows(2) {
                 if pair[1].span.line > pair[0].span.end_line && pair[1].span.col <= target.span.col
                 {
-                    self.warn(
-                        pair[1].span,
-                        "the value list continues on the next line because this line ends \
-                         with ','; remove the trailing ',' if this is a new statement",
-                    );
+                    self.warn(pair[1].span, t!(LangWarnValueListContinues));
                     break;
                 }
             }
@@ -1770,7 +1804,9 @@ impl Compiler<'_> {
         }
         if targets.len() == 1 && values.len() == 1 {
             // The right-hand side is evaluated first, then the target's object and index.
+            self.choice_word = self.choice_word_of(&targets[0], &values[0]);
             self.compile_expr(&values[0]);
+            self.choice_word = None;
             self.store_target(&targets[0], Some(&values[0]));
             return;
         }
@@ -1800,6 +1836,18 @@ impl Compiler<'_> {
             self.emit(Instr::GetLocal(slot), target.span);
             self.store_target(target, Some(value));
         }
+    }
+
+    /// `Move.type = hello`: the value is one bare word and the property takes choice words
+    /// ([`HostInfo::choice_hints`]).
+    fn choice_word_of(&self, target: &Expr, value: &Expr) -> Option<(Span, String)> {
+        let (ExprKind::Field { name, .. }, ExprKind::Name(_)) = (&target.kind, &value.kind) else {
+            return None;
+        };
+        let host = self.resolver.env().host();
+        host.choice_hints
+            .contains_key(&name.name)
+            .then(|| (value.span, name.name.clone()))
     }
 
     /// True if `target` is a name of a locked variable that already exists.
@@ -1846,6 +1894,9 @@ impl Compiler<'_> {
                 }
             }
             ExprKind::Index { object, index } => {
+                if self.reject_object_index_store(target.span, object) {
+                    return;
+                }
                 self.compile_expr(object);
                 self.compile_expr(index);
                 self.emit(Instr::SetIndex, target.span);
@@ -1932,10 +1983,11 @@ impl Compiler<'_> {
                 if !range.contains(v) {
                     problems.push((
                         item.span,
-                        format!(
-                            "{} is out of range for {what} ({})",
-                            crate::value::format_float(v).trim_end_matches(".0"),
-                            range.describe()
+                        t!(
+                            LangRangeOutOfRange,
+                            value = crate::value::format_float(v).trim_end_matches(".0"),
+                            what = what,
+                            range = range.describe()
                         ),
                     ));
                 }
@@ -2036,9 +2088,11 @@ impl Compiler<'_> {
         let docs = &self.resolver.env().host().docs;
         if let Some(doc) = docs.mistake(module, &name.name) {
             // `math.pow` → `a ** b`.
-            let message = format!(
-                "module '{module}' has no member '{}' ({})",
-                name.name, doc.summary
+            let message = t!(
+                LangModuleNoMemberSummary,
+                path = module,
+                name = name.name.as_str(),
+                summary = doc.summary_text()
             );
             self.error_hints(name.span, message, crate::docs::mistake_hints(doc));
             return;
@@ -2049,10 +2103,6 @@ impl Compiler<'_> {
                 docs.get(&key(c))
                     .is_some_and(|d| d.aliases.contains(&name.name.as_str()))
             });
-        let hint = close
-            .first()
-            .map(|s| format!(" (did you mean '{s}'?)"))
-            .unwrap_or_default();
         let found: Vec<&crate::docs::Doc> =
             close.iter().filter_map(|c| docs.get(&key(c))).collect();
         let hints = if found.is_empty() {
@@ -2060,7 +2110,15 @@ impl Compiler<'_> {
         } else {
             crate::docs::suggestion_hints(&found)
         };
-        let message = format!("module '{module}' has no member '{}'{hint}", name.name);
+        let message = match close.first() {
+            Some(s) => t!(
+                LangModuleNoMemberDidYouMean,
+                path = module,
+                name = name.name.as_str(),
+                suggestion = s
+            ),
+            None => t!(LangModuleNoMember, path = module, name = name.name.as_str()),
+        };
         self.error_hints(name.span, message, hints);
     }
 
@@ -2077,9 +2135,11 @@ impl Compiler<'_> {
         if !self.means_prelude(module) {
             return;
         }
-        let message = format!(
-            "module '{module}' has no member '{}' ({})",
-            name.name, doc.summary
+        let message = t!(
+            LangModuleNoMemberSummary,
+            path = module,
+            name = name.name.as_str(),
+            summary = doc.summary_text()
         );
         self.error_hints(name.span, message, crate::docs::mistake_hints(doc));
     }
@@ -2216,7 +2276,7 @@ impl Compiler<'_> {
                 crate::docs::suggestion_hints(&shown)
             }
         };
-        self.error_hints(span, format!("'{name}' is a module, not a function"), hints);
+        self.error_hints(span, t!(LangCallModuleNotFunction, name = name), hints);
         true
     }
 
@@ -2249,10 +2309,20 @@ impl Compiler<'_> {
         let fields = &ctx.fields;
         match fields.get(&name.name) {
             None => {
-                let hint = crate::resolver::suggest(&name.name, fields.keys().map(String::as_str))
-                    .map(|s| format!(" (did you mean '{s}'?)"))
-                    .unwrap_or_default();
-                let message = format!("{} has no field '{}'{hint}", ctx.name, name.name);
+                let message =
+                    match crate::resolver::suggest(&name.name, fields.keys().map(String::as_str)) {
+                        Some(s) => t!(
+                            LangWarnNoFieldDidYouMean,
+                            class = ctx.name.as_str(),
+                            name = name.name.as_str(),
+                            suggestion = s
+                        ),
+                        None => t!(
+                            LangWarnNoField,
+                            class = ctx.name.as_str(),
+                            name = name.name.as_str()
+                        ),
+                    };
                 self.warn(name.span, message);
             }
             Some(Some(ty)) => {
@@ -2313,21 +2383,15 @@ impl Compiler<'_> {
             .as_ref()
             .and_then(|c| c.members.get(name))
             .copied();
-        if self.resolver.env().prelude_index(name).is_some() {
+        let member_word = member.is_some() && self.resolver.env().is_member_word(name);
+        if self.resolver.env().prelude_index(name).is_some() && !member_word {
             // A module variable or a global of that name hides the built-in: store there.
             if self.resolver.module.lookup(name).is_some() || self.resolver.is_global(name) {
                 return false;
             }
             let message = match member {
-                Some(_) => format!(
-                    "'{name}' is a built-in name, so it does not mean self.{name} here: write \
-                     self.{name} = ... to set the property, or var {name} = ... for a new \
-                     variable"
-                ),
-                None => format!(
-                    "cannot assign to the built-in name '{name}' inside a method: write \
-                     var {name} = ... for a new variable"
-                ),
+                Some(_) => t!(LangAssignBuiltinMember, name = name),
+                None => t!(LangAssignBuiltin, name = name),
             };
             self.error(span, message);
             return true;
@@ -2343,13 +2407,11 @@ impl Compiler<'_> {
             .and_then(|m| m.get(name))
             .map_or(class, String::as_str);
         let problem = match kind {
-            k if k.is_method() => Some(format!(
-                "cannot assign to '{name}': it is a method of {owner}"
-            )),
-            k if k.is_constant() => Some(format!("cannot assign to constant '{name}'")),
-            MemberKind::Property { settable: false } => Some(format!(
-                "cannot assign to '{name}': it is a read-only property of {class}"
-            )),
+            k if k.is_method() => Some(t!(LangAssignMethod, name = name, owner = owner)),
+            k if k.is_constant() => Some(t!(LangAssignConst, name = name)),
+            MemberKind::Property { settable: false } => {
+                Some(t!(LangAssignReadOnlyProperty, name = name, class = class))
+            }
             _ => None,
         };
         if let Some(message) = problem {
@@ -2389,10 +2451,7 @@ impl Compiler<'_> {
 
     fn compile_compound_assign(&mut self, target: &Expr, op: BinaryOp, value: &Expr, span: Span) {
         if self.implicit_self_smooth(target).is_some() {
-            return self.error(
-                target.span,
-                "a smooth change is written with '=': object.property.smooth = value, seconds",
-            );
+            return self.error(target.span, t!(LangParseSmoothAssign));
         }
         match &target.kind {
             ExprKind::Global(name) => {
@@ -2413,6 +2472,9 @@ impl Compiler<'_> {
             }
             // The object and the index are evaluated once (§7.1) and kept in temporaries.
             ExprKind::Index { object, index } => {
+                if self.reject_object_index_store(target.span, object) {
+                    return;
+                }
                 let (Some(t_obj), Some(t_idx)) = (self.temp(0, span), self.temp(1, span)) else {
                     return;
                 };
@@ -2514,10 +2576,7 @@ impl Compiler<'_> {
             self.check(result, func.span);
         }
         if func.params.len() > MAX_ARGS {
-            self.error(
-                func.span,
-                format!("a function can have at most {MAX_ARGS} parameters"),
-            );
+            self.error(func.span, t!(LangLimitParams, max = MAX_ARGS));
         }
         let mut required: u16 = 0;
         let mut seen_default = false;
@@ -2533,7 +2592,7 @@ impl Compiler<'_> {
                 Err(_) => {
                     self.error(
                         param.name.span,
-                        format!("duplicate parameter '{}'", param.name.name),
+                        t!(LangDeclDuplicateParam, name = param.name.name.as_str()),
                     );
                     slots.push(0);
                 }
@@ -2544,10 +2603,7 @@ impl Compiler<'_> {
             } else if seen_default {
                 self.error(
                     param.name.span,
-                    format!(
-                        "parameter '{}' needs a default value because an earlier parameter has one",
-                        param.name.name
-                    ),
+                    t!(LangDeclParamNeedsDefault, name = param.name.name.as_str()),
                 );
             } else {
                 required = required.saturating_add(1);
@@ -2627,9 +2683,10 @@ impl Compiler<'_> {
                 let clash = inherited.iter().find(|(f, _, _)| *f == field.name);
                 // A duplicate in this class body was reported already.
                 if let Some((_, owner, _)) = clash.filter(|_| reported.insert(&field.name)) {
-                    let message = format!(
-                        "field '{}' is already declared in class {owner}",
-                        field.name
+                    let message = t!(
+                        LangDeclFieldInParent,
+                        name = field.name.as_str(),
+                        owner = owner.as_str()
                     );
                     self.error(field.span, message);
                 }
@@ -2769,10 +2826,11 @@ impl Compiler<'_> {
                 if let Some((head, _)) = name.name.split_once('.') {
                     errors.push((
                         name.span,
-                        format!(
-                            "cannot set '{}' in the class body: '{head}' is not a property of \
-                             class {}",
-                            name.name, class.name.name
+                        t!(
+                            LangClassBodyNotProperty,
+                            name = name.name.as_str(),
+                            head = head,
+                            class = class.name.name.as_str()
                         ),
                     ));
                 }
@@ -2787,20 +2845,20 @@ impl Compiler<'_> {
                 .handler_events
                 .iter()
                 .any(|e| e.name == name.name);
-            let what = match members.get(&name.name) {
+            let message = match members.get(&name.name) {
                 Some(k) if k.is_method() && event => continue,
-                Some(k) if k.is_method() => "a method",
-                Some(k) if k.is_constant() => "a constant",
-                Some(MemberKind::Property { settable: false }) => "a read-only property",
+                Some(k) if k.is_method() => {
+                    t!(LangClassBodyIsMethod, name = name.name.as_str())
+                }
+                Some(k) if k.is_constant() => {
+                    t!(LangClassBodyIsConstant, name = name.name.as_str())
+                }
+                Some(MemberKind::Property { settable: false }) => {
+                    t!(LangClassBodyIsReadOnly, name = name.name.as_str())
+                }
                 _ => continue,
             };
-            errors.push((
-                name.span,
-                format!(
-                    "cannot set '{}' in the class body: it is {what} of the class",
-                    name.name
-                ),
-            ));
+            errors.push((name.span, message));
         }
         for (span, message) in errors {
             self.error(span, message);
@@ -2823,9 +2881,10 @@ impl Compiler<'_> {
                 ClassMember::Handler(_) => continue,
             };
             if !seen.insert(name.name.as_str()) {
-                let message = format!(
-                    "'{}' is already declared in class {}",
-                    name.name, class.name.name
+                let message = t!(
+                    LangDeclAlreadyInClass,
+                    name = name.name.as_str(),
+                    class = class.name.name.as_str()
                 );
                 self.error(name.span, message);
             }
@@ -2905,7 +2964,7 @@ impl Compiler<'_> {
         let pname = &parent.path[0].name;
         let span = parent.span;
         if pname == name {
-            self.error(span, format!("class {name} cannot extend itself"));
+            self.error(span, t!(LangClassExtendItself, name = name.as_str()));
             self.emit(Instr::Nil, span);
             return;
         }
@@ -2920,8 +2979,10 @@ impl Compiler<'_> {
                 if (declared.line, declared.col) > (class.name.span.line, class.name.span.col) {
                     self.error(
                         span,
-                        format!(
-                            "class {pname} must be declared before class {name}, which extends it"
+                        t!(
+                            LangClassParentLater,
+                            parent = pname.as_str(),
+                            name = name.as_str()
                         ),
                     );
                 }
@@ -2932,11 +2993,11 @@ impl Compiler<'_> {
                 self.emit(Instr::GetModule(i), span);
             }
             Some((_, DeclKind::Import, _)) => {
-                self.error(span, format!("'{pname}' is a module, not a class"));
+                self.error(span, t!(LangClassParentModule, name = pname.as_str()));
                 self.emit(Instr::Nil, span);
             }
             Some(_) => {
-                self.error(span, format!("'{pname}' is not a class"));
+                self.error(span, t!(LangClassParentNotClass, name = pname.as_str()));
                 self.emit(Instr::Nil, span);
             }
             None => {
@@ -2948,7 +3009,7 @@ impl Compiler<'_> {
                     }
                 }
                 if env.prelude_index(pname).is_some() {
-                    self.error(span, format!("'{pname}' is not a class"));
+                    self.error(span, t!(LangClassParentNotClass, name = pname.as_str()));
                 } else {
                     self.compile_name(pname, span);
                 }
@@ -3035,7 +3096,7 @@ impl Compiler<'_> {
                 false
             }
             _ => {
-                self.error(span, "'self' can only be used inside a method");
+                self.error(span, t!(LangSelfOutsideMethod));
                 false
             }
         }
@@ -3044,14 +3105,11 @@ impl Compiler<'_> {
     /// Pushes `self` for `super.name`; returns the module variable of the enclosing class.
     fn compile_super_self(&mut self, span: Span) -> Option<u32> {
         let Some(ctx) = &self.class_ctx else {
-            self.error(span, "'super' can only be used inside a method");
+            self.error(span, t!(LangSuperOutsideMethod));
             return None;
         };
         if !ctx.has_parent {
-            let message = format!(
-                "'super' used in class {}, which does not extend another class",
-                ctx.name
-            );
+            let message = t!(LangSuperNoParent, name = ctx.name.as_str());
             self.error(span, message);
             return None;
         }
@@ -3166,7 +3224,11 @@ impl Compiler<'_> {
                 let docs = &self.resolver.env().host().docs;
                 if let Some(doc) = docs.mistake("name", name) {
                     // `True` → `true`, `null` → `nil`, `toString(5)` → `str(5)`.
-                    let message = format!("undefined name '{name}' ({})", doc.summary);
+                    let message = t!(
+                        LangNameUndefinedSummary,
+                        name = name,
+                        summary = doc.summary_text()
+                    );
                     self.error_hints(span, message, crate::docs::mistake_hints(doc));
                     return false;
                 }
@@ -3180,9 +3242,17 @@ impl Compiler<'_> {
                     // `round` → `math.round`, `randint` → `random.int`, `rgb` → `'RGB'`.
                     Some(doc) => (
                         if member.is_some() {
-                            format!("undefined name '{name}' (did you mean {}?)", doc.name)
+                            t!(
+                                LangNameUndefinedDidYouMeanMember,
+                                name = name,
+                                suggestion = doc.name
+                            )
                         } else {
-                            format!("undefined name '{name}' (did you mean '{}'?)", doc.name)
+                            t!(
+                                LangNameUndefinedDidYouMean,
+                                name = name,
+                                suggestion = doc.name
+                            )
                         },
                         crate::docs::suggestion_hints(&[doc]),
                     ),
@@ -3195,13 +3265,20 @@ impl Compiler<'_> {
                                 .map(|d| crate::docs::suggestion_hints(&[d]))
                                 .unwrap_or_default();
                             (
-                                format!("undefined name '{name}' (did you mean '{s}'?)"),
+                                t!(LangNameUndefinedDidYouMean, name = name, suggestion = s),
                                 hints,
                             )
                         }
-                        None => (format!("undefined name '{name}'"), Vec::new()),
+                        None => (t!(LangNameUndefined, name = name), Vec::new()),
                     },
                 };
+                let mut hints = hints;
+                if let Some((word, prop)) = &self.choice_word {
+                    if *word == span {
+                        let host = self.resolver.env().host();
+                        hints.extend(host.choice_hints.get(prop).cloned().unwrap_or_default());
+                    }
+                }
                 self.error_hints(span, message, hints);
                 false
             }
@@ -3258,7 +3335,8 @@ impl Compiler<'_> {
     /// only after locals were looked up.
     fn self_member(&self, name: &str) -> Option<MemberKind> {
         let kind = *self.class_ctx.as_ref()?.members.get(name)?;
-        if name == "self" || self.resolver.env().prelude_index(name).is_some() {
+        let env = self.resolver.env();
+        if name == "self" || env.prelude_index(name).is_some() && !env.is_member_word(name) {
             return None;
         }
         Some(kind)
@@ -3277,22 +3355,18 @@ impl Compiler<'_> {
             return;
         };
         let class = ctx.name.clone();
-        let what = match kind {
-            MemberKind::Method if member_base => return,
-            MemberKind::Method => "method",
-            MemberKind::Field => "field",
-            _ => return,
-        };
+        if matches!(kind, MemberKind::Method) && member_base {
+            return;
+        }
         if name == "self" {
             return;
         }
-        self.warn(
-            span,
-            format!(
-                "'{name}' here is the built-in {name}, not the {what} {class}.{name}: write \
-                 self.{name} to use the {what}"
-            ),
-        );
+        let message = match kind {
+            MemberKind::Method => t!(LangWarnHiddenMethod, name = name, class = class.as_str()),
+            MemberKind::Field => t!(LangWarnHiddenField, name = name, class = class.as_str()),
+            _ => return,
+        };
+        self.warn(span, message);
     }
 
     /// True if a bare `name` here is a member of `self` (no local has that name).
@@ -3341,6 +3415,76 @@ impl Compiler<'_> {
         self.resolver.env().is_sound_name(name) || self.project.sounds.contains(name)
     }
 
+    /// `Enemy[2]` on a bare known object name (docs/m15.1.md §3): the host's object-index call
+    /// (`find.objectAt("Enemy", 2)`), which says how many objects there are when the index
+    /// is out of range. Only where a bare `Enemy` would mean the object, so a local list
+    /// named `Enemy` still indexes the list. Returns false when it is not that case.
+    fn compile_object_index(&mut self, object: &Expr, index: &Expr, span: Span) -> bool {
+        let Some((prelude, member)) = self.object_index_target(object) else {
+            return false;
+        };
+        let ExprKind::Name(name) = &object.kind else {
+            return false;
+        };
+        self.note_name(name, object.span, NameMeaning::Object);
+        self.emit(Instr::GetPrelude(prelude), object.span);
+        let k = self.string_constant(&member);
+        self.emit(Instr::GetField(k), object.span);
+        let n = self.string_constant(name);
+        self.emit(Instr::Const(n), object.span);
+        self.compile_expr(index);
+        self.emit(Instr::Call(2), span);
+        true
+    }
+
+    /// `Enemy[0] = 5`: an error (the index form names an object, it is not a list slot).
+    /// Returns true when it reported one.
+    fn reject_object_index_store(&mut self, span: Span, object: &Expr) -> bool {
+        if self.object_index_target(object).is_none() {
+            return false;
+        }
+        let ExprKind::Name(name) = &object.kind else {
+            return false;
+        };
+        self.error_hints(
+            span,
+            t!(LangAssignObjectIndex, name = name.as_str()),
+            vec![
+                format!(
+                    "note: {}",
+                    t!(LangAssignObjectIndexNote1, name = name.as_str())
+                ),
+                format!(
+                    "note: {}",
+                    t!(LangAssignObjectIndexNote2, name = name.as_str())
+                ),
+            ],
+        );
+        true
+    }
+
+    /// When `object` is a bare name that means an object here and the host has an object-index
+    /// call: that call's module (prelude index) and member.
+    fn object_index_target(&mut self, object: &Expr) -> Option<(u32, String)> {
+        let ExprKind::Name(name) = &object.kind else {
+            return None;
+        };
+        let (module, member) = self.resolver.env().host().object_index_call.clone()?;
+        let prelude = self.resolver.env().prelude_index(&module)?;
+        if !matches!(self.resolver.resolve_local(name), Ok(None))
+            || self.self_member(name).is_some()
+        {
+            return None;
+        }
+        let means_object = match self.resolver.resolve_read(name) {
+            Ok(None) => self.is_object(name),
+            Ok(Some(Binding::Module(i))) => self.is_class_and_object(name, i),
+            Ok(Some(Binding::Prelude(_))) => self.is_engine_class_and_object(name),
+            _ => false,
+        };
+        means_object.then_some((prelude, member))
+    }
+
     /// The run-time lookup of the object named `name`; warns when a sound has the same
     /// name (engine-api.md §2.4).
     fn emit_object_name(&mut self, name: &str, span: Span) -> bool {
@@ -3354,9 +3498,10 @@ impl Compiler<'_> {
                 .unwrap_or_else(|| "audio".to_owned());
             self.warn(
                 span,
-                format!(
-                    "'{name}' is both an object and a sound; this means the object — write \
-                     {module}.{name} for the sound"
+                t!(
+                    LangWarnObjectAndSound,
+                    name = name,
+                    module = module.as_str()
                 ),
             );
         }
@@ -3468,10 +3613,7 @@ impl Compiler<'_> {
                     return;
                 }
                 if args.len() > MAX_ARGS {
-                    self.error(
-                        span,
-                        format!("a call can pass at most {MAX_ARGS} arguments"),
-                    );
+                    self.error(span, t!(LangCallTooManyArgs, max = MAX_ARGS));
                     return;
                 }
                 // `obj.name(args)` calls the method directly, without a bound method value.
@@ -3565,6 +3707,9 @@ impl Compiler<'_> {
                 self.emit(Instr::NewMap(n), span);
             }
             ExprKind::Index { object, index } => {
+                if self.compile_object_index(object, index, span) {
+                    return;
+                }
                 self.compile_expr(object);
                 self.compile_expr(index);
                 self.emit(Instr::GetIndex, span);
@@ -3639,7 +3784,7 @@ impl Compiler<'_> {
             return Some(r);
         }
         let Ok(r) = u32::try_from(self.globals.len()) else {
-            self.error(span, "too many global variables in one module");
+            self.error(span, t!(LangLimitGlobals));
             return None;
         };
         self.globals.push(GlobalProto {
@@ -3680,7 +3825,7 @@ impl Compiler<'_> {
     fn store_global(&mut self, name: &str, span: Span, value: Option<&Expr>) {
         let (is_const, lock) = self.global_traits(name);
         if is_const {
-            return self.error(span, format!("cannot assign to constant '{name}'"));
+            return self.error(span, t!(LangAssignConst, name = name));
         }
         if let (Some(lock), Some(value)) = (lock, value) {
             self.static_check_only(name, &lock, value);
@@ -3695,16 +3840,15 @@ impl Compiler<'_> {
         if self.resolver.is_global(&name.name) {
             return true;
         }
-        let hint = crate::resolver::suggest(&name.name, self.resolver.global_names())
-            .map(|s| format!(" (did you mean '{s}'?)"))
-            .unwrap_or_default();
-        self.error(
-            name.span,
-            format!(
-                "there is no global '{}': no file declares it with 'global {}'{hint}",
-                name.name, name.name
+        let message = match crate::resolver::suggest(&name.name, self.resolver.global_names()) {
+            Some(s) => t!(
+                LangGlobalUndeclaredDidYouMean,
+                name = name.name.as_str(),
+                suggestion = s
             ),
-        );
+            None => t!(LangGlobalUndeclared, name = name.name.as_str()),
+        };
+        self.error(name.span, message);
         false
     }
 
@@ -3735,7 +3879,7 @@ impl Compiler<'_> {
     ) {
         // `depth` is 1 for a statement at the top level of the file (not in a block).
         if self.depth != 1 || self.resolver.in_function() {
-            return self.error(span, "'global' is only allowed at the top level of a file");
+            return self.error(span, t!(LangParseTopLevelOnly, what = "global"));
         }
         if self
             .own_globals
@@ -3756,7 +3900,7 @@ impl Compiler<'_> {
             });
         }
         let Ok(r16) = u16::try_from(r) else {
-            return self.error(span, "too many global variables in one module");
+            return self.error(span, t!(LangLimitGlobals));
         };
         let at = self.emit(Instr::GlobalInit(r16, 0), span);
         match value {
@@ -3780,8 +3924,7 @@ impl Compiler<'_> {
         let Some((seconds, targets)) = values.split_last().filter(|(_, t)| !t.is_empty()) else {
             return self.error_hints(
                 span,
-                "a smooth change needs the new value and the time in seconds: \
-                 object.property.smooth = value, seconds",
+                t!(LangParseSmoothNeedsValues),
                 crate::docs::smooth_hints(),
             );
         };
@@ -3828,14 +3971,8 @@ impl Compiler<'_> {
             None => {
                 let suggestion =
                     crate::resolver::suggest(event_name, candidates.iter().map(String::as_str));
-                let hint = if candidates.is_empty() {
-                    " (event handlers need the game engine)".to_owned()
-                } else {
-                    suggestion
-                        .as_ref()
-                        .map(|s| format!(" (did you mean '{s}'?)"))
-                        .unwrap_or_default()
-                };
+                let no_events = candidates.is_empty();
+                let did_you_mean = suggestion.clone();
                 if let Some(s) = suggestion {
                     doc_event = s;
                 }
@@ -3849,29 +3986,51 @@ impl Compiler<'_> {
                     .mistake("handler", event_name);
                 match habit {
                     Some(doc) => {
-                        let message = format!("unknown event '{event_name}' ({})", doc.summary);
+                        let message = t!(
+                            LangEventUnknownSummary,
+                            name = event_name.as_str(),
+                            summary = doc.summary_text()
+                        );
                         let hints = crate::docs::mistake_hints(doc);
                         self.error_hints(handler.event.span, message, hints);
                         return None;
                     }
-                    None => Some(format!("unknown event '{event_name}'{hint}")),
+                    None if no_events => {
+                        Some(t!(LangEventUnknownNeedEngine, name = event_name.as_str()))
+                    }
+                    None => Some(match did_you_mean {
+                        Some(s) => t!(
+                            LangEventUnknownDidYouMean,
+                            name = event_name.as_str(),
+                            suggestion = s
+                        ),
+                        None => t!(LangEventUnknown, name = event_name.as_str()),
+                    }),
                 }
             }
             Some(e) if handler.by_class && !e.by_class => {
-                Some(format!("the event '{event_name}' has no '.class' form"))
+                Some(t!(LangEventNoClassForm, name = event_name.as_str()))
             }
-            Some(e) if e.max_filters == 0 && n > 0 => Some(format!(
-                "{event_name}() takes no name: write func {event_name}()"
-            )),
+            Some(e) if e.max_filters == 0 && n > 0 => {
+                Some(t!(LangEventTakesNoName, name = event_name.as_str()))
+            }
             Some(e) if n < usize::from(e.min_filters) || n > usize::from(e.max_filters) => {
-                let expected = if e.min_filters == e.max_filters {
-                    format!("{}", e.min_filters)
+                Some(if e.min_filters == e.max_filters {
+                    t!(
+                        LangEventTakesNames,
+                        name = event_name.as_str(),
+                        count = e.min_filters,
+                        found = n
+                    )
                 } else {
-                    format!("{} to {}", e.min_filters, e.max_filters)
-                };
-                Some(format!(
-                    "the event '{event_name}' takes {expected} name(s) in quotes, found {n}"
-                ))
+                    t!(
+                        LangEventTakesNamesRange,
+                        name = event_name.as_str(),
+                        min = e.min_filters,
+                        max = e.max_filters,
+                        found = n
+                    )
+                })
             }
             Some(_) => None,
         };
@@ -3933,12 +4092,10 @@ impl Compiler<'_> {
                 best = Some((d, candidate));
             }
         }
-        let hint = best
-            .map(|(_, s)| format!("; did you mean '{s}'?"))
-            .unwrap_or_default();
-        let message = format!(
-            "no object named '{name}' is known; check the name (names are case-sensitive){hint}"
-        );
+        let message = match best {
+            Some((_, s)) => t!(LangWarnNoObjectDidYouMean, name = name, suggestion = s),
+            None => t!(LangWarnNoObject, name = name),
+        };
         self.warn(span, message);
     }
 
@@ -3966,10 +4123,7 @@ impl Compiler<'_> {
             "physics_update" => "physicsUpdate",
             _ => return,
         };
-        self.warn(
-            span,
-            format!("'{name}' was renamed to '{new}': this method is not called automatically"),
-        );
+        self.warn(span, t!(LangWarnRenamedMethod, name = name, new = new));
     }
 
     /// A statement that is only a member access or a name (engine-api.md §20 L12): a call
@@ -3988,13 +4142,8 @@ impl Compiler<'_> {
 
     /// The error for a statement whose value the compiler knows is not callable.
     fn known_non_action(&mut self, callee: &Expr, text: &str) -> Option<String> {
-        let value = || format!("this line does nothing: '{text}' is a value, not an action");
-        let class = |name: &str| {
-            format!(
-                "this line does nothing: '{name}' is a class, not an action (write \
-                 create.class.{name}(...) to make an object)"
-            )
-        };
+        let value = || t!(LangActionNothingValue, name = text);
+        let class = |name: &str| t!(LangActionNothingClassCreate, name = name);
         let not_callable = |lock: &LockType| !matches!(lock, LockType::Func | LockType::Any);
         match &callee.kind {
             ExprKind::Name(name) if self.is_self_member_name(name) => {
@@ -4587,6 +4736,62 @@ mod tests {
         assert_eq!(m.module_vars, vec!["P", "draw"]);
         let draw = m.functions.iter().find(|f| f.name == "draw").unwrap();
         assert_eq!(draw.code[0], Instr::GetPrelude(1));
+    }
+
+    #[test]
+    fn member_words_are_hidden_by_members() {
+        // `fixed` is both an engine constant and a property: inside the class it is the
+        // property (docs/m15.1.md §8); `type` stays the built-in.
+        let mut host = crate::resolver::HostInfo {
+            default_base: Some("Thing".to_owned()),
+            member_words: ["fixed".to_owned()].into_iter().collect(),
+            ..Default::default()
+        };
+        host.native_classes.insert(
+            "Thing".to_owned(),
+            crate::resolver::NativeClassInfo {
+                name: "Thing".to_owned(),
+                properties: vec![("fixed".to_owned(), true), ("type".to_owned(), true)],
+                ..Default::default()
+            },
+        );
+        let env = CompileEnv::new(["Thing", "fixed", "type"])
+            .with_class("Thing")
+            .with_host(Rc::new(host));
+        let module = parse(
+            SourceId(0),
+            "class P
+  func m()
+    fixed = true
+    return fixed
+  end
+end
+print_me = fixed",
+        )
+        .unwrap();
+        let m = compile(&module, &env).unwrap();
+        assert!(!m.functions.is_empty());
+        for f in &m.functions {
+            assert!(
+                !f.code.iter().any(|i| matches!(i, Instr::GetPrelude(1))),
+                "{}: {:?}",
+                f.name,
+                f.code
+            );
+        }
+        // Outside a class it is the constant.
+        assert!(m.main.code.contains(&Instr::GetPrelude(1)));
+        // A built-in that is not a member word still cannot be assigned in a method.
+        let module = parse(
+            SourceId(0),
+            "class P
+  func m()
+    type = 1
+  end
+end",
+        )
+        .unwrap();
+        assert!(compile(&module, &env).is_err());
     }
 
     #[test]

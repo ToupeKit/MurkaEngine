@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
+use murka_i18n::t;
 use murka_lang::lexer::{is_ident_continue, is_ident_start};
 use murka_lang::token::keyword;
 
@@ -46,25 +47,19 @@ pub(crate) fn name_problem(name: &str, module_names: &[String]) -> Option<String
         .is_some_and(|c| c.is_ascii() && is_ident_start(c))
         && chars.all(|c| c.is_ascii() && is_ident_continue(c));
     if name.is_empty() {
-        return Some("the name is empty".to_owned());
+        return Some(t!(SceneNameEmpty));
     }
     if !ident {
-        return Some(format!(
-            "'{name}' is not a plain name: use letters, digits and _ (no spaces), starting \
-             with a letter"
-        ));
+        return Some(t!(SceneNameNotPlain, name = name));
     }
     if keyword(name).is_some() {
-        return Some(format!("'{name}' is a MurkaPL keyword"));
+        return Some(t!(SceneNameKeyword, name = name));
     }
     if builtins().iter().any(|b| b == name) {
-        return Some(format!("'{name}' is a built-in name of the engine"));
+        return Some(t!(SceneNameBuiltin, name = name));
     }
     if module_names.iter().any(|m| m == name) {
-        return Some(format!(
-            "'{name}' is a variable, function, class or import of the scene script, which \
-             would hide the object"
-        ));
+        return Some(t!(SceneNameHides, name = name));
     }
     None
 }

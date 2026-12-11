@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Only the window: everything inside is Compose (Material 3 Expressive, ui/theme). -->
-    <style name="Theme.Murka.Editor" parent="android:Theme.Material.Light.NoActionBar">
+    <!--
+        Only the window: everything inside is Compose (Material 3 Expressive, ui/theme).
+        The parent is an AppCompat theme because MainActivity is an AppCompatActivity (per-app
+        languages, docs/m15.1.md §10.1); AppCompatActivity refuses any other theme.
+    -->
+    <style name="Theme.Murka.Editor" parent="Theme.AppCompat.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
     </style>
 

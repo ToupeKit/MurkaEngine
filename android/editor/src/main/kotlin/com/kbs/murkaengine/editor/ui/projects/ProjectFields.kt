@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -48,7 +49,7 @@ fun packageMessage(id: String, result: PackageName.Result): String? {
             PackageName.Problem.EmptyPart -> stringResource(R.string.package_error_empty_part, shown)
             is PackageName.Problem.BadChar -> stringResource(R.string.package_error_bad_char, shown, p.char)
             is PackageName.Problem.BadStart -> stringResource(R.string.package_error_bad_start, shown, p.part)
-            is PackageName.Problem.TooLong -> stringResource(R.string.package_error_too_long, shown, p.length, PackageName.MAX_LENGTH)
+            is PackageName.Problem.TooLong -> pluralStringResource(R.plurals.package_error_too_long, p.length, shown, p.length, PackageName.MAX_LENGTH)
         }
     }
     return when (val w = result.warnings.firstOrNull()) {
@@ -136,14 +137,25 @@ fun PackageField(
 
 @Composable
 fun OrientationChoice(value: Orientation, onChange: (Orientation) -> Unit) {
-    ChoiceGroup(
-        choices = listOf(
-            Choice(Orientation.Landscape, stringResource(R.string.orientation_landscape), icon(R.drawable.ic_landscape)),
-            Choice(Orientation.Portrait, stringResource(R.string.orientation_portrait), icon(R.drawable.ic_portrait)),
-        ),
-        selected = value,
-        onSelect = onChange,
-    )
+    Column {
+        ChoiceGroup(
+            choices = listOf(
+                Choice(Orientation.Landscape, stringResource(R.string.orientation_landscape), icon(R.drawable.ic_landscape)),
+                Choice(Orientation.Portrait, stringResource(R.string.orientation_portrait), icon(R.drawable.ic_portrait)),
+                Choice(Orientation.Auto, stringResource(R.string.orientation_auto), icon(R.drawable.ic_screen_rotation)),
+            ),
+            selected = value,
+            onSelect = onChange,
+        )
+        if (value == Orientation.Auto) {
+            Text(
+                stringResource(R.string.orientation_auto_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
 }
 
 /** The max-FPS slider: 10..144, then "Unlimited". [position] is a slider position. */

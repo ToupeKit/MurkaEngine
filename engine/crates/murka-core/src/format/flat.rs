@@ -1,6 +1,7 @@
 //! Flat `key = value` documents with a header line: the project manifest (`mproj 1`) and,
 //! later, save files (`msave 1`), `docs/mscn.md` §8.
 
+use murka_i18n::t;
 use murka_lang::token::TokenKind;
 use murka_lang::{Diagnostic, SourceId};
 
@@ -35,7 +36,7 @@ pub fn parse_flat(
     let mut errors = Vec::new();
     while !c.at(&TokenKind::Eof) {
         let entry = (|| {
-            let (name, span, _) = c.expect_name("a setting name")?;
+            let (name, span, _) = c.expect_name(&t!(SceneExpectSettingName))?;
             c.expect(&TokenKind::Assign)?;
             let (value, _) = c.value(None)?;
             c.expect_line_end()?;
@@ -48,7 +49,7 @@ pub fn parse_flat(
         match entry {
             Ok(e) => {
                 if entries.iter().any(|x| x.name == e.name) {
-                    errors.push(c.error(e.pos.0, format!("duplicate setting '{}'", e.name)));
+                    errors.push(c.error(e.pos.0, t!(SceneFlatDuplicateSetting, name = &e.name)));
                 }
                 entries.push(e);
             }

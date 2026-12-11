@@ -8,6 +8,7 @@
 pub mod v2;
 pub mod verify;
 
+use murka_i18n::t;
 use std::io::Read;
 
 use sha2::{Digest, Sha256};
@@ -57,7 +58,7 @@ impl ChunkDigest {
             let n = left.min(CHUNK as u64) as usize;
             reader
                 .read_exact(&mut buf[..n])
-                .map_err(|e| ExportError::io("reading the APK to sign it", &e))?;
+                .map_err(|e| ExportError::io(&t!(ExportWhatReadingApkToSign), &e))?;
             self.chunk(&buf[..n]);
             left -= n as u64;
             *done += n as u64;

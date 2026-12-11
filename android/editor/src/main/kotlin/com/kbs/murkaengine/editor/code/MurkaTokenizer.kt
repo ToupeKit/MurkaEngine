@@ -48,13 +48,14 @@ object MurkaTokenizer {
 
     val keywords = setOf(
         "and", "as", "break", "catch", "class", "const", "continue", "do", "elif", "else", "end",
-        "extends", "finally", "for", "from", "func", "global", "if", "import", "in", "is", "not",
+        "extends", "finally", "for", "from", "func", "function", "global", "if", "import", "in", "is", "not",
         "or", "return", "then", "throw", "try", "var", "while",
         // Reserved words (errors as names, docs/murkapl.md §2.3): colored like keywords.
         "await", "enum", "export", "match", "signal", "yield",
     )
 
-    val constants = setOf("true", "false", "nil", "self", "super", "dynamic", "static", "kinematic")
+    val constants = setOf("true", "false", "nil", "self", "super", "dynamic", "static", "kinematic",
+        "fixed", "following", "vertical", "horizontal", "both")
 
     /** Always-available modules (engine-api.md; murka-core `register_native_module`). */
     val modules = setOf(
@@ -245,7 +246,7 @@ object MurkaTokenizer {
             val kind = when {
                 // A member after `.` is never a keyword or module (`create.class`, `obj.end`).
                 afterDot -> TokenKind.Plain
-                lastWord == "func" || lastWord == "class" || lastWord == "extends" -> TokenKind.Definition
+                lastWord == "func" || lastWord == "function" || lastWord == "class" || lastWord == "extends" -> TokenKind.Definition
                 w in keywords -> TokenKind.Keyword
                 w in constants -> TokenKind.Constant
                 w in modules -> TokenKind.Module

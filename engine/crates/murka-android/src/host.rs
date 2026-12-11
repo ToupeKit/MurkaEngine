@@ -5,6 +5,7 @@
 //! No JNI or NDK code lives here, so the logic is unit-tested on the desktop; `android::jni`
 //! is a thin layer over it. Every method runs on the GL thread (debug builds check it).
 
+use murka_i18n::t;
 use std::path::PathBuf;
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -158,7 +159,9 @@ impl Host {
         &self.player
     }
 
-    /// `screen.orientation` of the project (the activity locks the screen to it).
+    /// `display.orientation` of the project: the activity locks the screen to portrait or
+    /// landscape, or lets it follow the phone for `Auto` (`screen.orientation` then reports
+    /// the current one, from the surface size).
     pub fn orientation(&self) -> Orientation {
         self.player.game().world().manifest().display.orientation
     }
@@ -185,8 +188,10 @@ impl Host {
                 self.has_surface = true;
             }
             Err(e) => {
-                self.log
-                    .push(format!("error: cannot set up the renderer: {e}"));
+                self.log.push(format!(
+                    "error: {}",
+                    t!(CliRunRendererSetup, error = e.to_string())
+                ));
                 self.stopped = true;
             }
         }
@@ -341,13 +346,19 @@ impl Host {
         let text = e.render();
         // Script errors are already in the game's log (with their trace).
         if !matches!(e, GameError::Script(_)) {
-            self.log.push(text.clone());
+            // An engine error such as "cannot read project.mproj" has a translated text and
+            // no label; the console tells errors by the English `error:` (`logcat::priority_of`).
+            if crate::logcat::priority_of(&text) == crate::logcat::Priority::Info {
+                self.log.push(format!("error: {text}"));
+            } else {
+                self.log.push(text.clone());
+            }
         }
         if self.stop_error.is_none() {
             self.stop_error = Some(text);
         }
         self.log
-            .push("error: the game stopped because of the error above".to_owned());
+            .push(format!("error: {}", t!(CliPlayerGameStopped)));
         self.stopped = true;
     }
 
@@ -468,6 +479,31 @@ mod tests {
             "2275.5555555555557 420.0 Pixel 7 8000\n0.0\n0.02\n"
         );
         assert!(!h.has_surface());
+    }
+
+    #[test]
+    fn auto_orientation_follows_the_surface() {
+        let out = Capture::default();
+        let main =
+            "func update(dt)\n    print(screen.orientation, screen.width, screen.height)\nend\n";
+        let mut h = Host::open(
+            Box::new(project(main, "auto")),
+            HostConfig::default(),
+            Box::new(out.clone()),
+        )
+        .unwrap();
+        assert_eq!(h.orientation(), Orientation::Auto);
+        let t0 = Instant::now();
+        h.surface_changed(1080, 1920);
+        h.draw_frame(t0);
+        // The phone turns: the activity is not recreated, the surface just changes size.
+        h.surface_changed(1920, 1080);
+        h.draw_frame(t0 + Duration::from_millis(16));
+        h.player.game_mut().vm().flush_output();
+        assert_eq!(
+            *out.0.borrow(),
+            "portrait 720.0 1280.0\nlandscape 1280.0 720.0\n"
+        );
     }
 
     #[test]

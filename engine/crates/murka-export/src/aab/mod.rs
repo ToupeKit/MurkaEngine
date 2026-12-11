@@ -16,6 +16,7 @@
 pub mod jar_sign;
 pub mod proto_xml;
 
+use murka_i18n::t;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read};
@@ -64,9 +65,13 @@ fn abi_alias(abi: Abi) -> u64 {
 fn kit_error(path: &Path, e: impl std::fmt::Display) -> ExportError {
     ExportError::new(
         ErrorKind::BrokenTemplate,
-        format!("the AAB kit {} is not usable: {e}", path.display()),
+        t!(
+            ExportAabKitUnusable,
+            path = path.display().to_string(),
+            reason = e.to_string()
+        ),
     )
-    .hint("hint: use the player-aab-kit.zip of the same MurkaEngine version (build it with ./gradlew :player:aabKit)")
+    .hint(t!(ExportAabKitHint))
 }
 
 /// Is a kit entry replaced or dropped by export?
@@ -87,18 +92,18 @@ fn check_game_path(path: &str) -> Result<(), ExportError> {
     if path.contains(['\r', '\n', '\0']) {
         return Err(ExportError::new(
             ErrorKind::BadProject,
-            format!("the file name {path:?} has a line break in it"),
+            t!(ExportAabNameLineBreak, name = format!("{path:?}")),
         )
-        .hint("hint: rename the file without line breaks"));
+        .hint(t!(ExportAabNameLineBreakHint)));
     }
     if let Some((dirs, _)) = path.rsplit_once('/')
         && let Some(dir) = dirs.split('/').find(|d| d.contains('#'))
     {
         return Err(ExportError::new(
             ErrorKind::BadProject,
-            format!("the folder name \"{dir}\" (in {path}) has a '#', which app bundles reserve for device targeting"),
+            t!(ExportAabFolderHash, dir = dir, path = path),
         )
-        .hint("hint: rename the folder without '#', or list it in exportExclude in project.mproj"));
+        .hint(t!(ExportAabFolderHashHint)));
     }
     Ok(())
 }
@@ -184,11 +189,8 @@ impl Item {
 }
 
 fn changed(name: &str) -> ExportError {
-    ExportError::new(
-        ErrorKind::BadProject,
-        format!("{name} changed while the bundle was being made"),
-    )
-    .hint("hint: export again when no other app is changing the project's files")
+    ExportError::new(ErrorKind::BadProject, t!(ExportAabChanged, name = name))
+        .hint(t!(ExportAabChangedHint))
 }
 
 /// Builds a signed `.aab` of `req.project`, with **`req.template` the AAB kit**
@@ -325,12 +327,17 @@ fn build(req: &ApkRequest, progress: &Progress, part: &Path) -> Result<ApkReport
                 keys::sha256(&data)
             }
             Item::Bytes { data, .. } => keys::sha256(data),
-            Item::Lib(_, lib) => lib.with_reader(|r| stream_digest(r, "the engine library"))?,
+            Item::Lib(_, lib) => {
+                lib.with_reader(|r| stream_digest(r, &t!(ExportWhatReadingEngineLib)))?
+            }
             Item::Game(f) => {
                 let path = req.project.join(&f.path);
                 let file = File::open(&path)
                     .map_err(|e| ExportError::io(&path.display().to_string(), &e))?;
-                stream_digest(&mut BufReader::new(file), &f.path)?
+                stream_digest(
+                    &mut BufReader::new(file),
+                    &t!(ExportWhatReading, what = f.path),
+                )?
             }
         };
         digests.push((item.name(), digest));
@@ -433,15 +440,15 @@ fn build(req: &ApkRequest, progress: &Progress, part: &Path) -> Result<ApkReport
     let written = zip.finish().map_err(werr)?;
     let mut out = written
         .write_unsigned()
-        .map_err(|e| ExportError::io("writing the bundle", &e))?;
+        .map_err(|e| ExportError::io(&t!(ExportWhatWritingBundle), &e))?;
     out.get_mut()
         .sync_all()
-        .map_err(|e| ExportError::io("writing the bundle", &e))?;
+        .map_err(|e| ExportError::io(&t!(ExportWhatWritingBundle), &e))?;
     let size = out
         .get_ref()
         .metadata()
         .map(|m| m.len())
-        .map_err(|e| ExportError::io("writing the bundle", &e))?;
+        .map_err(|e| ExportError::io(&t!(ExportWhatWritingBundle), &e))?;
     drop(out);
     progress.check()?;
     std::fs::rename(part, &req.output)
@@ -452,10 +459,7 @@ fn build(req: &ApkRequest, progress: &Progress, part: &Path) -> Result<ApkReport
         warnings.push(apk::no_icon_warning());
     }
     if !prepared.abis.contains(&Abi::Arm64V8a) {
-        warnings.push(Warning::new(
-            WarningKind::No64Bit,
-            "the bundle has no arm64-v8a engine; Google Play refuses apps without 64-bit code: export with --abi both",
-        ));
+        warnings.push(Warning::new(WarningKind::No64Bit, t!(ExportAabWarnNo64bit)));
     }
     Ok(ApkReport {
         output: req.output.clone(),
@@ -472,10 +476,10 @@ fn build(req: &ApkRequest, progress: &Progress, part: &Path) -> Result<ApkReport
 }
 
 /// SHA-256 of a stream.
+/// `what`: the whole phrase for the error ("reading the engine library", "reading <path>").
 fn stream_digest(r: &mut dyn Read, what: &str) -> Result<[u8; 32], ExportError> {
     let mut hashing = Sha256Reader::new(r);
-    std::io::copy(&mut hashing, &mut std::io::sink())
-        .map_err(|e| ExportError::io(&format!("reading {what}"), &e))?;
+    std::io::copy(&mut hashing, &mut std::io::sink()).map_err(|e| ExportError::io(what, &e))?;
     Ok(hashing.finish())
 }
 
@@ -530,7 +534,7 @@ pub fn check_aab(path: &Path, kit: bool) -> Result<AabCheck, ExportError> {
     let file = File::open(path).map_err(|e| ExportError::io(&path.display().to_string(), &e))?;
     let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| {
         ExportError::new(ErrorKind::Io, format!("{}: {e}", path.display()))
-            .hint("hint: give an .aab file made by murka export --aab, or the AAB kit")
+            .hint(t!(ExportCheckGiveAabHint))
     })?;
     let entries = zip.entries().to_vec();
     let mut c = AabCheck {
@@ -650,7 +654,7 @@ pub fn check_aab(path: &Path, kit: bool) -> Result<AabCheck, ExportError> {
             Ok(index) => {
                 let text = String::from_utf8_lossy(&index);
                 let mut lines = text.lines();
-                if lines.next() != Some(pack::INDEX_HEADER) {
+                if !lines.next().is_some_and(pack::is_index_header) {
                     c.problems.push(format!(
                         "{INDEX_ENTRY} does not start with '{}'",
                         pack::INDEX_HEADER
@@ -719,6 +723,26 @@ fn native_dirs(bytes: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Broken;
+
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("boom"))
+        }
+    }
+
+    #[test]
+    fn reading_errors_say_reading_once() {
+        let e = stream_digest(&mut Broken, &t!(ExportWhatReadingEngineLib)).unwrap_err();
+        assert!(
+            e.message.starts_with("reading the engine library: "),
+            "{}",
+            e.message
+        );
+        let e = stream_digest(&mut Broken, &t!(ExportWhatReading, what = "a/b.png")).unwrap_err();
+        assert!(e.message.starts_with("reading a/b.png: "), "{}", e.message);
+    }
 
     #[test]
     fn configs_match_the_gradle_encoding() {

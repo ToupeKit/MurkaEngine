@@ -37,6 +37,17 @@ pub const LINEAR_SLOP: f64 = 0.005;
 /// asserts reject non-finite and absurd values.
 const MAX_COORD: f64 = 1.0e7;
 
+/// Box2D `safetyFactor` of dynamic bodies (the default is 0.5). Contacts start only within
+/// the speculative distance and continuous collision only runs when a body moves further
+/// than `safetyFactor` times its smallest extent in one step, so a landing body sank up to
+/// 13 px into the ground (circle r = 40 px at 100 px/m, `docs/m15.1.md` §15, answer 97a).
+/// With 0.1 no landing went deeper than 0.5 px over jumps of 300 to 1200.
+pub const DYNAMIC_SAFETY_FACTOR: f32 = 0.1;
+
+/// How many overlaps one [`PhysicsWorld::push_out`] resolves (deepest first): a body may
+/// overlap the ground and a wall, or two pieces of the ground.
+const PUSH_OUT_ROUNDS: usize = 4;
+
 /// Why a world could not be made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PhysicsError {
@@ -465,6 +476,9 @@ impl PhysicsWorld {
         def.gravityScale = gravity_scale(settings.gravity_scale);
         def.motionLocks.angularZ = settings.fixed_rotation;
         def.userData = user_ptr(settings.user);
+        if settings.kind == BodyKind::Dynamic {
+            def.safetyFactor = DYNAMIC_SAFETY_FACTOR;
+        }
         // SAFETY: the world is valid; `def` is a valid body definition (finite values).
         let body = Body(unsafe { ffi::b2CreateBody(self.id, &def) });
         self.fix_mass(body);
@@ -512,6 +526,10 @@ impl PhysicsWorld {
         if self.is_valid(body) {
             // SAFETY: the body id is valid.
             unsafe { ffi::b2Body_SetType(body.0, kind.raw()) };
+            if kind == BodyKind::Dynamic {
+                // SAFETY: the body id is valid; the factor is finite and not negative.
+                unsafe { ffi::b2Body_SetSafetyFactor(body.0, DYNAMIC_SAFETY_FACTOR) };
+            }
             self.fix_mass(body);
         }
     }
@@ -862,6 +880,89 @@ impl PhysicsWorld {
         hits
     }
 
+    /// Moves a body straight out of the static and kinematic shapes that its non-sensor
+    /// shapes overlap by more than Box2D's slop, deepest overlap first, and wakes it; its
+    /// speed is kept. Returns whether it moved. Box2D itself resolves an overlap softly, over
+    /// many steps: this is for a body whose shapes were just rebuilt inside the ground
+    /// (`docs/m15.1.md` §15, 101a).
+    pub fn push_out(&mut self, body: Body) -> bool {
+        let mut moved = false;
+        for _ in 0..PUSH_OUT_ROUNDS {
+            let Some((normal, depth)) = self.deepest_overlap(body) else {
+                break;
+            };
+            if f64::from(depth) <= LINEAR_SLOP {
+                break;
+            }
+            // SAFETY: the body id is valid (`deepest_overlap` found shapes on it); the new
+            // position is finite (a finite overlap along a unit normal).
+            unsafe {
+                let t = ffi::b2Body_GetTransform(body.0);
+                let p = ffi::b2Vec2 {
+                    x: t.p.x + normal.x * depth,
+                    y: t.p.y + normal.y * depth,
+                };
+                ffi::b2Body_SetTransform(body.0, p, t.q);
+            }
+            moved = true;
+        }
+        if moved {
+            // SAFETY: the body id is valid.
+            unsafe { ffi::b2Body_SetAwake(body.0, true) };
+        }
+        moved
+    }
+
+    /// The deepest overlap of a body's non-sensor shapes with static and kinematic
+    /// non-sensor shapes: the unit direction that takes the body out and how far (meters).
+    fn deepest_overlap(&self, body: Body) -> Option<(ffi::b2Vec2, f32)> {
+        if !self.is_valid(body) {
+            return None;
+        }
+        let mut best: Option<(ffi::b2Vec2, f32)> = None;
+        // SAFETY: the body id is valid; shape ids come from it or from the overlap query of
+        // this world (no world change in between); the proxies are built from the shapes'
+        // own geometry; the callback only reads ids and pushes into `context`, which
+        // outlives the call.
+        unsafe {
+            let xf = ffi::b2Body_GetTransform(body.0);
+            for shape in self.shapes(body) {
+                if ffi::b2Shape_IsSensor(shape) {
+                    continue;
+                }
+                let (Some(own), Some(proxy)) = (local_geometry(shape), world_proxy(shape, xf))
+                else {
+                    continue;
+                };
+                let mut context = OverlapContext {
+                    body: body.0,
+                    shapes: Vec::new(),
+                };
+                ffi::b2World_OverlapShape(
+                    self.id,
+                    ffi::b2Vec2 { x: 0.0, y: 0.0 },
+                    &proxy,
+                    ffi::b2DefaultQueryFilter(),
+                    Some(overlap_callback),
+                    (&mut context as *mut OverlapContext).cast(),
+                );
+                for other in context.shapes {
+                    let Some(geometry) = local_geometry(other) else {
+                        continue;
+                    };
+                    let other_xf = ffi::b2Body_GetTransform(ffi::b2Shape_GetBody(other));
+                    let Some((normal, separation)) = manifold(geometry, other_xf, own, xf) else {
+                        continue;
+                    };
+                    if best.is_none_or(|(_, depth)| -separation > depth) {
+                        best = Some((normal, -separation));
+                    }
+                }
+            }
+        }
+        best
+    }
+
     /// The unit direction from `other` toward the nearest shape of `body`, or `None` when
     /// they overlap (no direction) or a shape is not a convex Box2D shape.
     ///
@@ -1034,6 +1135,120 @@ unsafe fn world_proxy(shape: ffi::b2ShapeId, xf: ffi::b2Transform) -> Option<ffi
             _ => None,
         }
     }
+}
+
+/// A shape's geometry in its body's frame.
+#[derive(Clone, Copy)]
+enum LocalGeometry {
+    Polygon(ffi::b2Polygon),
+    Circle(ffi::b2Circle),
+    Capsule(ffi::b2Capsule),
+}
+
+/// # Safety
+/// `shape` must be a valid shape id.
+unsafe fn local_geometry(shape: ffi::b2ShapeId) -> Option<LocalGeometry> {
+    // SAFETY: the shape id is valid (caller); the getters return plain structs.
+    unsafe {
+        match ffi::b2Shape_GetType(shape) {
+            ffi::b2_polygonShape => Some(LocalGeometry::Polygon(ffi::b2Shape_GetPolygon(shape))),
+            ffi::b2_circleShape => Some(LocalGeometry::Circle(ffi::b2Shape_GetCircle(shape))),
+            ffi::b2_capsuleShape => Some(LocalGeometry::Capsule(ffi::b2Shape_GetCapsule(shape))),
+            _ => None,
+        }
+    }
+}
+
+/// Box2D's contact manifold of shape `a` (at `xa`) and shape `b` (at `xb`): the unit normal
+/// from `a` toward `b` in world space and the smallest separation of its points (meters,
+/// negative = overlap). `None`: the shapes are apart.
+fn manifold(
+    a: LocalGeometry,
+    xa: ffi::b2Transform,
+    b: LocalGeometry,
+    xb: ffi::b2Transform,
+) -> Option<(ffi::b2Vec2, f32)> {
+    use LocalGeometry::{Capsule, Circle, Polygon};
+    // `b` in `a`'s frame (Box2D's b2InvMulTransforms).
+    let relative = |xa: ffi::b2Transform, xb: ffi::b2Transform| {
+        let (qa, qb) = (xa.q, xb.q);
+        let d = ffi::b2Vec2 {
+            x: xb.p.x - xa.p.x,
+            y: xb.p.y - xa.p.y,
+        };
+        ffi::b2Transform {
+            p: ffi::b2Vec2 {
+                x: qa.c * d.x + qa.s * d.y,
+                y: -qa.s * d.x + qa.c * d.y,
+            },
+            q: ffi::b2Rot {
+                c: qa.c * qb.c + qa.s * qb.s,
+                s: qa.c * qb.s - qa.s * qb.c,
+            },
+        }
+    };
+    let xf = relative(xa, xb);
+    // SAFETY: pure geometry functions on valid shapes (read from Box2D shapes).
+    let (local, flipped) = unsafe {
+        match (&a, &b) {
+            (Circle(ca), Circle(cb)) => (ffi::b2CollideCircles(ca, cb, xf), false),
+            (Capsule(ca), Circle(cb)) => (ffi::b2CollideCapsuleAndCircle(ca, cb, xf), false),
+            (Polygon(pa), Circle(cb)) => (ffi::b2CollidePolygonAndCircle(pa, cb, xf), false),
+            (Capsule(ca), Capsule(cb)) => (ffi::b2CollideCapsules(ca, cb, xf), false),
+            (Polygon(pa), Capsule(cb)) => (ffi::b2CollidePolygonAndCapsule(pa, cb, xf), false),
+            (Polygon(pa), Polygon(pb)) => (ffi::b2CollidePolygons(pa, pb, xf), false),
+            // The other orders: collide `b` with `a` and turn the normal around.
+            (Circle(ca), Capsule(cb)) => (
+                ffi::b2CollideCapsuleAndCircle(cb, ca, relative(xb, xa)),
+                true,
+            ),
+            (Circle(ca), Polygon(pb)) => (
+                ffi::b2CollidePolygonAndCircle(pb, ca, relative(xb, xa)),
+                true,
+            ),
+            (Capsule(ca), Polygon(pb)) => (
+                ffi::b2CollidePolygonAndCapsule(pb, ca, relative(xb, xa)),
+                true,
+            ),
+        }
+    };
+    let count = local.pointCount.clamp(0, 2) as usize;
+    let separation = local.points[..count]
+        .iter()
+        .map(|p| p.separation)
+        .reduce(f32::min)?;
+    // The normal is in the frame of the first shape collided.
+    let q = if flipped { xb.q } else { xa.q };
+    let n = local.normal;
+    let sign = if flipped { -1.0 } else { 1.0 };
+    let normal = ffi::b2Vec2 {
+        x: sign * (q.c * n.x - q.s * n.y),
+        y: sign * (q.s * n.x + q.c * n.y),
+    };
+    Some((normal, separation))
+}
+
+struct OverlapContext {
+    body: ffi::b2BodyId,
+    shapes: Vec<ffi::b2ShapeId>,
+}
+
+/// Collects the non-sensor shapes of other static and kinematic bodies; returning `true`
+/// keeps the query going.
+unsafe extern "C" fn overlap_callback(shape: ffi::b2ShapeId, context: *mut c_void) -> bool {
+    // SAFETY: `context` is the `OverlapContext` passed by `deepest_overlap`, alive for the
+    // call; `shape` is a valid shape id given by Box2D during the query.
+    unsafe {
+        let ctx = &mut *context.cast::<OverlapContext>();
+        let body = ffi::b2Shape_GetBody(shape);
+        if Body(body) != Body(ctx.body)
+            && !ffi::b2Shape_IsSensor(shape)
+            && ffi::b2Body_GetType(body) != ffi::b2_dynamicBody
+        {
+            ctx.shapes.push(shape);
+        }
+    }
+    true
 }
 
 struct CastContext {

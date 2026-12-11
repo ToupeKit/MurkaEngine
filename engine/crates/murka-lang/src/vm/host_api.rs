@@ -2,6 +2,8 @@
 //! classes and their chain, instance fields, maps, the loaded modules, and compiling a module
 //! without running it. Nothing here knows engine names.
 
+use murka_i18n::t;
+
 use super::{RuntimeError, Vm};
 use crate::diagnostic::MurkaError;
 use crate::heap::{NativeClassId, Object};
@@ -70,15 +72,17 @@ impl<H> Vm<H> {
         value: Value,
     ) -> Result<(), RuntimeError> {
         let Some(r) = instance.as_obj() else {
-            return Err(RuntimeError::new(format!(
-                "cannot set field '{name}' on {}",
-                self.type_name(instance)
+            return Err(RuntimeError::new(t!(
+                LangFieldCannotSet,
+                name = name,
+                ty = self.type_name(instance)
             )));
         };
         let Some(class) = self.heap.instance(r).map(|i| i.class) else {
-            return Err(RuntimeError::new(format!(
-                "cannot set field '{name}' on {}",
-                self.type_name(instance)
+            return Err(RuntimeError::new(t!(
+                LangFieldCannotSet,
+                name = name,
+                ty = self.type_name(instance)
             )));
         };
         let sym = self.intern(name);

@@ -29,6 +29,11 @@ create.Square(\"Left\", 0, 0, 50, 50)\n\
 create.Square(\"Jump\", 0, 0, 50, 50)\n\
 create.Square(\"PlayButton\", 0, 0, 50, 50)\n\
 create.Circle(\"Ball\", 0, 0, 25)\n\
+create.Scroll(\"Shop\", 0, 0, 400, 400)\ncreate.Scroll(\"Gallery\", 0, 0, 400, 400)\n\
+create.Scroll(\"Map\", 0, 0, 400, 400)\ncreate.Square(\"Skin1\", 0, 0, 50, 50)\n\
+create.Square(\"Skin2\", 0, 0, 50, 50)\ncreate.Square(\"Back\", 0, 0, 50, 50)\n\
+create.Joystick(\"Move\", 0, 0, 400, 400, 100)\ncreate.Square(\"Cat\", 0, 0, 50, 50)\n\
+create.Square(\"Arrow\", 0, 0, 50, 50)\n\
 create.Text(\"Score\", 0, 300, 1, RGB(255, 255, 255), \"Score: 0\")\n\
 load.audio(\"Music\", \"music.wav\")\nload.audio(\"Jump\", \"music.wav\")\n\
 create.Animation(\"CatRun\", \"cat1.png\", \"cat2.png\")\n\

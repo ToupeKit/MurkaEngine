@@ -1,5 +1,7 @@
 package com.kbs.murkaengine.editor.scene
 
+import com.kbs.murkaengine.editor.util.AppStrings
+import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.editor.util.MiniJson
 import com.kbs.murkaengine.editor.util.objects
 import com.kbs.murkaengine.editor.util.str
@@ -7,7 +9,7 @@ import com.kbs.murkaengine.editor.util.strings
 
 /** The kinds of shown objects (docs/scene-editor.md §2.1). */
 enum class ObjKind {
-    Square, Circle, Text, Picture, Class;
+    Square, Circle, Text, Picture, Scroll, Joystick, Class;
 
     companion object {
         fun parse(s: String): ObjKind = entries.firstOrNull { it.name == s } ?: Square
@@ -64,6 +66,10 @@ data class SceneObject(
     val warnings: List<String>,
     /** The collision outline of a physics object (docs/collision-editor.md §6), or null. */
     val outline: CollisionOutline? = null,
+    /** A scroll's members (object indexes, docs/m15.1.md §11). */
+    val members: List<Int> = emptyList(),
+    /** The scroll this object is a member of (drawn clipped inside it), or null. */
+    val memberOf: Int? = null,
 ) {
     fun isLocked(key: String) = key in locked
     fun num(key: String): Double? = (props[key] as? Number)?.toDouble()
@@ -77,8 +83,37 @@ data class SceneObject(
         return SceneColor(c("r"), c("g"), c("b"), (m["a"] as? Number)?.toDouble() ?: 100.0)
     }
 
+    /**
+     * The panel shows "transparent" instead of a hex for this color: a Scroll without a `color`
+     * line has no background (murka-core `node.rs`: its default color has alpha 0), and any
+     * color with alpha 0 is not drawn.
+     */
+    fun colorIsTransparent(key: String = "color"): Boolean {
+        val c = color(key)
+        return if (c == null) key == "color" && isScroll else c.a <= 0.0
+    }
+
     /** A later member of a group: its line values are locked (§2.4). */
     val laterMember: Boolean get() = group > 1 && !groupFirst
+
+    /** A `Scroll` (also a class object that extends it). */
+    val isScroll: Boolean get() = kind == ObjKind.Scroll || base == "Scroll"
+
+    /** A `Joystick` (also a class object that extends it). */
+    val isJoystick: Boolean get() = kind == ObjKind.Joystick || base == "Joystick"
+
+    /**
+     * Why this object cannot be inside a scroll (docs/m15.1.md §6), or null when it can:
+     * `scroll` (scrolls do not nest), `joystick` (it keeps its finger) or `body` (a physics
+     * body would fight the scroll).
+     */
+    val memberProblem: String?
+        get() = when {
+            isScroll -> "scroll"
+            isJoystick -> "joystick"
+            text("type") in BODY_TYPES -> "body"
+            else -> null
+        }
 
     val canMove: Boolean get() = !isLocked("x") && !isLocked("y")
 
@@ -92,10 +127,19 @@ data class SceneObject(
         }
 
     val canResize: Boolean get() = sizeKeys.none { isLocked(it) }
-    val canRotate: Boolean get() = !isLocked("rotation")
+
+    /** Scroll and joystick areas are always upright (the engine ignores their rotation). */
+    val canRotate: Boolean get() = !isLocked("rotation") && !isScroll && !isJoystick
+
+    /** A joystick's radius handle (docs/m15.1.md §11). */
+    val canChangeRadius: Boolean get() = isJoystick && !isLocked("radius")
 
     /** For lists and labels: the class name of class objects, else the kind. */
     val kindLabel: String get() = className ?: kind.name
+
+    companion object {
+        val BODY_TYPES = setOf("dynamic", "static", "kinematic")
+    }
 }
 
 /**
@@ -160,7 +204,32 @@ data class SceneDoc(
     val pictures: List<String>,
     /** The project's `.mcol` files (the Collision field, docs/collision-editor.md §6). */
     val collisions: List<String> = emptyList(),
+    /** `display.orientation`: `portrait`, `landscape` or `auto`. */
+    val orientation: String = "landscape",
 ) {
+    /** An auto-orientation game: the editor offers a portrait/landscape frame (docs/m15.1.md §7). */
+    val autoOrientation: Boolean get() = orientation == "auto"
+
+    /** The frame is wider than tall. */
+    val landscape: Boolean get() = designW > designH
+
+    /**
+     * This document with the design size turned for an auto-orientation game, as the game
+     * turns it with the phone (the shorter side across in portrait). Other games never turn.
+     */
+    fun turned(landscape: Boolean): SceneDoc {
+        if (!autoOrientation) return this
+        val long = maxOf(designW, designH)
+        val short = minOf(designW, designH)
+        return if (landscape) copy(designW = long, designH = short) else copy(designW = short, designH = long)
+    }
+
+    /** Shown objects by index. */
+    fun obj(index: Int): SceneObject? = objects.firstOrNull { it.index == index }
+
+    /** The scroll [o] is a member of. */
+    fun scrollOf(o: SceneObject): SceneObject? = o.memberOf?.let(::obj)
+
     /** The camera frame: the design size divided by the zoom, centered on the camera. */
     val frame: Box
         get() {
@@ -188,7 +257,7 @@ data class SceneDoc(
                 MiniJson.parse(json) as? Map<String, Any?>
             } catch (e: MiniJson.ParseException) {
                 null
-            } ?: return failed("the engine gave an unreadable answer")
+            } ?: return failed(AppStrings.get(R.string.engine_answer_unreadable))
             if (m["ok"] == false) return failed(m.str("message"))
             val status = when (m.str("status")) {
                 "ok" -> SceneStatus.Ok
@@ -230,6 +299,8 @@ data class SceneDoc(
                     locked = locked,
                     warnings = o.strings("warnings"),
                     outline = CollisionOutline.parse(o["collision"]),
+                    members = (o["members"] as? List<*>).orEmpty().mapNotNull { (it as? Number)?.toInt() },
+                    memberOf = (o["memberOf"] as? Number)?.toInt(),
                 )
             }
             return SceneDoc(
@@ -246,6 +317,7 @@ data class SceneDoc(
                 classes = m.objects("classes").map { ClassInfo(it.str("name"), it.str("base"), it.str("file"), it.strings("initParams")) },
                 pictures = m.strings("pictures"),
                 collisions = m.strings("collisions"),
+                orientation = design["orientation"] as? String ?: "landscape",
             )
         }
     }
@@ -270,7 +342,7 @@ sealed interface EditAnswer {
                 MiniJson.parse(json) as? Map<String, Any?>
             } catch (e: MiniJson.ParseException) {
                 null
-            } ?: return Refused("the engine gave an unreadable answer", emptyList(), null)
+            } ?: return Refused(AppStrings.get(R.string.engine_answer_unreadable), emptyList(), null)
             if (m["ok"] != true) {
                 return Refused(m.str("message"), m.strings("hints"), (m["line"] as? Number)?.toInt())
             }

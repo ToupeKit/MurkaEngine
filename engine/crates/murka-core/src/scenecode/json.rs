@@ -1,5 +1,7 @@
 //! The scene document JSON (`docs/scene-editor.md` §5.4) and the error JSON of edits.
 
+use murka_i18n::t;
+
 use super::lit::{ColorForm, Lit};
 use super::read::{LockReason, SceneCode, Status, Value};
 use crate::json::{Object, array, string, string_array};
@@ -36,6 +38,11 @@ pub(crate) fn lit_json(l: &Lit) -> String {
         Lit::Bool(b) => b.to_string(),
         Lit::Nil => "null".to_owned(),
         Lit::Pair([a, b]) => format!("[{},{}]", num(*a), num(*b)),
+        Lit::Word(w) => string(w),
+        Lit::Names(names) => {
+            let items: Vec<String> = names.iter().map(|n| string(n)).collect();
+            format!("[{}]", items.join(","))
+        }
         Lit::Color(c, form) => {
             let form = match form {
                 ColorForm::Rgb => "rgb",
@@ -163,6 +170,7 @@ pub fn scene_doc_json_full(
                 .int("w", i64::from(code.design[0]))
                 .int("h", i64::from(code.design[1]))
                 .str("stretch", code.stretch.as_str())
+                .str("orientation", code.orientation.as_str())
                 .build(),
         );
     let cam = &code.camera;
@@ -177,6 +185,14 @@ pub fn scene_doc_json_full(
     }
     doc = doc.raw("camera", camera.build());
 
+    let member_of = code.scroll_members();
+    let scroll_of = |i: usize| {
+        member_of
+            .get(i)
+            .copied()
+            .flatten()
+            .and_then(|s| code.objects.iter().find(|o| o.index == s))
+    };
     let objects: Vec<String> = code
         .objects
         .iter()
@@ -202,15 +218,20 @@ pub fn scene_doc_json_full(
             }
             let mut warnings = Vec::new();
             if !o.missing_init.is_empty() {
-                warnings.push(format!(
-                    "{} needs init values: set them in code ({})",
-                    o.class.as_deref().unwrap_or("the class"),
-                    o.missing_init.join(", ")
+                warnings.push(t!(
+                    SceneJsonNeedsInit,
+                    class = o.class.clone().unwrap_or_else(|| t!(SceneJsonDefaultClass)),
+                    list = o.missing_init.join(", ")
                 ));
             }
-            if let Some(Value::Lit(Lit::Picture(p))) = o.value("picture") {
-                if !code.pictures.iter().any(|q| q == p) {
-                    warnings.push("picture not found".to_owned());
+            for key in ["picture", "knob.picture"] {
+                if let Some(Value::Lit(Lit::Picture(p))) = o.value(key) {
+                    if !code.pictures.iter().any(|q| q == p) {
+                        let w = t!(SceneJsonPictureNotFound);
+                        if !warnings.contains(&w) {
+                            warnings.push(w);
+                        }
+                    }
                 }
             }
             if let Some(Some(message)) = extra_warnings.get(o.index) {
@@ -218,7 +239,11 @@ pub fn scene_doc_json_full(
                     warnings.push(message.clone());
                 }
             }
-            Object::new()
+            // A member is drawn in its scroll's space: its own `fixed` does not count.
+            let scroll = scroll_of(o.index);
+            let (fixed, fixed_locked) =
+                scroll.map_or((o.fixed, o.fixed_locked), |s| (s.fixed, s.fixed_locked));
+            let mut json = Object::new()
                 .int("i", o.index as i64)
                 .str("kind", o.kind.as_str())
                 .raw(
@@ -237,8 +262,8 @@ pub fn scene_doc_json_full(
                 .raw("h", num(b.h))
                 .raw("rotation", num(b.rotation))
                 .bool("circle", b.circle)
-                .bool("fixed", o.fixed)
-                .bool("fixedLocked", o.fixed_locked)
+                .bool("fixed", fixed)
+                .bool("fixedLocked", fixed_locked)
                 .int("group", o.group as i64)
                 .bool("groupFirst", o.group_first)
                 .raw("props", props.build())
@@ -251,8 +276,20 @@ pub fn scene_doc_json_full(
                         .cloned()
                         .flatten()
                         .unwrap_or_else(|| "null".to_owned()),
-                )
-                .build()
+                );
+            if o.base == "Scroll" {
+                let members: Vec<String> = member_of
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| **s == Some(o.index))
+                    .map(|(i, _)| i.to_string())
+                    .collect();
+                json = json.raw("members", array(&members));
+            }
+            if let Some(s) = scroll {
+                json = json.int("memberOf", s.index as i64);
+            }
+            json.build()
         })
         .collect();
     doc = doc.raw("objects", array(&objects));

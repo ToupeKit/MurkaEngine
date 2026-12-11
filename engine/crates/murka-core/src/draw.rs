@@ -128,6 +128,12 @@ pub enum DrawCmd {
         width: f32,
         color: DrawColor,
     },
+    /// From here on, only the part inside `rect` (left, bottom, right, top in the item's
+    /// space) is drawn, until the matching [`DrawCmd::PopClip`]; nested clips intersect
+    /// (the members of a `Scroll`, `docs/m15.1.md` §6). The renderer uses a scissor.
+    PushClip { rect: [f32; 4] },
+    /// Ends the last [`DrawCmd::PushClip`].
+    PopClip,
 }
 
 /// A command plus where it is drawn and which object made it.
@@ -308,6 +314,7 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
             glyphs: Vec::new(),
         });
     }
+    let is_scroll = matches!(kind, NodeKind::Scroll(..));
     if let Some(texture) = &o.texture {
         return Some(DrawCmd::Sprite {
             texture: texture.clone(),
@@ -323,6 +330,17 @@ fn object_command(kind: &NodeKind, xf: Xform) -> Option<DrawCmd> {
         });
     }
     let color = DrawColor::from_color(o.color, alpha);
+    if is_scroll {
+        // A scroll's background: its area in its color (see-through by default); its
+        // rotation is ignored like for the clipping.
+        return (color.a > 0.0).then_some(DrawCmd::Rect {
+            center,
+            size,
+            rotation: 0.0,
+            rounding: scaled(o.rounding),
+            color,
+        });
+    }
     match o.shape? {
         Shape::Square => Some(DrawCmd::Rect {
             center,
@@ -398,24 +416,50 @@ pub(crate) fn global_xform(tree: &SceneTree, id: NodeId) -> Option<Xform> {
     shown_xform(tree, id, &RenderPoses::none())
 }
 
-/// [`global_xform`] with the objects of `poses` where they are drawn.
+/// [`global_xform`] with the objects of `poses` where they are drawn. Members of a scroll
+/// are placed by [`crate::scroll::child_space`].
 pub(crate) fn shown_xform(tree: &SceneTree, id: NodeId, poses: &RenderPoses) -> Option<Xform> {
     let own = poses.xform(id, tree.get(id)?.kind.object()?);
-    let mut chain = vec![own];
+    let mut ancestors = Vec::new();
     let mut parent = tree.get(id).and_then(|n| n.parent());
     while let Some(p) = parent {
         let node = tree.get(p)?;
-        if let Some(o) = node.kind.object() {
-            chain.push(poses.xform(p, o));
-        }
+        ancestors.push(p);
         parent = node.parent();
     }
-    Some(
-        chain
-            .into_iter()
-            .rev()
-            .fold(Xform::IDENTITY, |outer, inner| outer.then(inner)),
-    )
+    let mut xf = Xform::IDENTITY;
+    for &a in ancestors.iter().rev() {
+        let node = tree.get(a)?;
+        if let Some(o) = node.kind.object() {
+            xf = xf.then(poses.xform(a, o));
+        }
+        if let NodeKind::Scroll(_, s) = &node.kind {
+            xf = crate::scroll::child_space(xf, s);
+        }
+    }
+    Some(xf.then(own))
+}
+
+/// One step of the drawing walk.
+enum Visit {
+    /// Draw a node; `space` forces `fixed` (true) or not for the members of a scroll.
+    Node {
+        id: NodeId,
+        parent_xf: Xform,
+        hidden: bool,
+        space: Option<bool>,
+    },
+    /// After the members of a scroll: end its clip.
+    PopClip { fixed: bool, node: NodeId },
+}
+
+/// How a `DrawList` is built besides the tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DrawOptions {
+    /// The scene editor's preview (`docs/m15.1.md` §11): things a game hides until they are
+    /// touched (an untouched `dynamic`/`following` joystick) are drawn at half alpha at
+    /// their resting place, so they can be found and selected.
+    pub editor_preview: bool,
 }
 
 /// Builds the frame's items from the tree (`list`'s header fields are left as they are).
@@ -431,50 +475,127 @@ pub fn build_draw_list_with(
     list: &mut DrawList,
     poses: &RenderPoses,
 ) {
+    build_draw_list_opts(tree, hooks, list, poses, DrawOptions::default());
+}
+
+/// [`build_draw_list_with`] with [`DrawOptions`].
+pub fn build_draw_list_opts(
+    tree: &SceneTree,
+    hooks: &mut dyn DrawHooks,
+    list: &mut DrawList,
+    poses: &RenderPoses,
+    options: DrawOptions,
+) {
     let mut world = Vec::new();
     let mut fixed_objects = Vec::new();
     let mut fixed_drawings = Vec::new();
     list.camera = CameraView::default();
     let mut camera_found = false;
-
     // Depth-first with the accumulated transform of `GameObject` ancestors.
     let Some(root) = tree.root() else {
         list.items.clear();
         return;
     };
-    // `hidden`: under an object with `visible = false`. Such objects and their `draw()` are
-    // left out, but a camera there still works.
-    let mut stack: Vec<(NodeId, Xform, bool)> = vec![(root, Xform::IDENTITY, false)];
-    while let Some((id, parent_xf, parent_hidden)) = stack.pop() {
-        let Some(node) = tree.get(id) else { continue };
-        let mut xf = parent_xf;
-        let mut hidden = parent_hidden;
-        match &node.kind {
-            NodeKind::GameObject(o) | NodeKind::Text(o, _) if hidden || !o.visible => {
-                hidden = true;
-            }
-            NodeKind::GameObject(o) | NodeKind::Text(o, _) => {
-                xf = parent_xf.then(poses.xform(id, o));
-                let target = if o.fixed {
+    let mut stack: Vec<Visit> = vec![Visit::Node {
+        id: root,
+        parent_xf: Xform::IDENTITY,
+        hidden: false,
+        space: None,
+    }];
+    while let Some(visit) = stack.pop() {
+        let (id, parent_xf, parent_hidden, forced) = match visit {
+            Visit::Node {
+                id,
+                parent_xf,
+                hidden,
+                space,
+            } => (id, parent_xf, hidden, space),
+            Visit::PopClip { fixed, node } => {
+                let item = DrawItem {
+                    space: if fixed { Space::Screen } else { Space::World },
+                    node: Some(node),
+                    cmd: DrawCmd::PopClip,
+                };
+                if fixed {
                     &mut fixed_objects
                 } else {
                     &mut world
-                };
-                let space = if o.fixed { Space::Screen } else { Space::World };
-                if let Some(cmd) = object_command(&node.kind, xf) {
-                    target.push(DrawItem {
-                        space,
-                        node: Some(id),
-                        cmd,
-                    });
                 }
-                let mut sink = DrawSink {
-                    normal: target,
-                    fixed_items: &mut fixed_drawings,
-                    node: Some(id),
-                    fixed: false,
-                };
-                hooks.draw_object(tree, id, &mut sink);
+                .push(item);
+                continue;
+            }
+        };
+        let Some(node) = tree.get(id) else { continue };
+        let mut xf = parent_xf;
+        let mut hidden = parent_hidden;
+        // Members of a scroll are drawn in its space and inside its area.
+        let mut child_forced = forced;
+        let mut clip_after: Option<bool> = None;
+        match &node.kind {
+            kind @ (NodeKind::GameObject(o)
+            | NodeKind::Text(o, _)
+            | NodeKind::Scroll(o, _)
+            | NodeKind::Joystick(o, _)) => {
+                if hidden || !o.visible {
+                    hidden = true;
+                } else {
+                    xf = parent_xf.then(poses.xform(id, o));
+                    // Shake moves the drawn image (and, through `xf`, its children), after
+                    // the physics pose: `x`, `y`, bodies and hit tests do not see it.
+                    if let Some(shake) = &o.shake {
+                        let [dx, dy] = shake.offset();
+                        xf.x += dx;
+                        xf.y += dy;
+                    }
+                    let fixed = forced.unwrap_or(o.fixed);
+                    let target = if fixed {
+                        &mut fixed_objects
+                    } else {
+                        &mut world
+                    };
+                    let space = if fixed { Space::Screen } else { Space::World };
+                    if let NodeKind::Joystick(_, j) = kind {
+                        for cmd in crate::joystick::draw_commands(o, j, xf, options.editor_preview)
+                        {
+                            target.push(DrawItem {
+                                space,
+                                node: Some(id),
+                                cmd,
+                            });
+                        }
+                    } else if let Some(cmd) = object_command(kind, xf) {
+                        target.push(DrawItem {
+                            space,
+                            node: Some(id),
+                            cmd,
+                        });
+                    }
+                    let mut sink = DrawSink {
+                        normal: target,
+                        fixed_items: &mut fixed_drawings,
+                        node: Some(id),
+                        fixed: false,
+                    };
+                    hooks.draw_object(tree, id, &mut sink);
+                    if let NodeKind::Scroll(_, s) = kind {
+                        let [l, b, r, t] = crate::scroll::area(o, xf);
+                        let target = if fixed {
+                            &mut fixed_objects
+                        } else {
+                            &mut world
+                        };
+                        target.push(DrawItem {
+                            space,
+                            node: Some(id),
+                            cmd: DrawCmd::PushClip {
+                                rect: [l as f32, b as f32, r as f32, t as f32],
+                            },
+                        });
+                        clip_after = Some(fixed);
+                        child_forced = Some(fixed);
+                        xf = crate::scroll::child_space(xf, s);
+                    }
+                }
             }
             NodeKind::Camera(c) if !camera_found => {
                 camera_found = true;
@@ -486,8 +607,16 @@ pub fn build_draw_list_with(
             }
             NodeKind::Camera(_) | NodeKind::Node => {}
         }
+        if let Some(fixed) = clip_after {
+            stack.push(Visit::PopClip { fixed, node: id });
+        }
         let children: Vec<NodeId> = tree.children(id).collect();
-        stack.extend(children.into_iter().rev().map(|c| (c, xf, hidden)));
+        stack.extend(children.into_iter().rev().map(|c| Visit::Node {
+            id: c,
+            parent_xf: xf,
+            hidden,
+            space: child_forced,
+        }));
     }
     let mut sink = DrawSink {
         normal: &mut world,
@@ -624,6 +753,12 @@ impl DrawList {
                     num(*width),
                     color.hex()
                 ),
+                DrawCmd::PushClip { rect } => format!(
+                    "clip {} to {}",
+                    pair([rect[0], rect[1]]),
+                    pair([rect[2], rect[3]])
+                ),
+                DrawCmd::PopClip => "end clip".to_owned(),
             };
             let _ = writeln!(out, "{space} {who} {cmd}");
         }

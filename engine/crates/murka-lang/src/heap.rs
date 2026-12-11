@@ -15,6 +15,8 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use murka_i18n::t;
+
 use crate::bytecode::{FunctionProto, HandlerProto, LockType, ModuleProto};
 use crate::diagnostic::TraceEntry;
 use crate::map::{Key, MapObj};
@@ -774,10 +776,10 @@ impl Heap {
     /// are interned; integral floats become ints (§10.2).
     pub fn insert_key(&mut self, v: Value) -> Result<(Key, Value), String> {
         match v {
-            Value::Nil => Err("map keys cannot be nil".to_owned()),
+            Value::Nil => Err(t!(LangMapKeyNil)),
             Value::Bool(b) => Ok((Key::Bool(b), v)),
             Value::Int(i) => Ok((Key::Int(i), v)),
-            Value::Float(f) => float_key(f).ok_or_else(|| "map keys cannot be nan".to_owned()),
+            Value::Float(f) => float_key(f).ok_or_else(|| t!(LangMapKeyNan)),
             Value::Obj(r) => {
                 let r = self.intern_ref(r);
                 Ok((Key::Obj(r.index), Value::Obj(r)))

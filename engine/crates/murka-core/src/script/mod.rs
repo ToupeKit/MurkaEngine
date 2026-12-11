@@ -18,13 +18,17 @@ mod anim;
 mod check;
 pub(crate) mod docs;
 mod hooks;
+mod joystick;
 mod loader;
 mod modules;
 mod objects;
 mod save;
+mod scroll;
+mod shake;
 mod sound;
 mod values;
 
+use murka_i18n::t;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -42,6 +46,7 @@ use crate::vfs::{ResPath, Vfs};
 pub use check::{CheckDiagnostic, CheckReport, NameUses, check_project, project_name_uses};
 pub use hooks::ScriptHooks;
 pub use loader::VfsLoader;
+pub(crate) use shake::reserved_name_problem;
 
 /// The project files with one of `extensions`, sorted (hidden folders are skipped).
 pub fn list_project_files(vfs: &dyn crate::vfs::Vfs, extensions: &[&str]) -> Vec<String> {
@@ -73,6 +78,13 @@ pub(crate) struct NativeIds {
     pub game_object: NativeClassId,
     pub text: NativeClassId,
     pub camera: NativeClassId,
+    /// `Scroll` objects and their `scroll` part (`docs/m15.1.md` §6).
+    pub scroll: NativeClassId,
+    pub scroll_position: NativeClassId,
+    /// `Joystick` objects and their `knob` and `direction` parts (`docs/m15.1.md` §8).
+    pub joystick: NativeClassId,
+    pub joystick_knob: NativeClassId,
+    pub joystick_direction: NativeClassId,
     pub texture: NativeClassId,
     pub font: NativeClassId,
     pub color: NativeClassId,
@@ -147,6 +159,8 @@ pub(crate) struct EventData {
     pub kind: Option<&'static str>,
     /// `event.key` of a key event.
     pub key: Option<String>,
+    /// `event.scrolled`: `released` because a scroll took the finger.
+    pub scrolled: bool,
 }
 
 /// The bindings' part of the [`World`].
@@ -246,8 +260,8 @@ impl fmt::Display for GameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GameError::Engine(e) => write!(f, "{e}"),
-            GameError::Compile(_) => f.write_str("the scripts have errors"),
-            GameError::Script(_) => f.write_str("a script error stopped the game"),
+            GameError::Compile(_) => f.write_str(&t!(CoreGameScriptsHaveErrors)),
+            GameError::Script(_) => f.write_str(&t!(CoreGameScriptErrorStopped)),
         }
     }
 }

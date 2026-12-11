@@ -1,5 +1,7 @@
 package com.kbs.murkaengine.editor.export
 
+import com.kbs.murkaengine.editor.util.AppStrings
+import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.editor.project.DataValue
 import com.kbs.murkaengine.editor.project.PackageName
 import com.kbs.murkaengine.editor.project.assignment
@@ -201,7 +203,7 @@ object ExportAnswers {
         aliases = r.strings("aliases"),
     )
 
-    private fun unreadable(json: String) = ExportError("io", "unreadable answer from the engine: ${json.take(200)}")
+    private fun unreadable(json: String) = ExportError("io", AppStrings.get(R.string.engine_answer_unreadable_detail, json.take(200)))
 
     fun parseExport(json: String): Result<ApkResult> {
         val r = root(json) ?: return failure(unreadable(json))

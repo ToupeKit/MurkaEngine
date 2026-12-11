@@ -1,0 +1,166 @@
+# desktop murka program messages (murka-cli). English is the source.
+# Keys start with "cli.". Filled by part L2 (docs/m15.1.md §10.2).
+
+# ---- Command line errors (murka-cli main.rs). Option names (--size, --frames), commands and
+# file formats stay as written; the USAGE help text stays English (a developer reference).
+# name: the option.
+cli.arg.needs_value = '{name}' needs a value
+# got: what the user typed.
+cli.arg.bad_size = '--size' needs WIDTHxHEIGHT in pixels (like 720x1280), got '{got}'
+cli.arg.bad_frames = '--frames' needs a whole number, got '{got}'
+cli.arg.bad_seconds = '{flag}' needs a number of seconds, got '{got}'
+cli.arg.seconds_positive = '{flag}' must be more than 0 seconds, got '{got}' (a frame must move time forward)
+cli.arg.bad_frame_number = '--simulate-context-loss' needs a frame number (1 or more), got '{got}'
+cli.arg.screenshot_needs_file = '--screenshot' needs a file name
+cli.arg.input_needs_file = '--input' needs a file
+cli.arg.save_dir_needs_dir = '--save-dir' needs a directory
+# arg: the argument as the program shows it (in quotes).
+cli.arg.unknown_option = unknown option {arg}
+cli.arg.unexpected = unexpected argument {arg}
+cli.arg.run_needs_dir = 'run' needs <game_dir>
+cli.arg.headless_screenshot = '--headless' runs without GL, so it cannot make a '--screenshot'; use one of them
+cli.arg.headless_context_loss = '--headless' runs without GL, so it has no GL context to lose; use '--simulate-context-loss' with '--screenshot' or a window
+cli.arg.missing_command = missing command
+cli.arg.unknown_command = unknown command {command}
+# command: the command; what: a placeholder like <game_dir>.
+cli.arg.command_needs = '{command}' needs {what}
+cli.arg.root_needs_dir = '--root' needs a directory
+cli.arg.root_twice = '--root' is given twice
+cli.arg.script_needs_file = 'script' needs <file.murka>
+# from: --lang or MURKA_LANG; code: what was given.
+cli.arg.unknown_language = {from}: unknown language {code} (use en, ru or uk)
+cli.arg.lang_needs_code = --lang needs en, ru or uk
+
+# ---- Running scripts and games (main.rs) ----
+cli.script.outside_project = the file is outside the project folder (it resolves to {path})
+cli.script.too_large = source file is too large ({size} bytes; the limit is {limit})
+cli.script.not_a_file = {path}: not a file
+cli.script.not_inside = {path} is not inside the project folder {root}
+cli.script.not_utf8 = script path is not valid UTF-8: {path}
+cli.run.no_gl = no {api} for --screenshot: {error}
+cli.run.renderer_setup = cannot set up the renderer: {error}
+cli.run.renderer_setup_again = cannot set up the renderer again: {error}
+cli.run.context_loss = simulated a lost GL context after frame {frame}
+cli.run.cannot_write = cannot write {path}: {error}
+cli.run.no_picture = no picture was rendered
+cli.run.snapshot_title = --- DrawList after {frames} frames ---
+cli.check.summary = {dir}: {scripts} script(s), {scenes} scene(s): {errors} error(s), {warnings} warning(s)
+
+# ---- The --input file of a run (input_file.rs). Action words (down, move, key) stay code. ----
+cli.input.line = line {line}: {message}
+cli.input.bad_frame = '{word}' is not a frame number (1 or more)
+cli.input.action_missing = an action is missing after the frame
+cli.input.frame_too_large = frame number is too large
+cli.input.cancel_extra = 'cancel' takes nothing more
+cli.input.key_needs_name = 'key' needs one key name, like 'key back'
+cli.input.unknown_action = unknown action '{action}' (down, move, up, tap, cancel, key)
+cli.input.not_number = '{text}' is not a number
+cli.input.not_finger = '{text}' is not a finger number (0 or more)
+cli.input.touch_args = a touch needs X Y and maybe a finger number, like 'down -300 -100'
+
+# ---- Sound output (audio.rs). The "murka: warning:" label stays English. ----
+# reason: one of the cli.audio.* texts.
+cli.audio.no_sound = no sound: {reason}; the game runs without it
+cli.audio.no_device = no audio output device
+cli.audio.no_format = the audio device has no output format ({error})
+cli.audio.mixer_in_use = the mixer is already in use
+cli.audio.bad_sample_format = unsupported sample format {format}
+cli.audio.cannot_start = cannot start the audio stream ({error})
+cli.audio.cannot_open = cannot open the audio device ({error})
+cli.audio.output_error = audio output: {error}
+
+# ---- The game window (window.rs) ----
+cli.window.cannot_open = cannot open a window: {error} (is a display available?)
+cli.window.failed = the window failed: {error}
+cli.window.no_config = no {api} configuration: {error}
+cli.window.not_created = the window could not be created
+cli.window.no_context = cannot create an {api} context: {error}
+cli.window.vsync = cannot set vsync: {error}
+cli.window.game_stopped = the game stopped because of the error above; press Esc to close
+cli.window.title_stopped = {name} — stopped by an error (see the terminal)
+cli.window.cannot_show = cannot show the frame: {error}
+cli.window.driver_no_config = the graphics driver offers no {api} configuration for a window
+
+# ---- murka export and keygen (export.rs). The apk-check, aab-check, scene and collision
+# commands and the Gradle template build are developer tools and stay English. ----
+# flag: the option; what: one of the cli.flag.* phrases.
+cli.flag.needs = '{flag}' needs {what}
+cli.flag.twice = '{flag}' is given twice
+cli.flag.not_text = '{flag}' {value} is not valid text
+cli.flag.package = a package name like com.yourname.catgame
+cli.flag.keystore = a key file (make one with: murka keygen my-games.p12)
+cli.flag.alias = the key's name in the keystore
+cli.flag.abi = arm64-v8a, armeabi-v7a or both
+cli.flag.template = the player template APK (player-template.apk), or with --aab the AAB kit (player-aab-kit.zip)
+cli.flag.libs = an APK with lib/<abi>/libmurka.so, or a folder with <abi>/libmurka.so
+cli.flag.out = the file to write (.apk, or .aab with --aab)
+cli.flag.key_name = a name for the key
+cli.flag.studio = your name or studio
+cli.flag.bad_abi = '--abi' is arm64-v8a, armeabi-v7a or both, not {value} (example: --abi both)
+cli.flag.alias_needs_keystore = '--alias' needs '--keystore FILE' (the key is in that keystore)
+cli.flag.export_needs_dir = 'export' needs <game_dir>
+cli.flag.keygen_needs_file = 'keygen' needs <file>, for example my-games.p12
+
+# ---- Passwords ----
+cli.secret.env_not_text = {env} is not valid text
+cli.secret.no_terminal = {prompt}: no terminal to ask on; set the environment variable {env}
+cli.secret.cannot_hide = cannot hide the typed password (stty failed); set the environment variable {env} instead
+cli.secret.cannot_read = cannot read the password: {error}
+cli.secret.empty = no password typed
+cli.secret.prompt_store = Keystore password
+cli.secret.prompt_key = Key password
+cli.secret.prompt_password = Password
+cli.secret.prompt_again = Password again
+
+# ---- Export ----
+cli.export.no_home = no home folder (HOME) for the default test key
+cli.export.making_default_key = making the default test key {path} (once) ...
+cli.export.dir_hint = hint: give the game's folder, the one that holds project.mproj
+cli.export.dir_usage = usage: murka export [options] <game_dir>
+cli.export.dir_example = example: murka export examples/catgame
+cli.export.is_file = {shown} is a file, not a game folder
+cli.export.is_manifest_hint = hint: give the folder of project.mproj, not the file itself
+cli.export.dir_missing = the folder {shown} does not exist
+cli.export.no_manifest = {shown} has no project.mproj, so it is not a game folder
+cli.export.checking = checking {dir} ...
+cli.export.project_errors = the project has errors (above); fix them and export again
+cli.export.keystore_missing = keystore {path} not found
+cli.export.keystore_missing_hint = hint: make one with: murka keygen my-games.p12
+cli.export.keystore_in_project = the keystore is inside the game folder; it is never packed into the APK, but keep it somewhere else so it is not shared with the project
+# what: the thing exported (cli.export.what_*); abis: comma separated.
+cli.export.exporting = exporting {what} {version} ({abis}) ...
+cli.export.what_bundle = an app bundle of {package}
+# size: megabytes with one decimal.
+cli.export.done = done: {output} ({size} MB), package {package}, version {version} ({code})
+cli.export.kit_line = AAB kit: {path}
+cli.export.template_line = template: {path}
+cli.export.engine_line = engine {abi}: {path}
+cli.export.signer_line = signer SHA-256: {sha}
+cli.export.upload_hint = upload it in the Google Play Console (signed with your upload key: JAR signature, SHA-256); check it with: murka aab-check "{path}"
+cli.export.play_64bit = note: Google Play needs arm64-v8a: leave out --abi or use --abi both
+cli.export.install_hint = install on a phone (USB debugging on): adb install -r "{path}"
+cli.export.debug_key_aab = note: signed with the default test key, which Google Play should never get as your upload key: murka export --aab --keystore my-games.p12 {dir}
+cli.export.debug_key_apk = note: signed with the default test key; to publish, sign with your own key: murka export --keystore my-games.p12 {dir}
+cli.export.keep_package = note: to keep this package name, write package = "{package}" in project.mproj
+
+# ---- Keygen ----
+cli.keygen.exists = {path} already exists; a keystore is never overwritten (losing a key means you can never update your games)
+cli.keygen.exists_hint = hint: choose a new file name, like my-games-2.p12
+cli.keygen.no_folder = the folder {path} does not exist
+cli.keygen.no_folder_hint = hint: make it first, or choose another place
+cli.keygen.choose_password = Choose a password for the keystore (at least {min} characters; it is not shown).
+cli.keygen.passwords_differ = the two passwords are different; nothing was made
+cli.keygen.password_short = the password must have at least {min} characters (the keytool rule)
+cli.keygen.password_short_example = example: MURKA_KEYSTORE_PASSWORD='a-long-secret' murka keygen my-games.p12
+cli.keygen.making = making an RSA 2048 key ...
+# sha: the certificate fingerprint; file, alias: the keystore and its key name.
+cli.keygen.made = \n==========================================================================\nMade the keystore {file} (key name '{alias}', PKCS#12).\nSHA-256: {sha}\n\nKEEP IT SAFE. Back up this file and its password now (another disk, a USB\nstick, a password manager). If you lose either, you can NEVER publish an\nupdate of a game signed with it. Never share it, never put it in a game\nfolder or a git repository (*.jks, *.keystore and *.p12 are ignored there).\n\nUse it: murka export --keystore {file} <game_dir>\n==========================================================================
+
+# ---- Game player and editor bridge (murka-android). The labels "error:" and "warning:" are
+# added by the code and stay English: the editor's console reads them. ----
+cli.player.game_stopped = the game stopped because of the error above
+cli.player.log_too_long = the log is too long; the rest of this run is only in logcat
+# error: why the default font could not be read.
+cli.player.no_text = {error}; texts are not drawn
+cli.player.cannot_open_project = cannot open the project folder {path}: {error}
+cli.player.cannot_open_folder = cannot open the project folder: {error}

@@ -5,15 +5,16 @@
 
 use std::collections::BTreeMap;
 
+use murka_i18n::t;
 use murka_lang::ast::{ClassMember, Expr, ExprKind, FieldForm, Module, Stmt, StmtKind};
-use murka_lang::{Diagnostic, SourceId, Span, parse};
+use murka_lang::{Diagnostic, SourceId, Span, parse_with_aliases};
 
 use super::lit::{self, ColorForm, Lit};
 use super::text::Text;
 use super::walk::{runs_a_call, walk_block};
 use crate::classdb::{ClassId, ClassRegistry};
 use crate::format::parse_scene;
-use crate::manifest::{Manifest, Stretch};
+use crate::manifest::{MANIFEST_FILE, Manifest, Orientation, Stretch};
 use crate::value::Color;
 use crate::vfs::{ResPath, Vfs};
 
@@ -44,7 +45,9 @@ pub struct SyntaxError {
 /// Parses a script; `Err` holds its first syntax error.
 pub(crate) fn parse_script(path: &str, full: &str) -> Result<Script, SyntaxError> {
     let text = Text::new(full);
-    match parse(SourceId(0), &text.body) {
+    // `Camera.x = 0` is the same camera line as `camera.x = 0` (`docs/m15.1.md` §5.1).
+    let aliases = [("Camera".to_owned(), "camera".to_owned())];
+    match parse_with_aliases(SourceId(0), &text.body, &aliases) {
         Ok(module) => Ok(Script { text, module }),
         Err(diagnostics) => Err(first_error(path, &diagnostics)),
     }
@@ -63,7 +66,7 @@ fn first_error(path: &str, diagnostics: &[Diagnostic]) -> SyntaxError {
             file: path.to_owned(),
             line: 0,
             col: 0,
-            message: "the file cannot be read".to_owned(),
+            message: t!(SceneReadFileUnreadable),
             hints: Vec::new(),
         },
     }
@@ -76,6 +79,10 @@ pub enum Kind {
     Circle,
     Text,
     Picture,
+    /// `create.Scroll(name, x, y, width, height)` (`docs/m15.1.md` §6, §11).
+    Scroll,
+    /// `create.Joystick(name, x, y, width, height, radius)` (`docs/m15.1.md` §8, §11).
+    Joystick,
     Class,
 }
 
@@ -86,6 +93,8 @@ impl Kind {
             Kind::Circle => "Circle",
             Kind::Text => "Text",
             Kind::Picture => "Picture",
+            Kind::Scroll => "Scroll",
+            Kind::Joystick => "Joystick",
             Kind::Class => "Class",
         }
     }
@@ -96,6 +105,8 @@ impl Kind {
             "Circle" => Kind::Circle,
             "Text" => Kind::Text,
             "Picture" => Kind::Picture,
+            "Scroll" => Kind::Scroll,
+            "Joystick" => Kind::Joystick,
             "Class" => Kind::Class,
             _ => return None,
         })
@@ -279,6 +290,19 @@ impl Object {
                     out.push(("size".to_owned(), Lit::Pair([w, h])));
                 }
             }
+            Kind::Scroll => {
+                if let (Some(w), Some(h)) = (num(3), num(4)) {
+                    out.push(("size".to_owned(), Lit::Pair([w.max(0.0), h.max(0.0)])));
+                }
+            }
+            Kind::Joystick => {
+                if let (Some(w), Some(h)) = (num(3), num(4)) {
+                    out.push(("size".to_owned(), Lit::Pair([w.max(0.0), h.max(0.0)])));
+                }
+                if let Some(r) = num(5) {
+                    out.push(("radius".to_owned(), Lit::Num(r.max(0.0))));
+                }
+            }
             Kind::Class => {}
         }
         if self.group_first {
@@ -383,6 +407,9 @@ pub struct SceneCode {
     pub status: Status,
     pub design: [u32; 2],
     pub stretch: Stretch,
+    /// `display.orientation`: an `Auto` game's design size turns with the phone, so the
+    /// editor offers a portrait/landscape frame (`docs/m15.1.md` §7).
+    pub orientation: Orientation,
     pub objects: Vec<Object>,
     pub hidden: Vec<Hidden>,
     pub camera: Camera,
@@ -398,6 +425,38 @@ pub struct SceneCode {
     pub(crate) named_creates: Vec<(String, Span, Span)>,
 }
 
+impl SceneCode {
+    /// The scroll each shown object is a member of (by object index; `docs/m15.1.md` §6,
+    /// §11): the first scroll (in file order) whose literal `objects` list names it. Objects
+    /// a scroll cannot hold (another scroll, a joystick, an object with a body type) and the
+    /// scroll itself are never members, like in the engine. A scroll whose `objects` is
+    /// code (locked) has no members here.
+    pub fn scroll_members(&self) -> Vec<Option<usize>> {
+        let len = self.objects.iter().map(|o| o.index + 1).max().unwrap_or(0);
+        let mut member_of = vec![None; len];
+        for s in self.objects.iter().filter(|o| o.base == "Scroll") {
+            let Some(Value::Lit(Lit::Names(names))) = s.value("objects") else {
+                continue;
+            };
+            for o in &self.objects {
+                if o.index == s.index || !names.contains(&o.name) || !can_be_member(o) {
+                    continue;
+                }
+                if let Some(slot) = member_of.get_mut(o.index) {
+                    slot.get_or_insert(s.index);
+                }
+            }
+        }
+        member_of
+    }
+}
+
+/// An object a scroll may hold: not a scroll, not a joystick, no physics body.
+pub(super) fn can_be_member(o: &Object) -> bool {
+    !matches!(o.base, "Scroll" | "Joystick")
+        && !matches!(o.value("type"), Some(Value::Lit(Lit::Body(_))))
+}
+
 /// The `create` members that a project class of the same name cannot take over.
 const CREATE_MEMBERS: &[&str] = &[
     "Square",
@@ -405,10 +464,34 @@ const CREATE_MEMBERS: &[&str] = &[
     "Text",
     "Picture",
     "Animation",
+    "Scroll",
+    "Joystick",
     "Scene",
+    "square",
+    "circle",
+    "text",
+    "picture",
+    "animation",
+    "scroll",
+    "joystick",
+    "scene",
     "class",
     "shape",
 ];
+
+/// The kind a built-in `create` member makes, written Capitalized or all lowercase
+/// (`Square`/`square`, `docs/m15.1.md` §4). The spelling in the file is never changed.
+pub(crate) fn builtin_kind(word: &str) -> Option<Kind> {
+    Some(match word {
+        "Square" | "square" => Kind::Square,
+        "Circle" | "circle" => Kind::Circle,
+        "Text" | "text" => Kind::Text,
+        "Picture" | "picture" => Kind::Picture,
+        "Scroll" | "scroll" => Kind::Scroll,
+        "Joystick" | "joystick" => Kind::Joystick,
+        _ => return None,
+    })
+}
 
 /// The callee as a dotted path (`create.class.Player` → `["create", "class", "Player"]`).
 pub(crate) fn callee_path(e: &Expr) -> Option<Vec<&str>> {
@@ -461,20 +544,22 @@ pub(crate) fn create_call<'a>(e: &'a Expr, classes: &[String]) -> Option<CreateC
     let path = callee_path(callee)?;
     let is_class = |n: &str| classes.iter().any(|c| c == n);
     let (kind, class) = match path.as_slice() {
-        ["create", "shape", "Square"] => (Kind::Square, None),
-        ["create", "shape", "Circle"] => (Kind::Circle, None),
+        [
+            "create",
+            "shape",
+            k @ ("Square" | "square" | "Circle" | "circle"),
+        ] => (builtin_kind(k)?, None),
         ["create", "class", c] => (Kind::Class, Some((*c).to_owned())),
-        ["create", k @ ("Square" | "Circle" | "Text" | "Picture")] => {
-            let kind = Kind::parse(k)?;
-            if is_class(k) {
+        ["create", k] if builtin_kind(k).is_some() => {
+            let kind = builtin_kind(k)?;
+            // A class named like the kind in either spelling makes `create.k` unclear.
+            let capitalized = kind.as_str();
+            if is_class(k) || is_class(capitalized) {
                 return Some(CreateCall {
                     kind,
                     class: None,
                     args,
-                    problem: Some(format!(
-                        "'{k}' is both a kind and your class (write create.shape.{k} or \
-                         create.class.{k})"
-                    )),
+                    problem: Some(t!(SceneReadKindAndClass, name = k)),
                 });
             }
             (kind, None)
@@ -487,7 +572,7 @@ pub(crate) fn create_call<'a>(e: &'a Expr, classes: &[String]) -> Option<CreateC
     let mut problem = None;
     if let Some(c) = &class {
         if !is_class(c) {
-            problem = Some(format!("there is no class '{c}' in the project"));
+            problem = Some(t!(SceneReadNoClass, name = c));
         }
     }
     let count_ok = match kind {
@@ -495,10 +580,12 @@ pub(crate) fn create_call<'a>(e: &'a Expr, classes: &[String]) -> Option<CreateC
         Kind::Circle => args.len() == 4,
         Kind::Text => args.len() == 6,
         Kind::Picture => args.len() == 4 || args.len() == 6,
+        Kind::Scroll => args.len() == 5,
+        Kind::Joystick => args.len() == 6,
         Kind::Class => args.len() >= 3,
     };
     if !count_ok && problem.is_none() {
-        problem = Some("wrong number of arguments".to_owned());
+        problem = Some(t!(SceneReadWrongArgCount));
     }
     Some(CreateCall {
         kind,
@@ -588,6 +675,12 @@ pub(crate) fn class_base(classes: &[ClassSummary], class: &str) -> &'static str 
         if name == "Text" {
             return "Text";
         }
+        if name == "Scroll" {
+            return "Scroll";
+        }
+        if name == "Joystick" {
+            return "Joystick";
+        }
         current = classes
             .iter()
             .find(|c| c.name == name)
@@ -596,27 +689,38 @@ pub(crate) fn class_base(classes: &[ClassSummary], class: &str) -> &'static str 
     "GameObject"
 }
 
-/// A property of engine objects (`GameObject` or `Text`).
+/// A property of engine objects (`GameObject`, `Text`, `Scroll` or `Joystick`).
 pub(crate) fn is_property(name: &str) -> bool {
     thread_local! {
         static REGISTRY: ClassRegistry = ClassRegistry::builtin();
     }
     REGISTRY.with(|r| {
-        r.property(ClassRegistry::TEXT, name)
-            .is_some_and(|(_, info)| !info.read_only)
+        [
+            ClassRegistry::TEXT,
+            ClassRegistry::SCROLL,
+            ClassRegistry::JOYSTICK,
+        ]
+        .into_iter()
+        .any(|c| r.property(c, name).is_some_and(|(_, info)| !info.read_only))
             || name == "xy"
     })
+}
+
+/// The registry class of an object's base (`GameObject`, `Text` or `Scroll`).
+pub(crate) fn base_class(base: &str) -> ClassId {
+    match base {
+        "Text" => ClassRegistry::TEXT,
+        "Scroll" => ClassRegistry::SCROLL,
+        "Joystick" => ClassRegistry::JOYSTICK,
+        _ => ClassRegistry::GAME_OBJECT,
+    }
 }
 
 fn has_property(base: &str, name: &str) -> bool {
     thread_local! {
         static REGISTRY: ClassRegistry = ClassRegistry::builtin();
     }
-    let class: ClassId = if base == "Text" {
-        ClassRegistry::TEXT
-    } else {
-        ClassRegistry::GAME_OBJECT
-    };
+    let class = base_class(base);
     name == "xy"
         || REGISTRY.with(|r| {
             r.property(class, name)
@@ -645,6 +749,14 @@ fn panel_keys(prop: &str, kind: Kind) -> &'static [&'static str] {
         // The Collision choice (`docs/collision-editor.md` §6): both lines set it.
         "collision" | "body.shape" => &["collision"],
         "body.sensor" => &["sensor"],
+        "objects" => &["objects"],
+        "direction" => &["direction"],
+        "deadzone" => &["deadzone"],
+        "momentum" => &["momentum"],
+        "radius" if kind == Kind::Joystick => &["radius"],
+        "knob.color" => &["knob.color"],
+        "knob.texture" => &["knob.picture"],
+        "knob.size" => &["knob.size"],
         _ => &[],
     }
 }
@@ -660,6 +772,13 @@ pub(crate) fn is_line_value(kind: Kind, key: &str) -> bool {
         (Kind::Picture, "picture" | "width" | "height") => false,
         (Kind::Square, "width" | "height") => false,
         (Kind::Circle, "radius") => false,
+        (Kind::Scroll, "width" | "height") => false,
+        (Kind::Joystick, "width" | "height" | "radius") => false,
+        (
+            _,
+            "objects" | "direction" | "deadzone" | "momentum" | "knob.color" | "knob.picture"
+            | "knob.size",
+        ) => true,
         (Kind::Class, "width" | "height" | "text" | "scale") => true,
         (_, "color" | "picture") => true,
         _ => false,
@@ -681,8 +800,42 @@ pub(crate) fn default_value(key: &str) -> Option<Lit> {
         "sensor" => Lit::Bool(false),
         "color" => Lit::Color(Color::WHITE, ColorForm::Rgb),
         "scale" => Lit::Num(1.0),
+        "objects" => Lit::Names(Vec::new()),
+        "direction" => Lit::Word("vertical".to_owned()),
+        "deadzone" => Lit::Num(crate::scroll::DEFAULT_DEADZONE),
+        "momentum" => Lit::Bool(true),
+        "knob.color" => Lit::Color(
+            Color {
+                a: crate::joystick::KNOB_ALPHA,
+                ..Color::WHITE
+            },
+            ColorForm::Rgba,
+        ),
+        "knob.picture" => Lit::Nil,
+        "knob.size" => Lit::Nil,
         _ => return None,
     })
+}
+
+/// [`default_value`] for an object of `kind`: a joystick's `type` is `fixed` and its base
+/// is a translucent white.
+pub(crate) fn default_value_of(kind: Kind, base: &str, key: &str) -> Option<Lit> {
+    if kind == Kind::Joystick || base == "Joystick" {
+        match key {
+            "type" => return Some(Lit::Word("fixed".to_owned())),
+            "color" => {
+                return Some(Lit::Color(
+                    Color {
+                        a: crate::joystick::BASE_ALPHA,
+                        ..Color::WHITE
+                    },
+                    ColorForm::Rgba,
+                ));
+            }
+            _ => {}
+        }
+    }
+    default_value(key)
 }
 
 /// The panel keys of a kind (besides `x`, `y`).
@@ -693,6 +846,27 @@ pub(crate) fn panel_keys_of(kind: Kind, base: &str) -> Vec<&'static str> {
         Kind::Circle => keys.extend(["radius", "color", "picture"]),
         Kind::Text => keys.extend(["scale", "color", "text"]),
         Kind::Picture => keys.extend(["picture", "width", "height", "color"]),
+        Kind::Scroll => keys.extend([
+            "width",
+            "height",
+            "color",
+            "picture",
+            "objects",
+            "direction",
+            "deadzone",
+            "momentum",
+        ]),
+        Kind::Joystick => keys.extend([
+            "width",
+            "height",
+            "radius",
+            "color",
+            "picture",
+            "deadzone",
+            "knob.color",
+            "knob.picture",
+            "knob.size",
+        ]),
         Kind::Class => {
             keys.extend(["width", "height", "color", "picture"]);
             if base == "Text" {
@@ -700,16 +874,11 @@ pub(crate) fn panel_keys_of(kind: Kind, base: &str) -> Vec<&'static str> {
             }
         }
     }
-    keys.extend([
-        "rotation",
-        "alpha",
-        "visible",
-        "flipX",
-        "type",
-        "fixed",
-        "collision",
-        "sensor",
-    ]);
+    keys.extend(["rotation", "alpha", "visible", "flipX", "type", "fixed"]);
+    // A joystick's `type` is how it moves; it has no physics body.
+    if kind != Kind::Joystick && base != "Joystick" {
+        keys.extend(["collision", "sensor"]);
+    }
     keys
 }
 
@@ -763,7 +932,7 @@ pub fn read_scene(
 ) -> Result<SceneCode, String> {
     let entry = manifest
         .scene(scene)
-        .ok_or_else(|| format!("there is no scene named '{scene}' in project.mproj"))?;
+        .ok_or_else(|| t!(SceneReadNoScene, scene = scene, file = MANIFEST_FILE))?;
     let classes = read_classes(sources);
     let mut code = SceneCode {
         scene: scene.to_owned(),
@@ -771,6 +940,7 @@ pub fn read_scene(
         status: Status::NoScript,
         design: [manifest.display.width, manifest.display.height],
         stretch: manifest.display.stretch,
+        orientation: manifest.display.orientation,
         objects: Vec::new(),
         hidden: Vec::new(),
         camera: Camera {
@@ -793,9 +963,7 @@ pub fn read_scene(
         return Ok(code);
     };
     let Some(full) = sources.files.get(&script) else {
-        code.status = Status::Unreadable(format!(
-            "the scene script '{script}' does not exist or is not text"
-        ));
+        code.status = Status::Unreadable(t!(SceneReadScriptMissing, script = &script));
         return Ok(code);
     };
     match parse_script(&script, full) {
@@ -1053,29 +1221,29 @@ fn is_camera_target(targets: &[Expr]) -> bool {
 
 fn hidden_reason(call: &CreateCall<'_>, inside: Option<&str>, root: bool, e: &Expr) -> String {
     if let Some(i) = inside {
-        return format!("inside {i}");
+        return t!(SceneHiddenInside, place = i);
     }
     if !root {
-        return "its result is used by other code on the line".to_owned();
+        return t!(SceneHiddenResultUsed);
     }
     if let Some(p) = &call.problem {
         return p.clone();
     }
     match call.args.first().map(|a| &a.kind) {
-        Some(ExprKind::FString(_)) => return "the name is an f-string (made by code)".to_owned(),
+        Some(ExprKind::FString(_)) => return t!(SceneHiddenNameFstring),
         Some(ExprKind::Str(_)) => {}
-        _ => return "the name is not a text in quotes".to_owned(),
+        _ => return t!(SceneHiddenNameNotText),
     }
     if call.args.len() < 3
         || lit::number(&call.args[1]).is_none()
         || lit::number(&call.args[2]).is_none()
     {
-        return "x or y is code, not a number".to_owned();
+        return t!(SceneHiddenXyCode);
     }
     if matches!(&e.kind, ExprKind::Call { implicit: true, .. }) {
-        return "it is not a call".to_owned();
+        return t!(SceneHiddenNotACall);
     }
-    "it shares its line with other code".to_owned()
+    t!(SceneHiddenSharesLine)
 }
 
 /// Makes the object of a shown create call (values are filled later).
@@ -1100,6 +1268,8 @@ fn new_object(
     let base = match &call.class {
         Some(c) => class_base(&code.classes, c),
         None if call.kind == Kind::Text => "Text",
+        None if call.kind == Kind::Scroll => "Scroll",
+        None if call.kind == Kind::Joystick => "Joystick",
         None => "GameObject",
     };
     let missing_init = match &call.class {
@@ -1263,11 +1433,7 @@ fn convertible(base: &str, prop: &str, value: &Lit) -> bool {
     thread_local! {
         static REGISTRY: ClassRegistry = ClassRegistry::builtin();
     }
-    let class = if base == "Text" {
-        ClassRegistry::TEXT
-    } else {
-        ClassRegistry::GAME_OBJECT
-    };
+    let class = base_class(base);
     REGISTRY.with(|r| {
         r.property(class, prop)
             .is_some_and(|(_, info)| info.convert(&value.to_data()).is_ok())
@@ -1340,6 +1506,15 @@ fn fill_values(o: &mut Object, classes: &[ClassSummary]) {
                 values.insert("height", lit_of(o, 5));
             }
         }
+        Kind::Scroll => {
+            values.insert("width", lit_of(o, 3));
+            values.insert("height", lit_of(o, 4));
+        }
+        Kind::Joystick => {
+            values.insert("width", lit_of(o, 3));
+            values.insert("height", lit_of(o, 4));
+            values.insert("radius", lit_of(o, 5));
+        }
         Kind::Class => {}
     }
     // Applied lines (the last one wins) and opaque lines (they lock).
@@ -1381,7 +1556,7 @@ fn fill_values(o: &mut Object, classes: &[ClassSummary]) {
     // Values not set anywhere: the defaults.
     for key in panel_keys_of(o.kind, o.base) {
         if !values.contains_key(key) {
-            if let Some(d) = default_value(key) {
+            if let Some(d) = default_value_of(o.kind, o.base, key) {
                 values.insert(key, (Value::Lit(d), Source::Default));
             }
         }

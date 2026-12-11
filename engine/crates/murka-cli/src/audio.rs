@@ -8,6 +8,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, OutputCallbackInfo, SampleFormat, SizedSample, StreamConfig};
 use murka_audio::Mixer;
+use murka_i18n::t;
 use murka_runtime::Player;
 
 /// Frames rendered per mixer call; a longer device buffer is filled in several calls.
@@ -24,7 +25,7 @@ pub fn start(player: &mut Player) -> Option<AudioOutput> {
     match open(player) {
         Ok(output) => Some(output),
         Err(e) => {
-            eprintln!("murka: warning: no sound: {e}; the game runs without it");
+            eprintln!("murka: warning: {}", t!(CliAudioNoSound, reason = e));
             None
         }
     }
@@ -34,16 +35,16 @@ fn open(player: &mut Player) -> Result<AudioOutput, String> {
     let host = cpal::default_host();
     let device = host
         .default_output_device()
-        .ok_or_else(|| "no audio output device".to_owned())?;
+        .ok_or_else(|| t!(CliAudioNoDevice))?;
     let supported = device
         .default_output_config()
-        .map_err(|e| format!("the audio device has no output format ({e})"))?;
+        .map_err(|e| t!(CliAudioNoFormat, error = e.to_string()))?;
     let format = supported.sample_format();
     let config = supported.config();
     let mut mixer = player
         .game_mut()
         .take_mixer()
-        .ok_or_else(|| "the mixer is already in use".to_owned())?;
+        .ok_or_else(|| t!(CliAudioMixerInUse))?;
     mixer.set_output_rate(config.sample_rate);
     let built = match format {
         SampleFormat::F32 => build::<f32>(&device, &config, mixer),
@@ -52,7 +53,7 @@ fn open(player: &mut Player) -> Result<AudioOutput, String> {
         SampleFormat::I32 => build::<i32>(&device, &config, mixer),
         SampleFormat::F64 => build::<f64>(&device, &config, mixer),
         other => Err(Box::new((
-            format!("unsupported sample format {other}"),
+            t!(CliAudioBadSampleFormat, format = other.to_string()),
             Some(mixer),
         ))),
     };
@@ -69,7 +70,7 @@ fn open(player: &mut Player) -> Result<AudioOutput, String> {
     };
     stream
         .play()
-        .map_err(|e| format!("cannot start the audio stream ({e})"))?;
+        .map_err(|e| t!(CliAudioCannotStart, error = e.to_string()))?;
     Ok(AudioOutput { _stream: stream })
 }
 
@@ -101,11 +102,16 @@ where
         };
         render_into(m, out, channels, &mut stereo);
     };
-    let errors = |e: cpal::Error| eprintln!("murka: warning: audio output: {e}");
+    let errors = |e: cpal::Error| {
+        eprintln!(
+            "murka: warning: {}",
+            t!(CliAudioOutputError, error = e.to_string())
+        )
+    };
     match device.build_output_stream::<T, _, _>(*config, callback, errors, None) {
         Ok(stream) => Ok(stream),
         Err(e) => {
-            let message = format!("cannot open the audio device ({e})");
+            let message = t!(CliAudioCannotOpen, error = e.to_string());
             Err(Box::new((
                 message,
                 slot.lock().ok().and_then(|mut m| m.take()),

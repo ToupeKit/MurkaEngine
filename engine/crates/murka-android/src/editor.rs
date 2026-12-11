@@ -3,6 +3,7 @@
 //! `docs/scene-editor.md` §5.3). Platform-independent, so they are tested on the desktop;
 //! `android::jni` only converts the arguments.
 
+use murka_i18n::t;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -16,7 +17,8 @@ use murka_runtime::ScenePreview;
 /// editor's unsaved texts). Paths that are not project paths cannot be scripts of this
 /// project and are ignored.
 fn project_vfs(dir: &Path, overlays: &[(String, String)]) -> Result<OverlayVfs, String> {
-    let base = DirVfs::new(dir).map_err(|e| format!("cannot open the project folder: {e}"))?;
+    let base =
+        DirVfs::new(dir).map_err(|e| t!(CliPlayerCannotOpenFolder, error = e.to_string()))?;
     let mut vfs = OverlayVfs::new(Box::new(base));
     for (path, text) in overlays {
         if let Ok(path) = ResPath::new(path) {
@@ -72,8 +74,9 @@ pub fn scene_uses_json(
 /// `previewCreate`: the scene preview of the project in `dir` (the project itself, or the
 /// run mirror of a folder project); `font` is the engine's default font.
 pub fn open_preview(dir: &Path, font: DefaultFont) -> Result<ScenePreview, String> {
-    let base: Rc<dyn Vfs> =
-        Rc::new(DirVfs::new(dir).map_err(|e| format!("cannot open the project folder: {e}"))?);
+    let base: Rc<dyn Vfs> = Rc::new(
+        DirVfs::new(dir).map_err(|e| t!(CliPlayerCannotOpenFolder, error = e.to_string()))?,
+    );
     let mut preview = ScenePreview::new(base);
     preview.set_default_font(font);
     Ok(preview)
@@ -86,14 +89,14 @@ pub fn open_preview(dir: &Path, font: DefaultFont) -> Result<ScenePreview, Strin
 pub fn collision_read_json(dir: &Path, text: &str) -> String {
     match DirVfs::new(dir) {
         Ok(vfs) => collision::json::doc_json(&vfs, text),
-        Err(e) => scene_error(&format!("cannot open the project folder: {e}")),
+        Err(e) => scene_error(&t!(CliPlayerCannotOpenFolder, error = e.to_string())),
     }
 }
 
 /// `collisionTraceOpen`: decodes and traces the picture `picture` of the project in `dir`
 /// once; the handle then gives outlines for any detail without decoding again.
 pub fn collision_trace_open(dir: &Path, picture: &str) -> Result<TraceHandle, String> {
-    let vfs = DirVfs::new(dir).map_err(|e| format!("cannot open the project folder: {e}"))?;
+    let vfs = DirVfs::new(dir).map_err(|e| t!(CliPlayerCannotOpenFolder, error = e.to_string()))?;
     let path = ResPath::new(picture).map_err(|e| format!("'{picture}': {e}"))?;
     TraceHandle::open(&vfs, &path)
 }

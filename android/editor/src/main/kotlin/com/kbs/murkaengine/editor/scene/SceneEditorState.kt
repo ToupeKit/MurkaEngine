@@ -58,6 +58,18 @@ class SceneEditorState(val session: WorkspaceSession, val scene: String) {
     /** The view follows "fit the frame" on canvas size changes until the user pans or zooms. */
     var followFit by mutableStateOf(true)
 
+    /**
+     * An auto-orientation game is previewed in landscape (docs/m15.1.md §7); portrait by
+     * default. Only the frame turns: objects keep their coordinates.
+     */
+    var landscapePreview by mutableStateOf(false)
+        private set
+
+    fun showLandscape(on: Boolean) {
+        landscapePreview = on
+        doc = doc?.turned(on)
+    }
+
     /** Grows whenever undo/redo availability may have changed. */
     var undoTick by mutableIntStateOf(0)
         private set
@@ -100,7 +112,7 @@ class SceneEditorState(val session: WorkspaceSession, val scene: String) {
         session.rustProjectDir()
         val versions = session.versions()
         val json = p.load(session.openTexts(), scene) ?: return
-        val d = SceneDoc.parse(json)
+        val d = SceneDoc.parse(json).turned(landscapePreview)
         doc = d
         loadedVersions = versions
         // The selection must still exist.

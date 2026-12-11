@@ -27,6 +27,8 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use murka_i18n::t;
+
 use super::{CallOutcome, FrameKind, NativeEntry, NativeFn, Raise, RuntimeError, Vm};
 use crate::bytecode::LockType;
 use crate::compiler::{lock_error, native_clash};
@@ -815,9 +817,9 @@ impl<H> Vm<H> {
     pub(super) fn describe(&self, v: Value) -> String {
         match v.as_obj().and_then(|r| self.heap.host(r)) {
             Some(h) if self.is_module_class(h.native) => {
-                format!(
-                    "module '{}'",
-                    self.native_class_name(h.native).unwrap_or("?")
+                t!(
+                    LangDescribeModule,
+                    name = self.native_class_name(h.native).unwrap_or("?")
                 )
             }
             _ => self.type_name(v).to_owned(),
@@ -848,15 +850,14 @@ impl<H> Vm<H> {
                 .is_alive
                 .is_some_and(|alive| !alive(host, target.handle))
             {
-                return Err(format!("the {} object was freed", entry.name));
+                return Err(t!(LangObjectFreed, name = entry.name.as_str()));
             }
         }
         let alive = self.entry(target.class)?.hooks.is_alive;
         match alive {
-            Some(is_alive) if !is_alive(host, target.handle) => Err(format!(
-                "the {} object was freed",
-                self.type_name(target.value)
-            )),
+            Some(is_alive) if !is_alive(host, target.handle) => {
+                Err(t!(LangObjectFreed, name = self.type_name(target.value)))
+            }
             _ => Ok(()),
         }
     }
@@ -907,9 +908,10 @@ impl<H> Vm<H> {
             self.check_alive(host, target)?;
             let name_text = self.as_str(name).unwrap_or("?");
             let Some(set) = property.set else {
-                return Err(format!(
-                    "cannot assign to read-only property '{name_text}' of {}",
-                    self.describe(target.value)
+                return Err(t!(
+                    LangPropertyReadOnly,
+                    name = name_text,
+                    target = self.describe(target.value)
                 )
                 .into());
             };
@@ -1006,7 +1008,7 @@ impl<H> Vm<H> {
         index: Value,
     ) -> Result<Value, Raise> {
         let Some(get) = self.entry(target.class)?.hooks.get_index else {
-            return Err(format!("cannot index {}", self.describe(target.value)).into());
+            return Err(t!(LangIndexCannot, target = self.describe(target.value)).into());
         };
         self.check_alive(host, target)?;
         Ok(get(self, host, target, index)?)
@@ -1022,11 +1024,7 @@ impl<H> Vm<H> {
         value: Value,
     ) -> Result<(), Raise> {
         let Some(set) = self.entry(target.class)?.hooks.set_index else {
-            return Err(format!(
-                "cannot assign to an index of {}",
-                self.describe(target.value)
-            )
-            .into());
+            return Err(t!(LangIndexCannotAssign, target = self.describe(target.value)).into());
         };
         self.check_alive(host, target)?;
         Ok(set(self, host, target, index, value)?)
@@ -1075,9 +1073,10 @@ impl<H> Vm<H> {
     ) -> Result<NativeLink, Raise> {
         let entry = self.entry(native)?;
         let Some(construct) = entry.construct else {
-            return Err(format!(
-                "cannot create {class}: engine class {} cannot be created by scripts",
-                entry.name
+            return Err(t!(
+                LangClassCannotCreate,
+                class = class,
+                name = entry.name.as_str()
             )
             .into());
         };
@@ -1102,7 +1101,7 @@ impl<H> Vm<H> {
         let entry = self.entry(native)?;
         let construct = entry.construct.filter(|_| entry.constructible);
         let Some(construct) = construct else {
-            return Err(format!("engine class {} cannot be created by scripts", entry.name).into());
+            return Err(t!(LangClassNotCreatable, name = entry.name.as_str()).into());
         };
         // The arguments stay on the stack (rooted) while the constructor runs.
         let args: Vec<Value> = self.fiber.stack[base + 1..base + 1 + argc].to_vec();

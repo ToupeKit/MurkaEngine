@@ -1,6 +1,7 @@
 //! Conversions between script values and engine data, and small helpers shared by the
 //! native classes and modules.
 
+use murka_i18n::{Msg, t};
 use murka_lang::{RuntimeError, Value, Vm};
 
 use crate::classdb::Range;
@@ -77,9 +78,10 @@ pub(crate) fn number(vm: &Vm<World>, v: Value, what: &str) -> Result<f64, Runtim
     match v {
         Value::Int(i) => Ok(i as f64),
         Value::Float(f) => Ok(f),
-        other => Err(err(format!(
-            "{what} must be a number, got {}",
-            vm.type_name(other)
+        other => Err(err(t!(
+            CoreValueMustBeNumber,
+            what = what,
+            found = vm.type_name(other)
         ))),
     }
 }
@@ -93,7 +95,7 @@ pub(crate) fn arg_number(vm: &Vm<World>, args: &[Value], i: usize) -> Result<f64
         Value::Float(f) => Ok(f),
         other => Err(RuntimeError::bad_argument(
             i,
-            "a number",
+            &t!(CoreArgNumber),
             vm.type_name(other),
         )),
     }
@@ -104,14 +106,15 @@ pub(crate) fn arg_text(vm: &Vm<World>, args: &[Value], i: usize) -> Result<Strin
     let v = args.get(i).copied().unwrap_or(Value::Nil);
     vm.as_str(v)
         .map(str::to_owned)
-        .ok_or_else(|| RuntimeError::bad_argument(i, "a text in quotes", vm.type_name(v)))
+        .ok_or_else(|| RuntimeError::bad_argument(i, &t!(CoreArgTextQuotes), vm.type_name(v)))
 }
 
 pub(crate) fn text(vm: &Vm<World>, v: Value, what: &str) -> Result<String, RuntimeError> {
     vm.as_str(v).map(str::to_owned).ok_or_else(|| {
-        err(format!(
-            "{what} must be a text in quotes, got {}",
-            vm.type_name(v)
+        err(t!(
+            CoreValueMustBeText,
+            what = what,
+            found = vm.type_name(v)
         ))
     })
 }
@@ -134,7 +137,7 @@ pub(crate) fn to_save_data(vm: &Vm<World>, v: Value) -> Result<DataValue, String
 
 fn to_data(vm: &Vm<World>, v: Value, depth: usize, maps: bool) -> Result<DataValue, String> {
     if depth > MAX_DEPTH {
-        return Err("the value is nested too deeply".to_owned());
+        return Err(t!(CoreValueNestedTooDeeply));
     }
     Ok(match v {
         Value::Nil => DataValue::Nil,
@@ -143,7 +146,7 @@ fn to_data(vm: &Vm<World>, v: Value, depth: usize, maps: bool) -> Result<DataVal
         Value::Float(f) if f.is_finite() => DataValue::Float(f),
         // Property values clamp NaN and infinity; saves cannot store them.
         Value::Float(f) if !maps => DataValue::Float(f),
-        Value::Float(f) => return Err(format!("{f} cannot be saved (only finite numbers)")),
+        Value::Float(f) => return Err(t!(CoreValueNotFinite, value = f)),
         Value::Obj(_) => {
             if let Some(s) = vm.as_str(v) {
                 DataValue::Str(s.to_owned())
@@ -157,16 +160,13 @@ fn to_data(vm: &Vm<World>, v: Value, depth: usize, maps: bool) -> Result<DataVal
                 let mut out = Vec::with_capacity(entries.len());
                 for (k, item) in entries {
                     let Some(key) = vm.as_str(k) else {
-                        return Err(format!(
-                            "map keys must be texts to be saved, found {}",
-                            vm.type_name(k)
-                        ));
+                        return Err(t!(CoreValueMapKeysTexts, found = vm.type_name(k)));
                     };
                     out.push((key.to_owned(), to_data(vm, item, depth + 1, maps)?));
                 }
                 DataValue::Map(out)
             } else {
-                return Err(format!("a {} cannot be stored here", vm.type_name(v)));
+                return Err(t!(CoreValueCannotStore, found = vm.type_name(v)));
             }
         }
     })
@@ -231,10 +231,7 @@ pub(crate) fn check_range(
     for v in values {
         if let Some(n) = v.as_f64().filter(|n| !range.contains(*n)) {
             let mut lines = hints();
-            lines.push(
-                "note: an exported game does not stop here: it uses the nearest allowed value"
-                    .to_owned(),
-            );
+            lines.push(t!(CoreValueNoteExportedClamps));
             return Err(out_of_range(name, &range.describe(), n).with_hints(lines));
         }
     }
@@ -250,7 +247,7 @@ pub(crate) fn out_of_range(name: &str, range: &str, got: f64) -> RuntimeError {
     } else {
         format!("{got}")
     };
-    err(format!("{name} must be {range}, got {got}"))
+    err(t!(CoreRangeMustBe, name = name, range = range, got = got))
 }
 
 /// The channels of a color set by a script (see [`check_range`]): red, green and blue 0 to
@@ -267,11 +264,12 @@ pub(crate) fn check_color_range(w: &World, what: &str, c: &Color) -> Result<(), 
     ];
     for (channel, v, max) in channels {
         if !(0.0..=max).contains(&v) {
-            let e = out_of_range(&format!("{what}: {channel}"), &format!("0 to {max}"), v);
-            return Err(e.with_hints(vec![
-                "note: red, green and blue are 0 to 255, alpha is 0 (invisible) to 100 (solid)"
-                    .to_owned(),
-            ]));
+            let e = out_of_range(
+                &format!("{what}: {channel}"),
+                &t!(CoreRangeBetween, min = 0, max = max),
+                v,
+            );
+            return Err(e.with_hints(vec![t!(CoreRangeNoteColorChannels)]));
         }
     }
     Ok(())
@@ -285,17 +283,29 @@ pub(crate) fn destroyed(w: &World, id: NodeId) -> RuntimeError {
         .map(str::to_owned)
         .or_else(|| w.script.graveyard.get(&id.to_bits()).cloned());
     match name {
-        Some(name) => err(format!("object '{name}' was destroyed")),
-        None => err("this object was destroyed"),
+        Some(name) => err(t!(CoreObjectDestroyedNamed, name = name)),
+        None => err(t!(CoreObjectDestroyed)),
     }
 }
 
 /// Engine changes are not allowed while `draw()` runs (`engine-api.md` §6.6).
 pub(crate) fn check_not_drawing(w: &World, what: &str) -> Result<(), RuntimeError> {
+    not_in_draw(w, || t!(CoreDrawNotAllowed, what = what))
+}
+
+/// [`check_not_drawing`] for a change of a property: `thing` is `'x'` or `game.x`.
+pub(crate) fn check_not_drawing_changing(w: &World, thing: &str) -> Result<(), RuntimeError> {
+    not_in_draw(w, || t!(CoreDrawChangingNotAllowed, thing = thing))
+}
+
+/// [`check_not_drawing`] with its own sentence (`msg` takes no placeholders).
+pub(crate) fn check_not_drawing_with(w: &World, msg: Msg) -> Result<(), RuntimeError> {
+    not_in_draw(w, || murka_i18n::tr(msg, &[]))
+}
+
+fn not_in_draw(w: &World, message: impl FnOnce() -> String) -> Result<(), RuntimeError> {
     if w.script.draw.active {
-        Err(err(format!(
-            "{what} cannot be used inside func draw(): draw() must not change the game"
-        )))
+        Err(err(message()))
     } else {
         Ok(())
     }

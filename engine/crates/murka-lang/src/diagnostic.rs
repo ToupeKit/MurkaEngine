@@ -63,7 +63,8 @@ impl Diagnostic {
 
     /// Adds hint lines (see [`Diagnostic::hints`]).
     pub fn with_hints(mut self, hints: impl IntoIterator<Item = String>) -> Self {
-        self.hints.extend(hints);
+        self.hints
+            .extend(hints.into_iter().map(|h| localize_hint(&h)));
         self
     }
 
@@ -96,6 +97,27 @@ impl Diagnostic {
     }
 }
 
+/// Writes the label of a hint line (`usage:`, `example:`, `note:`) in the process language.
+/// Hints are written in English with the English label (the code after the label is code);
+/// this is the one place that translates the labels, so every hint source agrees with the
+/// labels the API docs use. English text is returned unchanged.
+pub fn localize_hint(hint: &str) -> String {
+    for (english, label) in [
+        ("usage:", crate::docs::usage_label as fn() -> String),
+        ("example:", crate::docs::example_label),
+        ("note:", crate::docs::note_label),
+    ] {
+        if let Some(rest) = hint.strip_prefix(english) {
+            let label = label();
+            if label != english {
+                return format!("{label}{rest}");
+            }
+            break;
+        }
+    }
+    hint.to_owned()
+}
+
 /// Most errors reported for one file by the parser or by the compiler (`docs/murkapl.md` §22).
 pub const MAX_ERRORS: usize = 50;
 
@@ -116,7 +138,7 @@ pub fn cap_errors(diagnostics: &mut Vec<Diagnostic>) {
     if diagnostics.len() > MAX_ERRORS {
         diagnostics.truncate(MAX_ERRORS);
         let mut note = diagnostics[MAX_ERRORS - 1].clone();
-        note.message = "too many errors; stopping".to_owned();
+        note.message = murka_i18n::t!(LangDiagTooManyErrors);
         note.notes.clear();
         note.hints.clear();
         diagnostics.push(note);
@@ -249,7 +271,11 @@ impl ScriptError {
             self.trace[..TRACE_HEAD]
                 .iter()
                 .for_each(|e| write_entry(&mut out, e));
-            let _ = writeln!(out, "  ... {hidden} more frames ...");
+            let _ = writeln!(
+                out,
+                "  {}",
+                murka_i18n::t!(LangDiagMoreFrames, hidden = hidden)
+            );
             self.trace[self.trace.len() - TRACE_TAIL..]
                 .iter()
                 .for_each(|e| write_entry(&mut out, e));

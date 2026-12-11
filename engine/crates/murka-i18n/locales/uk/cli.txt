@@ -1,0 +1,155 @@
+# Translation of en/cli.txt (Ukrainian).
+# The hint labels are translated: hint → підказка, example → приклад, note → примітка,
+# usage → як писати. "error:" and "warning:" are added by the code and stay English.
+
+# ---- Command line errors (murka-cli main.rs) ----
+cli.arg.needs_value = після '{name}' потрібно вказати значення
+cli.arg.bad_size = після '--size' потрібно вказати ШИРИНАxВИСОТА в пікселях (наприклад, 720x1280), а отримано '{got}'
+cli.arg.bad_frames = після '--frames' потрібне ціле число, а отримано '{got}'
+cli.arg.bad_seconds = після '{flag}' потрібна кількість секунд, а отримано '{got}'
+cli.arg.seconds_positive = '{flag}' має бути більшим за 0 секунд, а отримано '{got}' (кожен кадр має рухати час уперед)
+cli.arg.bad_frame_number = після '--simulate-context-loss' потрібен номер кадру (1 або більше), а отримано '{got}'
+cli.arg.screenshot_needs_file = після '--screenshot' потрібно вказати назву файлу
+cli.arg.input_needs_file = після '--input' потрібно вказати файл
+cli.arg.save_dir_needs_dir = після '--save-dir' потрібно вказати папку
+cli.arg.unknown_option = невідомий параметр {arg}
+cli.arg.unexpected = зайвий аргумент {arg}
+cli.arg.run_needs_dir = для 'run' потрібно вказати <game_dir>
+cli.arg.headless_screenshot = '--headless' працює без GL, тому не може зробити '--screenshot'; використовуйте щось одне
+cli.arg.headless_context_loss = '--headless' працює без GL, тому не має контексту GL, який можна втратити; використовуйте '--simulate-context-loss' разом із '--screenshot' або з вікном
+cli.arg.missing_command = не вказано команду
+cli.arg.unknown_command = невідома команда {command}
+cli.arg.command_needs = для '{command}' потрібно вказати {what}
+cli.arg.root_needs_dir = після '--root' потрібно вказати папку
+cli.arg.root_twice = '--root' вказано двічі
+cli.arg.script_needs_file = для 'script' потрібно вказати <file.murka>
+cli.arg.unknown_language = {from}: невідома мова {code} (використовуйте en, ru або uk)
+cli.arg.lang_needs_code = після --lang потрібно вказати en, ru або uk
+
+# ---- Running scripts and games (main.rs) ----
+cli.script.outside_project = файл лежить поза папкою проєкту (його шлях веде до {path})
+cli.script.too_large = вихідний файл завеликий ({size} {size|байт|байти|байтів}; межа {limit})
+cli.script.not_a_file = {path}: це не файл
+cli.script.not_inside = {path} не лежить у папці проєкту {root}
+cli.script.not_utf8 = шлях до скрипту — не текст у кодуванні UTF-8: {path}
+cli.run.no_gl = немає {api} для --screenshot: {error}
+cli.run.renderer_setup = не вдається налаштувати малювання: {error}
+cli.run.renderer_setup_again = не вдається знову налаштувати малювання: {error}
+cli.run.context_loss = імітовано втрату контексту GL після кадру {frame}
+cli.run.cannot_write = не вдається записати {path}: {error}
+cli.run.no_picture = не намальовано жодного зображення
+cli.run.snapshot_title = --- DrawList після {frames} {frames|кадру|кадрів|кадрів} ---
+cli.check.summary = {dir}: {scripts} {scripts|скрипт|скрипти|скриптів}, {scenes} {scenes|сцена|сцени|сцен}: {errors} {errors|помилка|помилки|помилок}, {warnings} {warnings|попередження|попередження|попереджень}
+
+# ---- The --input file of a run (input_file.rs). Action words (down, move, key) stay code. ----
+cli.input.line = рядок {line}: {message}
+cli.input.bad_frame = '{word}' — не номер кадру (потрібно 1 або більше)
+cli.input.action_missing = після номера кадру не вказано дію
+cli.input.frame_too_large = номер кадру завеликий
+cli.input.cancel_extra = після 'cancel' нічого писати не потрібно
+cli.input.key_needs_name = після 'key' потрібна одна назва клавіші, наприклад 'key back'
+cli.input.unknown_action = невідома дія '{action}' (down, move, up, tap, cancel, key)
+cli.input.not_number = '{text}' — не число
+cli.input.not_finger = '{text}' — не номер пальця (0 або більше)
+cli.input.touch_args = для дотику потрібні X і Y та, можливо, номер пальця, наприклад 'down -300 -100'
+
+# ---- Sound output (audio.rs). The "murka: warning:" label stays English. ----
+cli.audio.no_sound = немає звуку: {reason}; гра працює без нього
+cli.audio.no_device = немає пристрою виведення звуку
+cli.audio.no_format = звуковий пристрій не має формату виведення ({error})
+cli.audio.mixer_in_use = мікшер уже використовується
+cli.audio.bad_sample_format = непідтримуваний формат семплів {format}
+cli.audio.cannot_start = не вдається запустити звуковий потік ({error})
+cli.audio.cannot_open = не вдається відкрити звуковий пристрій ({error})
+cli.audio.output_error = виведення звуку: {error}
+
+# ---- The game window (window.rs) ----
+cli.window.cannot_open = не вдається відкрити вікно: {error} (чи є дисплей?)
+cli.window.failed = помилка вікна: {error}
+cli.window.no_config = немає конфігурації {api}: {error}
+cli.window.not_created = не вдалося створити вікно
+cli.window.no_context = не вдається створити контекст {api}: {error}
+cli.window.vsync = не вдається ввімкнути vsync: {error}
+cli.window.game_stopped = гру зупинено через помилку вище; натисніть Esc, щоб закрити вікно
+cli.window.title_stopped = {name} — зупинено через помилку (подробиці в терміналі)
+cli.window.cannot_show = не вдається показати кадр: {error}
+cli.window.driver_no_config = графічний драйвер не пропонує конфігурації {api} для вікна
+
+# ---- murka export and keygen (export.rs) ----
+# what: one of the cli.flag.* phrases, in the accusative ("потрібно вказати ...").
+cli.flag.needs = після '{flag}' потрібно вказати {what}
+cli.flag.twice = '{flag}' вказано двічі
+cli.flag.not_text = '{flag}' {value} — не текст у правильному кодуванні
+cli.flag.package = назву пакета на кшталт com.yourname.catgame
+cli.flag.keystore = файл ключа (створіть його так: murka keygen my-games.p12)
+cli.flag.alias = назву ключа в сховищі ключів
+cli.flag.abi = arm64-v8a, armeabi-v7a або both
+cli.flag.template = APK шаблону плеєра (player-template.apk), а з --aab — набір AAB (player-aab-kit.zip)
+cli.flag.libs = APK з lib/<abi>/libmurka.so або папку з <abi>/libmurka.so
+cli.flag.out = файл для запису (.apk або .aab з --aab)
+cli.flag.key_name = назву ключа
+cli.flag.studio = ваше ім'я або назву студії
+cli.flag.bad_abi = '--abi' може бути arm64-v8a, armeabi-v7a або both, а не {value} (приклад: --abi both)
+cli.flag.alias_needs_keystore = для '--alias' потрібен '--keystore FILE' (ключ лежить у цьому сховищі)
+cli.flag.export_needs_dir = для 'export' потрібно вказати <game_dir>
+cli.flag.keygen_needs_file = для 'keygen' потрібно вказати <file>, наприклад my-games.p12
+
+# ---- Passwords ----
+cli.secret.env_not_text = {env} — не текст у правильному кодуванні
+cli.secret.no_terminal = {prompt}: немає термінала, щоб запитати пароль; задайте змінну середовища {env}
+cli.secret.cannot_hide = не вдається сховати введений пароль (помилка stty); задайте натомість змінну середовища {env}
+cli.secret.cannot_read = не вдається прочитати пароль: {error}
+cli.secret.empty = пароль не введено
+cli.secret.prompt_store = Пароль сховища ключів
+cli.secret.prompt_key = Пароль ключа
+cli.secret.prompt_password = Пароль
+cli.secret.prompt_again = Повторіть пароль
+
+# ---- Export ----
+cli.export.no_home = немає домашньої папки (HOME) для стандартного ключа для тестування
+cli.export.making_default_key = створюю стандартний ключ для тестування {path} (один раз) ...
+cli.export.dir_hint = підказка: вкажіть папку гри — ту, у якій лежить project.mproj
+cli.export.dir_usage = як писати: murka export [options] <game_dir>
+cli.export.dir_example = приклад: murka export examples/catgame
+cli.export.is_file = {shown} — це файл, а не папка гри
+cli.export.is_manifest_hint = підказка: вкажіть папку, де лежить project.mproj, а не сам файл
+cli.export.dir_missing = папки {shown} не існує
+cli.export.no_manifest = у {shown} немає project.mproj, тому це не папка гри
+cli.export.checking = перевіряю {dir} ...
+cli.export.project_errors = у проєкті є помилки (див. вище); виправте їх і експортуйте знову
+cli.export.keystore_missing = сховище ключів {path} не знайдено
+cli.export.keystore_missing_hint = підказка: створіть його так: murka keygen my-games.p12
+cli.export.keystore_in_project = сховище ключів лежить у папці гри; в APK воно ніколи не потрапляє, але тримайте його в іншому місці, щоб не поділитися ним разом із проєктом
+# what: the package name or cli.export.what_bundle.
+cli.export.exporting = експорт: {what} {version} ({abis}) ...
+cli.export.what_bundle = AAB для {package}
+cli.export.done = готово: {output} ({size} МБ), пакет {package}, версія {version} ({code})
+cli.export.kit_line = набір AAB: {path}
+cli.export.template_line = шаблон: {path}
+cli.export.engine_line = рушій {abi}: {path}
+cli.export.signer_line = SHA-256 підпису: {sha}
+cli.export.upload_hint = завантажте його в Google Play Console (його підписано вашим ключем завантаження: підпис JAR, SHA-256); перевірити його можна так: murka aab-check "{path}"
+cli.export.play_64bit = примітка: Google Play потрібен arm64-v8a: не вказуйте --abi або вкажіть --abi both
+cli.export.install_hint = встановлення на телефон (з увімкненим налагодженням через USB): adb install -r "{path}"
+cli.export.debug_key_aab = примітка: підписано стандартним ключем для тестування, а його не можна давати Google Play як ключ завантаження: murka export --aab --keystore my-games.p12 {dir}
+cli.export.debug_key_apk = примітка: підписано стандартним ключем для тестування; для публікації підпишіть власним ключем: murka export --keystore my-games.p12 {dir}
+cli.export.keep_package = примітка: щоб залишити цю назву пакета, напишіть package = "{package}" у project.mproj
+
+# ---- Keygen ----
+cli.keygen.exists = {path} уже існує; сховище ключів ніколи не перезаписується (втративши ключ, ви вже ніколи не зможете оновлювати свої ігри)
+cli.keygen.exists_hint = підказка: виберіть нову назву файлу, наприклад my-games-2.p12
+cli.keygen.no_folder = папки {path} не існує
+cli.keygen.no_folder_hint = підказка: спершу створіть її або виберіть інше місце
+cli.keygen.choose_password = Придумайте пароль для сховища ключів (щонайменше {min} {min|символ|символи|символів}; під час введення його не видно).
+cli.keygen.passwords_differ = паролі не збігаються; нічого не створено
+cli.keygen.password_short = пароль має містити щонайменше {min} {min|символ|символи|символів} (правило keytool)
+cli.keygen.password_short_example = приклад: MURKA_KEYSTORE_PASSWORD='a-long-secret' murka keygen my-games.p12
+cli.keygen.making = створюю ключ RSA 2048 ...
+cli.keygen.made = \n==========================================================================\nСтворено сховище ключів {file} (назва ключа '{alias}', PKCS#12).\nSHA-256: {sha}\n\nБЕРЕЖІТЬ ЙОГО. Просто зараз збережіть копію цього файлу та його пароль (на іншому\nдиску, флешці, у менеджері паролів). Якщо втратите щось одне, ви НІКОЛИ не\nзможете випустити оновлення гри, підписаної цим ключем. Нікому його не давайте,\nне кладіть у папку гри чи в git-репозиторій (*.jks, *.keystore і *.p12 там\nігноруються).\n\nЯк використовувати: murka export --keystore {file} <game_dir>\n==========================================================================
+
+# ---- Game player and editor bridge (murka-android). "error:" and "warning:" stay English. ----
+cli.player.game_stopped = гру зупинено через помилку вище
+cli.player.log_too_long = журнал задовгий; решта цього запуску є лише в logcat
+cli.player.no_text = {error}; тексти не відображаються
+cli.player.cannot_open_project = не вдається відкрити папку проєкту {path}: {error}
+cli.player.cannot_open_folder = не вдається відкрити папку проєкту: {error}

@@ -306,11 +306,11 @@ main.murka:2:6: error: MurkaPL has no '++': write x += 1
 ",
         ),
         (
-            "function jump()\n    print(1)\nend",
+            "fn jump()\n    print(1)\nend",
             "\
-main.murka:1:1: error: MurkaPL declares functions with 'func', not 'function'
-    1 | function jump()
-      | ^^^^^^^^
+main.murka:1:1: error: MurkaPL declares functions with 'func', not 'fn'
+    1 | fn jump()
+      | ^^
   example:
     func jump(height)
         y += height

@@ -360,8 +360,8 @@ fn beginner_mistakes_get_the_right_way() {
             "Player.animation.play(\"CatRun\")",
         ),
         (
-            "create.animation(\"Run\", \"f1.png\")\n".to_owned(),
-            "capital A",
+            "create.ANIMATION(\"Run\", \"f1.png\")\n".to_owned(),
+            "create.Animation",
         ),
         (
             format!("{MAKE}cat.play(\"Run\")\n"),

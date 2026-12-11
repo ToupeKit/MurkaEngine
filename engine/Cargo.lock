@@ -1014,6 +1014,7 @@ dependencies = [
  "murka-audio",
  "murka-core",
  "murka-export",
+ "murka-i18n",
  "murka-lang",
  "murka-runtime",
 ]
@@ -1044,6 +1045,7 @@ dependencies = [
  "murka-audio",
  "murka-core",
  "murka-export",
+ "murka-i18n",
  "murka-lang",
  "murka-render",
  "murka-runtime",
@@ -1058,6 +1060,7 @@ version = "0.1.0"
 dependencies = [
  "fontdue",
  "murka-audio",
+ "murka-i18n",
  "murka-lang",
  "murka-physics",
  "png",
@@ -1078,6 +1081,7 @@ dependencies = [
  "getrandom",
  "hmac",
  "murka-core",
+ "murka-i18n",
  "murka-lang",
  "pbkdf2",
  "png",
@@ -1089,8 +1093,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "murka-i18n"
+version = "0.1.0"
+
+[[package]]
 name = "murka-lang"
 version = "0.1.0"
+dependencies = [
+ "murka-i18n",
+]
 
 [[package]]
 name = "murka-physics"

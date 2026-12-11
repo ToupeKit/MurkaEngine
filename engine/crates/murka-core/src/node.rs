@@ -8,6 +8,9 @@
 
 use crate::animation::AnimState;
 use crate::classdb::{ClassId, ClassRegistry, PropValue};
+use crate::joystick::{JoystickData, Mode};
+use crate::scroll::{Direction, Member, ScrollData};
+use crate::shake::ShakeState;
 use crate::texture::TextureId;
 use crate::tree::NodeId;
 use crate::value::Color;
@@ -125,6 +128,8 @@ pub struct ObjectData {
     /// `texture` is set or an animation starts, kept while animation frames change, so the
     /// frames do not rebuild the body (68a).
     pub body_picture: Option<ResPath>,
+    /// `obj.shake(...)`: what is drawn is moved, nothing else (not a property).
+    pub shake: Option<ShakeState>,
 }
 
 /// The size of an object without an explicit size or texture (`engine-api.md` §5.1).
@@ -166,6 +171,7 @@ impl Default for ObjectData {
             text_size: None,
             animation: AnimState::default(),
             body_picture: None,
+            shake: None,
         }
     }
 }
@@ -221,6 +227,8 @@ pub struct CameraData {
     pub limit_bottom: Option<f64>,
     /// `camera.follow(...)`: the object the camera follows (not a property).
     pub follow: Option<NodeId>,
+    /// `camera.shake(...)`: moves the drawn view only (not a property).
+    pub shake: Option<ShakeState>,
 }
 
 impl Default for CameraData {
@@ -236,6 +244,7 @@ impl Default for CameraData {
             limit_top: None,
             limit_bottom: None,
             follow: None,
+            shake: None,
         }
     }
 }
@@ -248,6 +257,10 @@ pub enum NodeKind {
     GameObject(ObjectData),
     Text(ObjectData, TextData),
     Camera(CameraData),
+    /// A scrolling area (`docs/m15.1.md` §6); its members are its children.
+    Scroll(ObjectData, ScrollData),
+    /// An on-screen joystick (`docs/m15.1.md` §8); the object data styles its base.
+    Joystick(ObjectData, JoystickData),
 }
 
 /// Why [`NodeKind::set`] refused a value.
@@ -269,6 +282,28 @@ impl NodeKind {
             ClassRegistry::GAME_OBJECT => NodeKind::GameObject(ObjectData::default()),
             ClassRegistry::TEXT => NodeKind::Text(ObjectData::default(), TextData::default()),
             ClassRegistry::CAMERA => NodeKind::Camera(CameraData::default()),
+            ClassRegistry::SCROLL => NodeKind::Scroll(
+                // See-through until it gets a color or a picture (the registry's default).
+                ObjectData {
+                    color: Color {
+                        a: 0.0,
+                        ..Color::WHITE
+                    },
+                    ..ObjectData::default()
+                },
+                ScrollData::default(),
+            ),
+            ClassRegistry::JOYSTICK => NodeKind::Joystick(
+                // A translucent white base (the registry's default).
+                ObjectData {
+                    color: Color {
+                        a: crate::joystick::BASE_ALPHA,
+                        ..Color::WHITE
+                    },
+                    ..ObjectData::default()
+                },
+                JoystickData::default(),
+            ),
             _ => return None,
         })
     }
@@ -280,19 +315,27 @@ impl NodeKind {
             NodeKind::GameObject(_) => ClassRegistry::GAME_OBJECT,
             NodeKind::Text(..) => ClassRegistry::TEXT,
             NodeKind::Camera(_) => ClassRegistry::CAMERA,
+            NodeKind::Scroll(..) => ClassRegistry::SCROLL,
+            NodeKind::Joystick(..) => ClassRegistry::JOYSTICK,
         }
     }
 
     pub fn object(&self) -> Option<&ObjectData> {
         match self {
-            NodeKind::GameObject(o) | NodeKind::Text(o, _) => Some(o),
+            NodeKind::GameObject(o)
+            | NodeKind::Text(o, _)
+            | NodeKind::Scroll(o, _)
+            | NodeKind::Joystick(o, _) => Some(o),
             _ => None,
         }
     }
 
     pub fn object_mut(&mut self) -> Option<&mut ObjectData> {
         match self {
-            NodeKind::GameObject(o) | NodeKind::Text(o, _) => Some(o),
+            NodeKind::GameObject(o)
+            | NodeKind::Text(o, _)
+            | NodeKind::Scroll(o, _)
+            | NodeKind::Joystick(o, _) => Some(o),
             _ => None,
         }
     }
@@ -306,6 +349,35 @@ impl NodeKind {
             match name {
                 "text" => return Some(V::Str(t.text.clone())),
                 "font" => return Some(opt_res(&t.font)),
+                _ => {}
+            }
+        }
+        if let NodeKind::Scroll(_, s) = self {
+            match name {
+                "objects" => return Some(V::Names(s.names())),
+                "deadzone" => return Some(V::Float(s.deadzone)),
+                "direction" => return Some(V::Str(s.direction.as_str().to_owned())),
+                "momentum" => return Some(V::Bool(s.momentum)),
+                "scroll.x" => return Some(V::Float(s.offset[0])),
+                "scroll.y" => return Some(V::Float(s.offset[1])),
+                "scroll.maxX" => return Some(V::Float(s.max[0])),
+                "scroll.maxY" => return Some(V::Float(s.max[1])),
+                _ => {}
+            }
+        }
+        if let NodeKind::Joystick(_, j) = self {
+            match name {
+                "type" => return Some(V::Str(j.mode.as_str().to_owned())),
+                "radius" => return Some(V::Float(j.radius)),
+                "deadzone" => return Some(V::Float(j.deadzone)),
+                "knob.color" => return Some(V::Color(j.knob_color)),
+                "knob.texture" => return Some(opt_res(&j.knob_texture)),
+                "knob.size" => return Some(opt_f(j.knob_size)),
+                "strength" => return Some(V::Int(j.strength)),
+                "direction.x" => return Some(V::Float(j.direction[0])),
+                "direction.y" => return Some(V::Float(j.direction[1])),
+                "angle" => return Some(opt_f(j.angle)),
+                "active" => return Some(V::Bool(j.pointer.is_some())),
                 _ => {}
             }
         }
@@ -429,6 +501,85 @@ impl NodeKind {
                 _ => {}
             }
         }
+        if let NodeKind::Scroll(_, s) = self {
+            match name {
+                "objects" => {
+                    let V::Names(names) = value else {
+                        return Err(SetError::WrongType);
+                    };
+                    s.members = names.into_iter().map(Member::Name).collect();
+                    return Ok(());
+                }
+                "deadzone" => {
+                    s.deadzone = float(&value)?;
+                    return Ok(());
+                }
+                "direction" => {
+                    let V::Str(text) = &value else {
+                        return Err(SetError::WrongType);
+                    };
+                    s.direction = Direction::parse(text).ok_or(SetError::WrongType)?;
+                    return Ok(());
+                }
+                "momentum" => {
+                    s.momentum = boolean(&value)?;
+                    return Ok(());
+                }
+                // Kept inside the range by the world (`World::update_scroll_range`); a new
+                // position stops a fling.
+                "scroll.x" | "scroll.y" => {
+                    let axis = usize::from(name == "scroll.y");
+                    s.offset[axis] = float(&value)?.max(0.0);
+                    s.velocity[axis] = 0.0;
+                    return Ok(());
+                }
+                "scroll.maxX" | "scroll.maxY" => return Err(SetError::ReadOnly),
+                _ => {}
+            }
+        }
+        if let NodeKind::Joystick(_, j) = self {
+            match name {
+                "type" => {
+                    let V::Str(text) = &value else {
+                        return Err(SetError::WrongType);
+                    };
+                    j.mode = Mode::parse(text).ok_or(SetError::WrongType)?;
+                    return Ok(());
+                }
+                "radius" => {
+                    j.radius = float(&value)?;
+                    return Ok(());
+                }
+                "deadzone" => {
+                    j.deadzone = float(&value)?;
+                    return Ok(());
+                }
+                "knob.color" => {
+                    let V::Color(c) = value else {
+                        return Err(SetError::WrongType);
+                    };
+                    j.knob_color = c;
+                    return Ok(());
+                }
+                "knob.texture" => {
+                    let texture = opt_res(value)?;
+                    if texture != j.knob_texture {
+                        // Decoded again by the world (the node cannot read files).
+                        j.knob_texture_id = None;
+                    }
+                    j.knob_texture = texture;
+                    return Ok(());
+                }
+                "knob.size" => {
+                    j.knob_size = opt_float(&value)?;
+                    return Ok(());
+                }
+                "strength" | "direction.x" | "direction.y" | "angle" | "active" => {
+                    return Err(SetError::ReadOnly);
+                }
+                _ => {}
+            }
+        }
         if let NodeKind::Camera(c) = self {
             match name {
                 "x" => c.x = float(&value)?,
@@ -524,6 +675,7 @@ mod tests {
             }
             PropType::Resource(_) => PropValue::Res(ResPath::new("a.png").unwrap()),
             PropType::Choice(options) => PropValue::Str(options[options.len() - 1].to_owned()),
+            PropType::Names => PropValue::Names(vec!["A".to_owned(), "B".to_owned()]),
         }
     }
 
@@ -535,6 +687,8 @@ mod tests {
             ClassRegistry::GAME_OBJECT,
             ClassRegistry::TEXT,
             ClassRegistry::CAMERA,
+            ClassRegistry::SCROLL,
+            ClassRegistry::JOYSTICK,
         ] {
             for prop in r.properties(class) {
                 if prop.name == "name" {
@@ -547,10 +701,19 @@ mod tests {
                 } else {
                     assert_eq!(
                         got.as_ref(),
-                        Some(&prop.default),
+                        Some(r.default_of(class, prop)),
                         "default of {}",
                         prop.name
                     );
+                }
+                if prop.read_only {
+                    assert_eq!(
+                        kind.set(prop.name, prop.default.clone()),
+                        Err(SetError::ReadOnly),
+                        "{}",
+                        prop.name
+                    );
+                    continue;
                 }
                 let value = sample(prop.ty, &prop.default);
                 kind.set(prop.name, value.clone()).unwrap();

@@ -15,8 +15,15 @@
     (a PackageInstaller session; the user allows "Install unknown apps" once), the
     InstallResultReceiver that gets the session's status, and a FileProvider that shares the
     exported APK (cache/export/) with other apps.
+    Languages (docs/m15.1.md §10.1): English, Russian, Ukrainian, chosen in App settings and
+    applied with AppCompatDelegate.setApplicationLocales. localeConfig lists them for the system's
+    per-app language screen (Android 13+, stored by the system). On Android 8-12 AppLocale keeps
+    the choice in its own SharedPreferences and hands it to AppCompat at every start. AppCompat's
+    autoStoreLocales is NOT used: on Android 13+ its first-start sync copied its empty store over
+    the English default set in EditorApplication.
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -26,6 +33,8 @@
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher_saturn"
         android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
+        tools:targetApi="33"
         android:roundIcon="@mipmap/ic_launcher_saturn"
         android:supportsRtl="true"
         android:theme="@style/Theme.Murka.Editor">

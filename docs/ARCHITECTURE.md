@@ -84,6 +84,8 @@ Inside `libmurka.so` / the `murka` binary:
 ```
 engine/                        Rust workspace (Cargo.toml with [workspace])
   crates/
+    murka-i18n/                engine message catalogue: locales/{en,ru,uk}/<area>.txt, build.rs
+                               generating the `Msg` enum, plurals, process language
     murka-lang/                MurkaPL: lexer, parser, AST, resolver, compiler, VM, GC, core library
     murka-core/                engine core: scene tree, nodes, class registry, game loop, .mscn,
                                project manifest, VFS, resources (image/font decoding), input model,
@@ -131,6 +133,7 @@ This replaces the planned layout in `CLAUDE.md` (that section is updated to matc
 
 | Crate | Owns | Must not contain |
 |-------|------|------------------|
+| `murka-i18n` | The engine's message catalogue (`docs/m15.1.md` §10.2): stable keys with English, Russian and Ukrainian texts in `locales/<lang>/<area>.txt`, the generated `Msg` enum and static tables (`build.rs`), placeholders and integer plurals, the process language (`set_lang`/`lang`), `t!`/`tr`. A leaf crate with no dependencies. | Any engine knowledge, any I/O at run time. |
 | `murka-lang` | Everything about MurkaPL: tokens, AST, compiler, bytecode, VM, GC, diagnostics, core library (`print`, `math`, strings, lists, maps), native interface types, the API docs index (`docs.rs`: `Doc`/`DocIndex`, the core library's tables; used by error hints and later the editor's autocomplete, `murkapl.md` §22.1). Generic over the host type. | Any engine concept (nodes, files on disk, GL). Source loading goes through a `SourceLoader` trait. |
 | `murka-box2d-sys` | Box2D C sources, `build.rs` (cc), raw `extern "C"` bindings. | Any safe API or engine types. |
 | `murka-physics` | Safe Box2D API: `PhysicsWorld`, body/shape handles, unit conversion, event collection, debug-draw callbacks into plain data. | Scene tree or script knowledge. |
@@ -155,6 +158,8 @@ murka-android ──┘          │                               │
 murka-cli ──► murka-export ──► murka-core, murka-lang (diagnostics of the project check)
 (murka-android ──► murka-export from E6, for the export in the editor)
 
+murka-lang, murka-core, murka-export, murka-android, murka-cli ──► murka-i18n (leaf: messages)
+
 Platform crates also use murka-core directly (Vfs, input event types) and murka-audio (Mixer, to
 implement an output backend).
 ```
@@ -162,7 +167,8 @@ implement an output backend).
 Rules:
 
 - Arrows only point down. `murka-lang`, `murka-physics`, `murka-audio`, `murka-box2d-sys` never
-  depend on `murka-core`. `murka-core` never depends on `murka-render`, `murka-runtime` or platform
+  depend on `murka-core`. `murka-i18n` depends on nothing; any crate that shows text may use it
+  (it has no engine knowledge, so `murka-lang` stays engine-free). `murka-core` never depends on `murka-render`, `murka-runtime` or platform
   crates.
 - Only `murka-android` may depend on `jni`/`ndk`; only `murka-cli` on `winit`/`glutin`/`cpal`.
 - Any new cross-crate dependency needs an architect review.
@@ -465,6 +471,13 @@ so on GNOME/Wayland the window has no title bar.
     (scissor). `texture.scale` draws the picture that much larger around the object's center
     (not clipped to the object). The GL version comes from `glow`'s parsed version string
     (`is_embedded`), which picks the shader header.
+  - **Clipping (M15.1 part D, `Scroll`):** `DrawCmd::PushClip { rect }` / `DrawCmd::PopClip`
+    items (rect = left, bottom, right, top in the item's space) bracket the members of a
+    `Scroll`. `Geometry::build` turns the open clip into framebuffer pixels through the same
+    projection as the quads, cut to the game area and intersected with outer clips; it is part
+    of `Batch` (`clip: Option<[i32; 4]>`, a batch breaks when it changes) and the renderer sets
+    `glScissor` per batch (`None` = the game area). Works the same on GL ES 3.0 and GL 3.3; the
+    editor preview maps clip rects like other world items.
   - Camera (`camera` module): `camera.follow(name | object)` stores the target in
     `CameraData::follow`; after FLUSH (before DRAW) `World::update_camera` moves the camera to
     the target's world position + `offset`, clamped to the limits, with `smooth` as an
@@ -566,6 +579,10 @@ same with and without the loss (GL 3.3 and GL ES 3.0).
   `csrc/layout.c` reports `sizeof`/`_Alignof` of every bound struct as the target's C
   compiler sees them; the crate's tests compare them with the Rust bindings (the armv7
   check runs wherever the test binary runs).
+- **Vendored patch (M15.1, bug 97b):** `src/physics_world.c` carries upstream's fix dd8bd3fb
+  (#1129, after v3.2.0): a non-touching contact is not recycled when one of its bodies had a time
+  of impact. Without it a landing body could pass one step of velocity into the ground. Listed in
+  `vendor/box2d/VERSION`; drop it when updating to a release that contains it.
 
 ### 8.2 Bindings: pre-generated
 
@@ -787,6 +804,24 @@ same with and without the loss (GL 3.3 and GL ES 3.0).
   - Desktop: left mouse = finger 0, Ctrl at press adds finger 1 mirrored around the window
     center, touch screens pass their fingers (ids from 16), Backspace = Back, arrows/space/
     enter/letters/digits are keys (presses only, no repeats, no key-up events in v1).
+  - **Scroll capture (M15.1 part D, `murka-core::scroll::ScrollSystem`):** a finger that goes
+    down inside a `Scroll` presses the member under it as usual (hit tests of members are cut
+    to the area) and is also noted by the scroll. Moved past the `deadzone`, the scroll takes
+    the finger: the hooks drop it from the pressed object (`released` with
+    `event.scrolled = true`, no more `hold`) and the scroll follows it until it lifts (then
+    fling). `World::step_scrolls` (before the camera update in the frame) syncs membership,
+    the range and the fling. Scene switches drop scroll fingers.
+  - **Joystick capture (M15.1 part E, `murka-core::joystick`):** a finger that goes down with
+    a free `Joystick` as the topmost object under it (its upright touch area) is taken by that
+    joystick until it lifts (`JoystickData::pointer`; `World::joysticks` lists the holding
+    ones). The hooks press the joystick (if it has handlers) and nothing else; slide-off does
+    not release it (`check_slide_off` skips the finger). A held joystick is skipped by the hit
+    test of further fingers, so they reach what is below; one finger per joystick, so several
+    joysticks work at once. Down/move/up recompute the joystick's values at once
+    (`World::joystick_finger_*`), and after the frame's events `World::update_joysticks`
+    recomputes them for the fingers' current world positions (the camera may have moved) and
+    lets go of hidden, destroyed or removed joysticks. The values are ready before
+    `physicsUpdate`/`update`; a new scene clears the list (its joysticks are new nodes).
   - Android: `GameView.onTouchEvent` sends the action's pointer for DOWN/POINTER_DOWN and
     UP/POINTER_UP, every pointer's latest sample for MOVE (no historical samples), CANCEL;
     copied on the UI thread, sent to `NativeBridge.touch` on the GL thread with
@@ -848,9 +883,10 @@ new scripts (`.murka` or `.mpl`), icon, display (design size, stretch mode, orie
 settings, rendering defaults, and an optional export-exclude list. Paths in it use `res("...")`.
 
 The **new-project dialog** asks for: name, script extension (`.murka` / `.mpl`), **orientation**
-(portrait or landscape), and **storage location** (section 11.4). The orientation sets the
-defaults: portrait → design size 720×1280, landscape → 1280×720; stretch mode `expand` in both
-cases. All three values can be changed later in the project settings.
+(landscape, portrait or auto), and **storage location** (section 11.4). The orientation sets the
+defaults: portrait → design size 720×1280, landscape → 1280×720, auto → 720×1280 (turned with
+the phone at run time, section 13.1); stretch mode `expand` in all cases. All three values can be
+changed later in the project settings.
 
 ### 11.4 Project storage on Android (two backends)
 
@@ -1010,10 +1046,21 @@ AndroidX; check the merged manifest when adding a dependency).
 `compileSdk 36`, `minSdk 26`; `android:appCategory="game"` (Android 16 ignores orientation and
 resizability restrictions of apps targeting API 36 on screens of sw600dp and more, **except
 games**); `android:enableOnBackInvokedCallback="true"`; the activity locked to
-`sensorLandscape`/`sensorPortrait` from `project.mproj` (`manifestPlaceholders`, so export
-patches one attribute), `launchMode="singleTask"`, `configChanges` covering orientation, screen
-size and layout, smallest width, density, keyboard, navigation, UI mode, font scale, locale and
-layout direction. Native libraries are stored uncompressed and 16 KB-aligned
+`sensorLandscape`/`sensorPortrait` from `project.mproj`, or `fullUser` for `display.orientation =
+"auto"` (M15.1: all four sides, but the phone's rotation lock is respected)
+(`manifestPlaceholders`, so export patches one attribute), `launchMode="singleTask"`,
+`configChanges` covering orientation, screen size and layout, smallest width, density, keyboard,
+navigation, UI mode, font scale, locale and layout direction.
+
+**Auto orientation (M15.1 part F).** Turning the phone does not recreate the activity (rotation is
+in `configChanges`) and the GL context stays: `GLSurfaceView` only calls `onSurfaceChanged` with
+the new size. The engine takes the orientation from the surface (wider than tall = landscape) and
+turns the design size with it (720×1280 ↔ 1280×720, `DisplaySettings::design_size`), so
+`screen.width/height/orientation`, touch mapping and the renderer's fit follow; there is no script
+callback (`docs/engine-api.md` §6.9, §22.15). Editor runs pass `ORIENTATION = "auto"` and the
+activity requests `SCREEN_ORIENTATION_FULL_USER` before the first frame; JNI `orientation(h)`
+returns 0 portrait, 1 landscape, 2 auto. On the desktop the `murka run` window is resizable and
+behaves the same way. Native libraries are stored uncompressed and 16 KB-aligned
 (`useLegacyPackaging = false`), so the system loads them in place.
 
 ### 13.2 JNI boundary
@@ -1167,7 +1214,10 @@ Details: `docs/export.md` §21.2.
 
 `AAssetDir` lists only the files of one folder, never subfolders, so the packer (the Gradle task
 `packGame<Variant>` now, export in M15) writes **`assets/game.index`** next to `assets/game/`:
-the line `murka-index 1`, then one file per line, relative to `game/`, `/` separators, sorted.
+the line `murka-index 1` (the export adds ` lang=ru` or ` lang=uk`: the editor's language at
+export time, which the player passes to `murka_i18n::set_lang` before the game compiles;
+`docs/m15.1.md` §10.2, answer 99c), then one file per line, relative to `game/`, `/` separators,
+sorted.
 `ApkAssetVfs` answers `exists`/`list` from the index and reads files with `AAssetManager_open`;
 a file that is not in the index does not exist for the game. Hidden files and folders
 (`.murka/`) are not packed. The player's `aapt` ignore pattern drops the default `<dir>_*` rule,

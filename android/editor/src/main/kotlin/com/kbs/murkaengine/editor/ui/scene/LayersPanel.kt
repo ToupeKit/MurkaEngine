@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.kbs.murkaengine.editor.R
+import com.kbs.murkaengine.editor.scene.LayerRow
 import com.kbs.murkaengine.editor.scene.LayerSection
 import com.kbs.murkaengine.editor.scene.Layers
 import com.kbs.murkaengine.editor.scene.RowSlots
@@ -57,6 +59,8 @@ fun kindIcon(kind: ObjKind): Int = when (kind) {
     ObjKind.Circle -> R.drawable.ic_circle
     ObjKind.Text -> R.drawable.ic_text
     ObjKind.Picture -> R.drawable.ic_image
+    ObjKind.Scroll -> R.drawable.ic_scroll
+    ObjKind.Joystick -> R.drawable.ic_joystick
     ObjKind.Class -> R.drawable.ic_class
 }
 
@@ -90,10 +94,10 @@ fun LayersPanel(
             )
         }
         for (section in listOf(LayerSection.Fixed, LayerSection.Objects)) {
-            val list = Layers.list(doc.objects, section)
-            if (list.isEmpty()) continue
+            val rows = Layers.rows(doc.objects, section)
+            if (rows.isEmpty()) continue
             SectionHeader(stringResource(if (section == LayerSection.Fixed) R.string.scene_layers_fixed else R.string.scene_layers_objects))
-            ReorderableSection(list, byIndex, selection, onSelect, onMove, onToggleVisible)
+            ReorderableSection(rows, doc.objects, byIndex, selection, onSelect, onMove, onToggleVisible)
         }
         if (doc.objects.isEmpty()) {
             Text(
@@ -131,9 +135,14 @@ private fun SectionHeader(text: String) {
     )
 }
 
+/**
+ * One section's rows; scroll members are indented under their scroll (docs/m15.1.md §11)
+ * and move only among that scroll's members.
+ */
 @Composable
 private fun ReorderableSection(
-    list: List<Int>,
+    rows: List<LayerRow>,
+    objects: List<SceneObject>,
     byIndex: Map<Int, SceneObject>,
     selection: Selection?,
     onSelect: (Selection) -> Unit,
@@ -141,12 +150,28 @@ private fun ReorderableSection(
     onToggleVisible: (SceneObject) -> Unit,
 ) {
     val rowPx = with(LocalDensity.current) { ROW_HEIGHT.toPx() }
-    var dragged by remember(list) { mutableStateOf<Int?>(null) }
-    var offset by remember(list) { mutableFloatStateOf(0f) }
-    val from = dragged?.let { list.indexOf(it) } ?: -1
-    val to = if (from >= 0) (from + (offset / rowPx).roundToInt()).coerceIn(0, list.size - 1) else -1
+    // The drag handler below lives as long as its pointerInput keys (index, list), which stay
+    // equal after a move (indexes are places, the names move): it must call the latest
+    // callbacks, not the ones of the composition that started it.
+    val currentOnMove by rememberUpdatedState(onMove)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    var dragged by remember(rows) { mutableStateOf<Int?>(null) }
+    var offset by remember(rows) { mutableFloatStateOf(0f) }
+    // The rows a dragged row may move over: its scroll's members, or the whole section.
+    fun range(from: Int): IntRange {
+        if (rows[from].depth == 0) return rows.indices
+        var first = from
+        while (first > 0 && rows[first - 1].depth == 1) first--
+        var last = from
+        while (last + 1 < rows.size && rows[last + 1].depth == 1) last++
+        return first..last
+    }
+    fun target(from: Int): Int = range(from).let { r -> (from + (offset / rowPx).roundToInt()).coerceIn(r.first, r.last) }
+    val from = dragged?.let { d -> rows.indexOfFirst { it.index == d } } ?: -1
+    val to = if (from >= 0) target(from) else -1
     Column {
-        list.forEachIndexed { pos, index ->
+        rows.forEachIndexed { pos, row ->
+            val index = row.index
             val o = byIndex[index] ?: return@forEachIndexed
             val isDragged = index == dragged
             // Rows between the old and new place make room for the dragged one.
@@ -156,9 +181,10 @@ private fun ReorderableSection(
                 pos in to until from -> rowPx
                 else -> 0f
             }
-            val movable = !o.fixedLocked && list.size > 1
+            val movable = !o.fixedLocked && Layers.peers(objects, index).size > 1
             LayerRow(
                 title = o.name,
+                depth = row.depth,
                 iconRes = kindIcon(o.kind),
                 selected = (selection as? Selection.Object)?.index == index,
                 locked = o.fixedLocked,
@@ -175,23 +201,23 @@ private fun ReorderableSection(
                     }
                     .then(
                         if (movable) {
-                            Modifier.pointerInput(index, list) {
+                            Modifier.pointerInput(index, rows) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
                                         dragged = index
                                         offset = 0f
-                                        onSelect(Selection.Object(index))
+                                        currentOnSelect(Selection.Object(index))
                                     },
                                     onDrag = { change, amount ->
                                         change.consume()
                                         offset += amount.y
                                     },
                                     onDragEnd = {
-                                        val start = list.indexOf(index)
-                                        val target = (start + (offset / rowPx).roundToInt()).coerceIn(0, list.size - 1)
+                                        val start = rows.indexOfFirst { it.index == index }
+                                        val drop = if (start >= 0) Layers.dropPosition(rows, start, target(start)) else null
                                         dragged = null
                                         offset = 0f
-                                        if (target != start) onMove(index, target)
+                                        if (drop != null) currentOnMove(index, drop)
                                     },
                                     onDragCancel = {
                                         dragged = null
@@ -216,6 +242,7 @@ private fun LayerRow(
     locked: Boolean,
     onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    depth: Int = 0,
     group: Int = 1,
     visible: Boolean = true,
     canToggleVisible: Boolean = false,
@@ -227,7 +254,7 @@ private fun LayerRow(
         color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 1.dp)
+            .padding(start = 8.dp + 20.dp * depth, end = 8.dp, top = 1.dp, bottom = 1.dp)
             .clip(MaterialTheme.shapes.medium)
             .then(if (onClick != null) Modifier.combinedClickable(onClick = onClick) else Modifier),
     ) {

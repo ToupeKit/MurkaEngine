@@ -1,0 +1,840 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ukrainian translation of values/strings.xml (glossary: docs/m15.1.md §10.3; checked by StringsParityTest). -->
+<resources>
+    <!-- Relative times -->
+    <string name="time_just_now">щойно</string>
+    <plurals name="time_minutes_ago">
+        <item quantity="one">%1$d хв тому</item>
+        <item quantity="few">%1$d хв тому</item>
+        <item quantity="many">%1$d хв тому</item>
+        <item quantity="other">%1$d хв тому</item>
+    </plurals>
+    <plurals name="time_hours_ago">
+        <item quantity="one">%1$d год тому</item>
+        <item quantity="few">%1$d год тому</item>
+        <item quantity="many">%1$d год тому</item>
+        <item quantity="other">%1$d год тому</item>
+    </plurals>
+    <string name="time_yesterday">вчора</string>
+    <plurals name="time_days_ago">
+        <item quantity="one">%1$d день тому</item>
+        <item quantity="few">%1$d дні тому</item>
+        <item quantity="many">%1$d днів тому</item>
+        <item quantity="other">%1$d дня тому</item>
+    </plurals>
+
+    <!-- Common actions -->
+    <string name="action_back">Назад</string>
+    <string name="action_cancel">Скасувати</string>
+    <string name="action_change">Змінити</string>
+    <string name="action_create">Створити</string>
+    <string name="action_create_project">Створити проєкт</string>
+    <string name="action_delete">Видалити</string>
+    <string name="action_rename">Перейменувати</string>
+    <string name="action_close">Закрити</string>
+    <string name="action_ok">OK</string>
+    <string name="error_no_app_for_link">На телефоні немає застосунку, який може відкрити посилання</string>
+
+    <!-- Home -->
+    <string name="home_tagline">2D-ігри на вашому телефоні</string>
+    <string name="home_projects">Проєкти</string>
+    <string name="home_telegram">Канал у Telegram</string>
+    <string name="home_telegram_hint">Новини й оновлення</string>
+    <string name="home_github">GitHub</string>
+    <string name="home_github_hint">Вихідний код</string>
+
+    <!-- Project list -->
+    <string name="projects_title">Проєкти</string>
+    <string name="projects_empty_title">Проєктів поки немає</string>
+    <string name="projects_empty_text">Створіть свою першу гру: у ній буде головний скрипт, що показує текст, і її одразу можна запустити.</string>
+    <string name="projects_unnamed">Проєкт без назви</string>
+    <string name="projects_opened">Відкрито %1$s</string>
+    <string name="projects_created">Створено %1$s</string>
+    <string name="projects_menu">Інші дії: %1$s</string>
+    <string name="projects_status_no_access">Немає доступу до папки</string>
+    <string name="projects_status_missing">Папку не знайдено</string>
+    <string name="projects_rename_title">Перейменувати проєкт</string>
+    <string name="projects_delete_title">Видалити «%1$s»?</string>
+    <string name="projects_delete_text">Усі файли цього проєкту буде видалено із застосунку. Цю дію не можна скасувати.</string>
+    <string name="projects_remove_title">Прибрати «%1$s» зі списку?</string>
+    <string name="projects_remove_text">Проєкт зникне зі списку. Його папка залишиться на пристрої, і ви зможете відкрити її пізніше.</string>
+    <string name="projects_delete_folder_too">Також видалити папку проєкту з усім вмістом</string>
+    <string name="projects_remove_from_list">Прибрати зі списку</string>
+    <string name="projects_unavailable_title">Проєкт недоступний</string>
+    <string name="projects_unavailable_no_access">MurkaEngine втратив доступ до папки цього проєкту (наприклад, після перевстановлення). Виберіть папку проєкту знову, щоб повернути доступ.</string>
+    <string name="projects_unavailable_missing">Папка проєкту або її project.mproj зникли: можливо, їх перемістили чи видалили, або вони на карті пам\'яті, яку зараз не вставлено. Якщо папку перемістили, виберіть її знову.</string>
+    <string name="projects_relink">Вибрати папку</string>
+    <string name="projects_relink_not_project">У цій папці немає project.mproj. Виберіть саму папку проєкту.</string>
+
+    <!-- Create project -->
+    <string name="create_title">Створити проєкт</string>
+    <string name="create_name">Назва проєкту</string>
+    <string name="create_name_empty">Назва не може бути порожньою</string>
+    <string name="create_package">Назва пакета</string>
+    <string name="create_storage">Де зберігати</string>
+    <string name="storage_internal">У застосунку</string>
+    <string name="storage_folder">У папці…</string>
+    <string name="storage_internal_short">У застосунку</string>
+    <string name="storage_folder_short">У папці</string>
+    <string name="storage_internal_hint">Швидко й приватно. Видаляється разом із MurkaEngine; щоб зберегти копію, експортуйте проєкт.</string>
+    <string name="storage_folder_hint">Вибрана папка стане папкою проєкту: її видно у файлових менеджерах і на комп\'ютері, і вона залишиться після видалення застосунку.</string>
+    <string name="create_folder_checking">Перевірка папки…</string>
+    <string name="create_folder_target">Файли проєкту буде збережено безпосередньо в «%1$s».</string>
+    <string name="create_folder_target_not_empty">Файли проєкту буде збережено безпосередньо в «%1$s», поруч із тим, що там уже є (елементів: %2$d).</string>
+    <string name="create_folder_has_project">У «%1$s» уже є проєкт.</string>
+    <string name="create_error_folder_unreadable">Не вдається прочитати цю папку. Виберіть іншу.</string>
+    <string name="create_error_project_exists">У цій папці вже є проєкт (project.mproj). Виберіть порожню папку або додайте наявний проєкт.</string>
+    <string name="create_existing_title">У цій папці вже є проєкт</string>
+    <string name="create_existing_text">У «%1$s» є project.mproj («%2$s»). Додати цей проєкт до списку? Вміст папки не зміниться.</string>
+    <string name="create_existing_listed">Проєкт із «%1$s» уже є у вашому списку.</string>
+    <string name="create_existing_add">Додати проєкт</string>
+    <string name="create_existing_open">Відкрити проєкт</string>
+    <string name="create_choose_other_folder">Вибрати іншу папку</string>
+    <string name="create_not_empty_title">Папка не порожня</string>
+    <string name="create_not_empty_text">У «%1$s» уже є файли (елементів: %2$d). project.mproj і %3$s буде додано поруч із ними; те, що там уже є, не буде змінено чи видалено.</string>
+    <string name="create_here">Створити тут</string>
+    <string name="create_orientation">Орієнтація</string>
+    <string name="orientation_landscape">Альбомна</string>
+    <string name="orientation_portrait">Книжкова</string>
+    <string name="orientation_auto">Авто</string>
+    <string name="orientation_auto_hint">Гра повертається разом із телефоном (якщо поворот екрана не заблоковано). Розмір ігрового поля теж повертається: 720×1280 у книжковій орієнтації, 1280×720 в альбомній. Щоб розставити об\'єкти, читайте screen.width, screen.height і screen.orientation в update().</string>
+    <string name="create_max_fps">Макс. FPS</string>
+    <string name="fps_value">%1$d FPS</string>
+    <string name="fps_unlimited">Без обмежень</string>
+    <string name="create_coding_mode">Режим програмування</string>
+    <string name="coding_text">Текст</string>
+    <string name="coding_visual">Візуальний</string>
+    <string name="coding_visual_soon">Візуальне програмування незабаром з\'явиться.</string>
+    <string name="create_extension">Розширення файлів скриптів</string>
+    <string name="create_extension_hint">Для нових файлів скриптів. .murka і .mpl працюють завжди.</string>
+    <string name="create_error_failed">Не вдалося створити проєкт: %1$s</string>
+
+    <!-- Package names -->
+    <string name="package_hint">Ідентифікатор гри на телефоні та в Google Play: дві або більше частин через крапку, кожна починається з латинської літери; лише a-z, A-Z, 0-9 і _</string>
+    <string name="package_error_empty">Гра не має назви пакета</string>
+    <string name="package_error_space">У назві пакета «%1$s» є пробіл</string>
+    <string name="package_error_reserved">Назва пакета «%1$s» належить самому MurkaEngine; виберіть свою</string>
+    <string name="package_error_one_part">Назва пакета «%1$s» має містити щонайменше дві частини, розділені крапкою</string>
+    <string name="package_error_empty_part">У назві пакета «%1$s» є порожня частина (дві крапки поспіль або крапка на початку чи в кінці)</string>
+    <string name="package_error_bad_char">Назва пакета «%1$s»: символ «%2$s» не дозволено, можна лише латинські літери, цифри та _</string>
+    <string name="package_error_bad_start">Назва пакета «%1$s»: частина «%2$s» має починатися з латинської літери</string>
+    <plurals name="package_error_too_long">
+        <item quantity="one">Назва пакета «%1$s» задовга (%2$d символ, максимум %3$d)</item>
+        <item quantity="few">Назва пакета «%1$s» задовга (%2$d символи, максимум %3$d)</item>
+        <item quantity="many">Назва пакета «%1$s» задовга (%2$d символів, максимум %3$d)</item>
+        <item quantity="other">Назва пакета «%1$s» задовга (%2$d символу, максимум %3$d)</item>
+    </plurals>
+    <string name="package_warning_example">Назва пакета «%1$s» підходить для тестування, але Google Play не приймає com.example: перед публікацією виберіть свою (наприклад, %2$s)</string>
+    <string name="package_warning_keyword">У назві пакета «%1$s» є частина «%2$s» — зарезервоване слово Java; це може зламати деякі інструменти Android: виберіть інше слово (наприклад, %3$s)</string>
+    <string name="package_warning_uppercase">У назві пакета «%1$s» є великі літери; зазвичай назви пакетів пишуть малими літерами</string>
+
+    <!-- Project settings -->
+    <string name="project_settings_title">Налаштування проєкту</string>
+    <string name="project_settings_autosave">Зміни зберігаються в project.mproj автоматично.</string>
+    <string name="project_background">Колір фону</string>
+    <string name="project_background_hint">Колір за грою (типово в рушії #1d1d26). Смуги по краях екрана залишаються чорними.</string>
+    <string name="project_background_reset">Скинути</string>
+    <string name="project_settings_error_title">Не вдається відкрити проєкт</string>
+    <string name="project_settings_error_text">Не вдалося прочитати project.mproj: %1$s</string>
+    <string name="project_app_name">Назва застосунку</string>
+    <string name="project_version">Версія</string>
+    <string name="project_version_name">Назва версії</string>
+    <string name="project_version_code">Код версії</string>
+    <string name="project_version_hint">Збільшуйте код версії з кожним опублікованим оновленням.</string>
+    <string name="project_version_code_error">Код версії — ціле число від 1 до 2100000000</string>
+    <string name="project_icon">Значок гри</string>
+    <string name="project_icon_default">Стандартний значок</string>
+    <string name="project_icon_pick">Вибрати з галереї</string>
+    <string name="project_icon_reset">Скинути</string>
+    <string name="project_icon_hint">Зберігається в проєкті як icon.png (512 × 512) і використовується під час експорту гри.</string>
+    <string name="project_icon_error">Не вдалося використати це зображення</string>
+    <string name="project_export">Експорт</string>
+
+    <!-- Workspace (an open project) -->
+    <string name="workspace_open_drawer">Відкрити меню проєкту</string>
+    <string name="workspace_ai">ШІ-помічник</string>
+    <string name="workspace_save">Зберегти</string>
+    <string name="workspace_run">Запустити</string>
+    <string name="workspace_files">Файли</string>
+    <string name="workspace_collision_editor">Редактор зіткнень</string>
+    <string name="workspace_import_resource">Імпортувати ресурс</string>
+    <string name="workspace_scene_editor">Редактор сцен</string>
+    <string name="workspace_leave">Закрити проєкт</string>
+    <string name="workspace_coming_later">З\'явиться в одній із наступних версій</string>
+    <string name="workspace_not_found">Цього проєкту більше немає в списку проєктів.</string>
+
+    <!-- App settings -->
+    <string name="settings_title">Налаштування</string>
+    <string name="settings_app_title">Налаштування застосунку</string>
+    <string name="settings_language">Мова</string>
+    <string name="settings_color">Колір</string>
+    <string name="settings_theme">Тема</string>
+    <string name="settings_app_icon">Значок застосунку</string>
+    <string name="settings_code_editor">Редактор коду</string>
+    <string name="settings_auto_indent">Автовідступ</string>
+    <string name="settings_auto_indent_hint">Додавати відступ у наступному рядку після if, func, for ... Якщо вимкнено, Enter починає новий рядок від лівого краю.</string>
+    <string name="settings_apply_note">Зміни застосовуються одразу.</string>
+    <string name="color_wallpaper">Кольори шпалер</string>
+    <string name="color_purple">Фіолетовий</string>
+    <string name="color_blue">Синій</string>
+    <string name="color_green">Зелений</string>
+    <string name="color_red">Червоний</string>
+    <string name="color_orange">Помаранчевий</string>
+    <string name="color_yellow">Жовтий</string>
+    <string name="color_gray">Сірий</string>
+    <string name="color_wallpaper_unavailable">Для кольорів шпалер потрібен Android 12 або новіший.</string>
+    <string name="theme_system">Системна</string>
+    <string name="theme_light">Світла</string>
+    <string name="theme_dark">Темна</string>
+    <string name="theme_black">Чорна</string>
+    <string name="icon_saturn">Сатурн</string>
+    <string name="icon_kitten">Кошеня</string>
+    <string name="icon_volumetric">Об\'ємний</string>
+    <string name="icon_dialog_title">Змінити значок на «%1$s»?</string>
+    <string name="icon_dialog_text">Лаунчер може оновитися, а ярлик MurkaEngine на головному екрані — зникнути. Його можна знову додати зі списку застосунків.</string>
+    <string name="icon_dialog_confirm">Змінити</string>
+
+    <!-- AI assistant -->
+    <string name="ai_title">ШІ-помічник</string>
+    <string name="ai_soon_title">Незабаром</string>
+    <string name="ai_soon_text">Помічник, який знає MurkaPL і MurkaEngine та працює просто на телефоні, заплановано на одну з наступних версій.</string>
+    <string name="ai_input_disabled">Поки недоступно</string>
+
+    <!-- About -->
+    <string name="about_title">Про застосунок</string>
+    <string name="about_version">Версія %1$s</string>
+    <string name="about_license">Ліцензія</string>
+    <string name="about_license_text">MurkaEngine — вільне програмне забезпечення: ви можете поширювати та змінювати його на умовах GNU General Public License версії 3 з додатковими умовами (LICENSE-ADDITIONAL-TERMS.md).</string>
+    <string name="about_game_exception">Ігри, створені в MurkaEngine, належать вам: ви можете публікувати їх під будь-якою ліцензією, зокрема закритою та комерційною.</string>
+    <string name="about_fork_terms">Змінені версії мають чітко зазначати, що вони є форком MurkaEngine, і не повинні видавати себе за офіційний застосунок.</string>
+    <string name="about_gpl">GNU General Public License v3</string>
+    <string name="about_third_party_editor">Сторонні компоненти: редактор</string>
+    <string name="about_third_party_engine">Сторонні компоненти: рушій та ігри</string>
+    <string name="about_component">%1$s · %2$s</string>
+    <string name="about_use_ui">Інтерфейс</string>
+    <string name="about_use_android">Інтеграція з Android</string>
+    <string name="about_use_kotlin">Середовище виконання мови</string>
+    <string name="about_use_colors">Колірні схеми</string>
+    <string name="about_use_icons">Значки</string>
+    <string name="about_use_code_editor">Редактор коду</string>
+    <string name="about_use_physics">Фізика</string>
+    <string name="about_use_font">Стандартний шрифт</string>
+    <string name="about_use_audio">Звук і музика</string>
+    <string name="about_use_text">Текст і шрифти</string>
+    <string name="about_use_graphics">Графіка</string>
+    <string name="about_use_math">Математика</string>
+    <string name="about_use_images">Зображення</string>
+    <string name="about_use_language">MurkaPL</string>
+
+    <!-- Code editor -->
+    <string name="workspace_ai_unavailable">ШІ-помічник поки недоступний</string>
+    <string name="workspace_unsaved">Незбережені зміни</string>
+    <string name="workspace_no_file_title">Файл не відкрито</string>
+    <string name="workspace_no_file_text">Відкрийте скрипт із меню проєкту або створіть там новий файл.</string>
+    <string name="workspace_open_menu">Відкрити меню</string>
+    <string name="workspace_new_file">Новий файл</string>
+    <string name="workspace_new_folder">Нова папка</string>
+    <string name="workspace_file_menu">Інші дії: %1$s</string>
+    <string name="workspace_folder_expand">Показати файли папки %1$s</string>
+    <string name="workspace_folder_collapse">Сховати файли папки %1$s</string>
+    <string name="workspace_files_empty">Файлів поки немає</string>
+    <string name="workspace_undo">Скасувати</string>
+    <string name="workspace_redo">Повторити</string>
+    <string name="workspace_console">Консоль</string>
+    <string name="workspace_problems_none">Проблем немає</string>
+    <string name="workspace_problems_count">Помилки: %1$d · Попередження: %2$d</string>
+    <string name="workspace_problems_failed">Перевірка не вдалася</string>
+
+    <string name="dialog_new_file_title">Новий файл</string>
+    <string name="dialog_new_file_in">Розташування: %1$s</string>
+    <string name="dialog_new_file_hint">Назва без розширення отримає %1$s</string>
+    <string name="dialog_new_folder_title">Нова папка</string>
+    <string name="dialog_name">Назва</string>
+    <string name="dialog_rename_title">Перейменувати «%1$s»</string>
+    <string name="dialog_delete_title">Видалити «%1$s»?</string>
+    <string name="dialog_delete_file_text">Файл буде видалено з проєкту. Цю дію не можна скасувати.</string>
+    <string name="dialog_delete_folder_text">Папку та весь її вміст буде видалено з проєкту. Цю дію не можна скасувати.</string>
+    <string name="project_root">папка проєкту</string>
+
+    <string name="leave_title">Зберегти зміни?</string>
+    <string name="leave_text">У цих файлах є незбережені зміни: %1$s</string>
+    <string name="leave_save">Зберегти</string>
+    <string name="leave_discard">Не зберігати</string>
+
+    <string name="recovery_title">Знайдено незбережену роботу</string>
+    <string name="recovery_text">Автозбереження від %1$s новіше за ваше останнє ручне збереження (%2$s). Файли: %3$s.\n\nВиберіть, що залишити. Інший варіант буде видалено.</string>
+    <string name="recovery_manual">Останнє ручне збереження</string>
+    <string name="recovery_autosave">Останнє автозбереження</string>
+    <string name="recovery_never">немає</string>
+
+    <string name="import_title">Імпорт ресурсу</string>
+    <string name="import_name">Назва файлу</string>
+    <string name="import_folder">Папка в проєкті</string>
+    <string name="import_folder_hint">Папки pictures/, sounds/ і fonts/ допомагають тримати проєкт у порядку. Порожньо — папка проєкту.</string>
+    <string name="import_conflict">«%1$s» там уже є.</string>
+    <string name="import_keep_both">Залишити обидва</string>
+    <string name="import_replace">Замінити</string>
+    <string name="import_action">Імпортувати</string>
+
+    <string name="msg_saved">Збережено</string>
+    <string name="msg_save_failed">Не вдалося зберегти: %1$s</string>
+    <string name="msg_not_text">«%1$s» — не текстовий файл. Редактор коду відкриває скрипти та інші текстові файли.</string>
+    <string name="msg_open_failed">Не вдалося відкрити файл: %1$s</string>
+    <string name="msg_exists">«%1$s» уже існує</string>
+    <string name="msg_invalid_name">«%1$s» не може бути назвою файлу</string>
+    <string name="msg_op_failed">Не вдалося: %1$s</string>
+    <string name="msg_imported">Імпортовано як %1$s</string>
+    <string name="msg_run_error">Гру зупинено: %1$s</string>
+    <string name="msg_run_crashed">Гра несподівано закрилася</string>
+    <string name="msg_run_failed">Не вдалося запустити гру: %1$s</string>
+    <string name="msg_recovered">Автозбереження відновлено</string>
+
+    <string name="console_title">Консоль</string>
+    <string name="console_empty">Поки порожньо. Тут з\'являться вивід print() і повідомлення рушія з останнього запуску.</string>
+    <string name="console_clear">Очистити</string>
+    <string name="console_copy">Копіювати</string>
+    <string name="console_crash">Гра несподівано закрилася (можливо, стався збій). Подробиці — в logcat.</string>
+    <string name="console_error_title">Останній запуск завершився помилкою</string>
+
+    <string name="problems_title">Проблеми</string>
+    <string name="problems_failed">Не вдалося виконати перевірку: %1$s</string>
+    <string name="diag_error">Помилка</string>
+    <string name="diag_warning">Попередження</string>
+    <string name="diag_location">%1$s, рядок %2$d</string>
+    <string name="diag_location_col">%1$s, рядок %2$d, стовпець %3$d</string>
+    <string name="diag_project">Проєкт</string>
+
+    <!-- Session messages of scene management -->
+    <string name="msg_mproj_modified">Спершу збережіть або скасуйте зміни в project.mproj</string>
+    <string name="msg_scene_exists">Сцена «%1$s» уже існує</string>
+    <string name="msg_scene_invalid_name">«%1$s» не може бути назвою сцени: використовуйте літери, цифри та _, перший символ — літера або _</string>
+
+    <!-- Drawer: scenes -->
+    <string name="workspace_scenes">Сцени</string>
+    <string name="workspace_new_scene">Нова сцена</string>
+    <string name="workspace_scenes_empty">У project.mproj поки немає сцен</string>
+    <string name="scene_main_mark">Головна сцена</string>
+    <string name="scene_menu">Інші дії: %1$s</string>
+    <string name="scene_set_main">Зробити головною сценою</string>
+    <string name="scene_open_script">Відкрити скрипт</string>
+    <string name="scene_new_title">Нова сцена</string>
+    <string name="scene_new_hint">Літери, цифри та _. Буде створено %1$s з порожнім скриптом.</string>
+    <string name="scene_new_invalid">Використовуйте літери, цифри та _, перший символ — літера або _</string>
+
+    <!-- Scene editor -->
+    <string name="scene_pick">Виберіть сцену</string>
+    <string name="scene_layers">Шари</string>
+    <string name="scene_snap">Прив\'язка до сітки</string>
+    <string name="scene_grid">Сітка</string>
+    <string name="scene_grid_show">Показувати сітку</string>
+    <string name="scene_grid_size">%1$d px</string>
+    <string name="scene_errors">Помилки: %1$d</string>
+    <string name="scene_no_errors">Помилок немає</string>
+    <string name="scene_code">Відкрити скрипт у редакторі коду</string>
+    <string name="scene_frame_label">Видно на будь-якому екрані</string>
+    <string name="scene_zoom_in">Збільшити</string>
+    <string name="scene_zoom_out">Зменшити</string>
+    <string name="scene_zoom_fit">Масштаб %1$d%%. Натисніть, щоб вписати рамку</string>
+    <string name="scene_zoom_label">%1$d%%</string>
+
+    <string name="scene_add">Додати</string>
+    <string name="scene_add_square">Квадрат</string>
+    <string name="scene_add_circle">Круг</string>
+    <string name="scene_add_text">Текст</string>
+    <string name="scene_add_picture">Зображення…</string>
+    <string name="scene_add_camera">Камера</string>
+    <string name="scene_add_camera_exists">У цій сцені вже є камера</string>
+    <string name="scene_add_classes">Ваші класи</string>
+    <string name="scene_no_classes">Класів поки немає</string>
+    <string name="scene_add_scroll">Область прокручування</string>
+    <!-- Scene editor: Scroll and Joystick, orientation preview (docs/m15.1.md §7, §11) -->
+    <string name="scene_add_joystick">Джойстик</string>
+    <string name="scene_prop_fixed">Закріплений на екрані</string>
+    <string name="scene_prop_fixed_hint">Залишається на місці на екрані, коли камера рухається</string>
+    <string name="scene_prop_direction">Напрямок</string>
+    <string name="scene_direction_vertical">Вгору-вниз</string>
+    <string name="scene_direction_horizontal">Ліворуч-праворуч</string>
+    <string name="scene_direction_both">У всі боки</string>
+    <string name="scene_prop_deadzone">Мертва зона (px)</string>
+    <string name="scene_prop_fling">Інерція</string>
+    <string name="scene_prop_fling_hint">Продовжує прокручування після швидкого свайпу</string>
+    <string name="scene_prop_objects">Об\'єкти всередині</string>
+    <string name="scene_objects_none">Поки немає. Виберіть об\'єкти, які показує ця область.</string>
+    <string name="scene_objects_choose">Вибрати…</string>
+    <string name="scene_objects_title">Об\'єкти всередині %1$s</string>
+    <string name="scene_objects_text">Усередині буде кожен об\'єкт із вибраною назвою, навіть створений кодом пізніше.</string>
+    <string name="scene_member_self">Сама ця область</string>
+    <string name="scene_member_scroll">Область прокручування: вони не вкладаються одна в одну</string>
+    <string name="scene_member_joystick">Джойстик утримує палець, і список не зміг би прокручуватися</string>
+    <string name="scene_member_body">З фізикою: об\'єкти в області прокручування не беруть участі у фізиці</string>
+    <string name="scene_member_note">Усередині області прокручування %1$s: видно лише в її межах</string>
+    <string name="scene_prop_joystick_type">Тип</string>
+    <string name="scene_joystick_fixed">Нерухомий</string>
+    <string name="scene_joystick_dynamic">Динамічний</string>
+    <string name="scene_joystick_following">За пальцем</string>
+    <string name="scene_joystick_type_hint">Динамічний з\'являється там, де торкнувся палець. «За пальцем» ще й рухається за ним. Обидва приховані, доки їх не торкнуться (тут показані блідо).</string>
+    <string name="scene_prop_base_color">Колір основи</string>
+    <string name="scene_prop_base_picture">Зображення основи</string>
+    <string name="scene_prop_knob_color">Колір ручки</string>
+    <string name="scene_prop_knob_picture">Зображення ручки</string>
+    <string name="scene_prop_knob_size">Розмір ручки</string>
+    <string name="scene_preview_landscape">Показати альбомну рамку</string>
+    <string name="scene_preview_portrait">Показати книжкову рамку</string>
+
+    <string name="scene_copy">Копіювати</string>
+    <string name="scene_paste">Вставити</string>
+    <string name="scene_delete">Видалити</string>
+    <string name="scene_forward">Перемістити вперед</string>
+    <string name="scene_more">Інші дії</string>
+    <string name="scene_backward">Перемістити назад</string>
+    <string name="scene_open_in_code">Відкрити в коді</string>
+    <string name="scene_copied">Скопійовано: %1$s</string>
+
+    <plurals name="scene_hidden_count">
+        <item quantity="one">%1$d об\'єкт, створений у коді, не показано</item>
+        <item quantity="few">%1$d об\'єкти, створені в коді, не показано</item>
+        <item quantity="many">%1$d об\'єктів, створених у коді, не показано</item>
+        <item quantity="other">%1$d об\'єкта, створених у коді, не показано</item>
+    </plurals>
+    <plurals name="scene_mscn_count">
+        <item quantity="one">%1$d об\'єкт із файлу сцени не можна змінити тут</item>
+        <item quantity="few">%1$d об\'єкти з файлу сцени не можна змінити тут</item>
+        <item quantity="many">%1$d об\'єктів із файлу сцени не можна змінити тут</item>
+        <item quantity="other">%1$d об\'єкта з файлу сцени не можна змінити тут</item>
+    </plurals>
+    <string name="scene_hidden_title">Не показано в редакторі</string>
+    <string name="scene_hidden_text">Редактор показує об\'єкти, які створюють рядки create на верхньому рівні скрипту сцени. Код, що виконується пізніше, може їх змінити або створити нові.</string>
+    <string name="scene_hidden_line">Рядок %1$d: %2$s</string>
+    <string name="scene_mscn_row">%1$s (файл сцени)</string>
+
+    <string name="scene_parse_error_title">У скрипті синтаксична помилка</string>
+    <string name="scene_parse_error_where">%1$s, рядок %2$d: %3$s</string>
+    <string name="scene_no_script_title">Ця сцена не має скрипту</string>
+    <string name="scene_no_script_text">Редактор сцен записує сцену в її скрипт. Створіть скрипт, щоб почати.</string>
+    <string name="scene_create_script">Створити скрипт</string>
+    <string name="scene_failed_title">Не вдається показати сцену</string>
+    <string name="scene_no_scenes_title">Немає сцени для показу</string>
+    <string name="scene_no_scenes_text">У project.mproj немає сцен. Створіть сцену в меню: Сцени → Нова сцена.</string>
+
+    <string name="scene_stale">Код змінився; спробуйте ще раз</string>
+    <string name="scene_undo_reset">Код змінився; історію скасування сцени почато заново</string>
+    <string name="scene_locked_msg">%1$s задано в коді (рядок %2$d)</string>
+    <string name="scene_locked_group">Цю назву мають кілька об\'єктів, тому тут це значення задати не можна</string>
+    <string name="scene_undo_action">Скасувати</string>
+    <string name="scene_deleted">Видалено: %1$s</string>
+
+    <!-- Properties panel -->
+    <string name="scene_props">Властивості</string>
+    <string name="scene_props_hide">Сховати властивості</string>
+    <string name="scene_props_show">Показати властивості</string>
+    <string name="scene_prop_name">Назва</string>
+    <string name="scene_prop_x">X</string>
+    <string name="scene_prop_y">Y</string>
+    <string name="scene_prop_width">Ширина</string>
+    <string name="scene_prop_height">Висота</string>
+    <string name="scene_prop_radius">Радіус</string>
+    <string name="scene_prop_size">Розмір</string>
+    <string name="scene_prop_text">Текст</string>
+    <string name="scene_prop_color">Колір</string>
+    <string name="scene_color_transparent">Прозорий</string>
+    <string name="scene_prop_picture">Зображення</string>
+    <string name="scene_prop_rotation">Поворот</string>
+    <string name="scene_prop_alpha">Непрозорість</string>
+    <string name="scene_prop_visible">Видимість</string>
+    <string name="scene_prop_flip">Віддзеркалити по X</string>
+    <string name="scene_prop_physics">Фізика</string>
+    <string name="scene_prop_zoom">Масштаб</string>
+    <string name="scene_physics_none">Немає</string>
+    <string name="scene_physics_dynamic">Динамічне</string>
+    <string name="scene_physics_static">Статичне</string>
+    <string name="scene_physics_kinematic">Кінематичне</string>
+    <string name="scene_picture_none">Немає</string>
+    <string name="scene_picture_import">Імпорт…</string>
+    <string name="scene_picture_own_size">Розмір зображення</string>
+    <string name="scene_rotate_left">Повернути на 15° ліворуч</string>
+    <string name="scene_rotate_right">Повернути на 15° праворуч</string>
+    <string name="scene_locked_value">Задано в коді, рядок %1$d</string>
+    <string name="scene_locked_name">Щоб задати це тут, перейменуйте об\'єкт: у назві не має бути пробілів</string>
+    <string name="scene_open_code_action">Відкрити код</string>
+    <string name="scene_group_banner">Кілька об\'єктів мають назву %1$s. Рядок на кшталт %1$s.alpha = 50 змінює лише перший %1$s, тому поворот, непрозорість, колір, видимість і фізику цього об\'єкта тут задати не можна. Положення, розмір і значення в його рядку create діють для кожного %1$s. Порада: для групи створіть клас (його тіло задає ці значення кожному об\'єкту) або використайте зображення (Picture).</string>
+    <string name="scene_camera">Камера</string>
+    <string name="scene_camera_delete">Видалити камеру</string>
+    <string name="scene_camera_locked">Камеру задано в коді (рядок написано двічі або значення обчислюється); змініть її в коді.</string>
+    <string name="scene_kind_class">%1$s (клас)</string>
+    <string name="scene_fixed_note">Закріплений: малюється поверх усього, відносно екрана</string>
+
+    <!-- Color dialog -->
+    <string name="scene_color_title">Колір</string>
+    <string name="scene_color_hex">HEX</string>
+    <string name="scene_color_red">Червоний</string>
+    <string name="scene_color_green">Зелений</string>
+    <string name="scene_color_blue">Синій</string>
+    <string name="scene_color_preset">Колір %1$s</string>
+    <string name="scene_apply">Застосувати</string>
+
+    <!-- Picture picker -->
+    <string name="scene_pick_picture">Виберіть зображення</string>
+    <string name="scene_no_pictures">У проєкті поки немає зображень. Імпортуйте зображення.</string>
+
+    <!-- Rename -->
+    <string name="scene_rename_title">Перейменувати %1$s</string>
+    <string name="scene_rename_this">Лише цей об\'єкт</string>
+    <plurals name="scene_rename_all">
+        <item quantity="one">%1$d об\'єкт із назвою %2$s</item>
+        <item quantity="few">Усі %1$d об\'єкти з назвою %2$s</item>
+        <item quantity="many">Усі %1$d об\'єктів із назвою %2$s</item>
+        <item quantity="other">Усі %1$d об\'єкта з назвою %2$s</item>
+    </plurals>
+    <string name="scene_rename_join">Об\'єкт із назвою %1$s уже є; обидва стануть групою з назвою %1$s.</string>
+    <string name="scene_rename_group_note">Інші об\'єкти з назвою %1$s збережуть назву, а код, що використовує %1$s, не зміниться.</string>
+    <string name="scene_rename_next">Далі</string>
+    <string name="scene_rename_confirm_title">Перейменувати %1$s на %2$s?</string>
+    <plurals name="scene_rename_summary">
+        <item quantity="one">Зміниться %1$d місце.</item>
+        <item quantity="few">Зміняться %1$d місця.</item>
+        <item quantity="many">Зміниться %1$d місць.</item>
+        <item quantity="other">Зміниться %1$d місця.</item>
+    </plurals>
+    <string name="scene_rename_changed">Буде змінено</string>
+    <string name="scene_rename_unchanged">Не буде змінено (перевірте самі)</string>
+    <string name="scene_place">%1$s, рядок %2$d</string>
+    <string name="scene_name_invalid">Використовуйте літери, цифри та _, перший символ — літера або _ (не ключові слова)</string>
+
+    <!-- Delete -->
+    <string name="scene_delete_title">Видалити %1$s?</string>
+    <string name="scene_delete_uses">Код усе ще використовує «%1$s» у цих місцях; там з\'являться помилки.</string>
+    <string name="scene_delete_group_first">Тоді інші рядки %1$s змінюватимуть наступний %1$s.</string>
+
+    <!-- Layers panel -->
+    <string name="scene_layers_fixed">Закріплені (завжди згори)</string>
+    <string name="scene_layers_objects">Об\'єкти</string>
+    <string name="scene_layers_scene_file">Файл сцени</string>
+    <string name="scene_layers_note">Об\'єкти з коду малюються в тому порядку, у якому код їх створює.</string>
+    <string name="scene_layers_empty">Об\'єктів поки немає. Додайте об\'єкт кнопкою «Додати».</string>
+    <string name="scene_group_badge">×%1$d</string>
+    <string name="scene_toggle_visible">Показати або сховати %1$s</string>
+    <string name="scene_layers_fixed_code">fixed задано в коді</string>
+    <string name="scene_layers_drag">Натисніть і утримуйте, потім перетягніть, щоб змінити порядок малювання</string>
+    <!-- Run button -->
+    <string name="run_long_press">Запустити (довге натискання — інші варіанти)</string>
+    <string name="run_normal">Запустити</string>
+    <string name="run_with_outlines">Запустити з контурами зіткнень</string>
+
+    <!-- Collision editor -->
+    <string name="collision_pick_file">Виберіть файл зіткнень</string>
+    <string name="collision_new">Новий файл зіткнень…</string>
+    <string name="collision_new_title">Новий файл зіткнень</string>
+    <string name="collision_new_picture">Зображення</string>
+    <string name="collision_no_picture">Без зображення</string>
+    <string name="collision_new_name">Назва файлу</string>
+    <string name="collision_new_name_hint">Зберігається як collisions/%1$s.mcol</string>
+    <string name="collision_new_name_invalid">Неприпустима назва файлу</string>
+    <string name="collision_new_exists">Для цього зображення вже є файл зіткнень: %1$s. Його буде відкрито.</string>
+    <string name="collision_new_width">Ширина</string>
+    <string name="collision_new_height">Висота</string>
+    <string name="collision_new_trace">Одразу обвести контур</string>
+    <string name="collision_new_create">Створити</string>
+    <string name="collision_new_open">Відкрити</string>
+    <string name="collision_new_import">Імпорт…</string>
+    <string name="collision_no_pictures">У проєкті поки немає зображень</string>
+    <string name="collision_files_title">Файли зіткнень</string>
+    <string name="collision_open_as_text">Відкрити як текст</string>
+    <string name="collision_undo_reset">Файл змінився; історію скасування почато заново</string>
+    <string name="collision_stale">Файл тим часом змінився, і його прочитано знову</string>
+    <string name="collision_comments_dropped">Файл перезаписано у форматі редактора; його коментарі видалено</string>
+    <string name="collision_snap">Прив\'язка до сітки</string>
+    <string name="collision_grid">Сітка</string>
+    <string name="collision_grid_show">Показувати сітку</string>
+    <string name="collision_grid_size">%1$d px</string>
+    <string name="collision_pieces">Показувати опуклі частини</string>
+    <plurals name="collision_pieces_count">
+        <item quantity="one">%1$d частина</item>
+        <item quantity="few">%1$d частини</item>
+        <item quantity="many">%1$d частин</item>
+        <item quantity="other">%1$d частини</item>
+    </plurals>
+    <string name="collision_problems">Проблеми: %1$d</string>
+    <string name="collision_no_problems">Проблем немає</string>
+    <string name="collision_problems_title">Проблеми</string>
+    <string name="collision_problems_none">З фігурами немає проблем.</string>
+    <string name="collision_text">Відкрити як текст</string>
+    <string name="collision_add">Додати</string>
+    <string name="collision_add_polygon">Багатокутник</string>
+    <string name="collision_add_rect">Прямокутник</string>
+    <string name="collision_add_circle">Круг</string>
+    <string name="collision_add_capsule">Капсула</string>
+    <string name="collision_add_auto">Авто…</string>
+    <string name="collision_draw_hint">Натискайте, щоб додати точки</string>
+    <string name="collision_draw_done">Готово</string>
+    <string name="collision_draw_cancel">Скасувати</string>
+    <string name="collision_draw_undo">Видалити останню точку</string>
+    <string name="collision_duplicate">Дублювати</string>
+    <string name="collision_delete">Видалити фігуру</string>
+    <string name="collision_delete_point">Видалити точку</string>
+    <string name="collision_more">Ще</string>
+    <string name="collision_to_polygon">Перетворити на багатокутник</string>
+    <string name="collision_to_front">На передній план</string>
+    <string name="collision_to_back">На задній план</string>
+    <string name="collision_min_points">Багатокутник має мати щонайменше 3 точки; натомість видаліть фігуру</string>
+    <string name="collision_zoom_fit">Масштаб %1$d%%. Натисніть, щоб вписати зображення</string>
+    <plurals name="collision_kind_polygon">
+        <item quantity="one">Багатокутник, %1$d точка</item>
+        <item quantity="few">Багатокутник, %1$d точки</item>
+        <item quantity="many">Багатокутник, %1$d точок</item>
+        <item quantity="other">Багатокутник, %1$d точки</item>
+    </plurals>
+    <string name="collision_kind_rect">Прямокутник</string>
+    <string name="collision_kind_circle">Круг</string>
+    <string name="collision_kind_capsule">Капсула</string>
+    <string name="collision_point">Точка %1$d</string>
+    <string name="collision_numbers_title">Змінити числа</string>
+    <string name="collision_x">X</string>
+    <string name="collision_y">Y</string>
+    <string name="collision_w">Ширина</string>
+    <string name="collision_h">Висота</string>
+    <string name="collision_r">Радіус</string>
+    <string name="collision_rotation">Поворот</string>
+    <string name="collision_apply">Застосувати</string>
+    <string name="collision_picture_missing">Зображення не знайдено: %1$s</string>
+    <string name="collision_choose_picture">Вибрати зображення</string>
+    <string name="collision_picture_resized">Тепер зображення має розмір %1$d×%2$d (фігури було зроблено для %3$s×%4$s)</string>
+    <string name="collision_scale_shapes">Масштабувати фігури</string>
+    <string name="collision_keep">Залишити</string>
+    <string name="collision_parse_error_title">Цей файл зіткнень не можна змінити тут</string>
+    <string name="collision_parse_error_where">Рядок %1$d: %2$s</string>
+    <string name="collision_auto_title">Авто</string>
+    <string name="collision_auto_detail">Деталізація</string>
+    <string name="collision_auto_less">Менше</string>
+    <string name="collision_auto_more">Більше</string>
+    <string name="collision_auto_numbers">%1$s · %2$s · %3$s</string>
+    <plurals name="collision_auto_outlines">
+        <item quantity="one">%1$d контур</item>
+        <item quantity="few">%1$d контури</item>
+        <item quantity="many">%1$d контурів</item>
+        <item quantity="other">%1$d контуру</item>
+    </plurals>
+    <plurals name="collision_auto_points">
+        <item quantity="one">%1$d точка</item>
+        <item quantity="few">%1$d точки</item>
+        <item quantity="many">%1$d точок</item>
+        <item quantity="other">%1$d точки</item>
+    </plurals>
+    <plurals name="collision_auto_pieces">
+        <item quantity="one">%1$d частина</item>
+        <item quantity="few">%1$d частини</item>
+        <item quantity="many">%1$d частин</item>
+        <item quantity="other">%1$d частини</item>
+    </plurals>
+    <string name="collision_auto_replace">Замінити всі фігури</string>
+    <string name="collision_auto_add">Додати до фігур</string>
+    <string name="collision_auto_apply">Застосувати</string>
+    <string name="collision_auto_no_picture">Для «Авто» потрібне зображення: спершу виберіть його</string>
+    <string name="collision_auto_working">Пошук контуру…</string>
+    <string name="collision_size_box">Розмір %1$s×%2$s</string>
+
+    <!-- Scene editor: the Collision field -->
+    <string name="scene_prop_collision">Зіткнення</string>
+    <string name="scene_collision_auto">Автоматично</string>
+    <string name="scene_collision_auto_hint">Контур зображення, інакше прямокутник або круг</string>
+    <string name="scene_collision_box">Прямокутник</string>
+    <string name="scene_collision_circle">Круг</string>
+    <string name="scene_collision_texture">Контур зображення (завжди)</string>
+    <string name="scene_collision_no_file">collision (файл не вибрано)</string>
+    <string name="scene_collision_new">Новий файл зіткнень…</string>
+    <string name="scene_collision_edit">Змінити зіткнення…</string>
+    <!-- Scene editor: the Sensor switch -->
+    <string name="scene_prop_sensor">Сенсор</string>
+    <string name="scene_prop_sensor_hint">Торкається (події зіткнень), але ніколи не штовхає</string>
+
+    <!-- Export: project settings -->
+    <string name="export_zip_button">Експорт проєкту (.zip)</string>
+    <string name="export_zip_hint">Копія всіх файлів проєкту — щоб зберегти її або перенести на інший телефон чи комп\'ютер.</string>
+    <string name="export_apk_button">Зібрати APK</string>
+    <string name="export_apk_hint">Файл застосунку з вашою грою: встановіть його на цей телефон або поділіться ним.</string>
+    <string name="export_aab_button">Зібрати AAB</string>
+    <string name="export_aab_hint">Файл AAB (Android App Bundle) потрібен Google Play для публікації вашої гри.</string>
+    <string name="export_zip_done">Проєкт збережено як .zip</string>
+    <plurals name="export_zip_skipped_keys">
+        <item quantity="one">Проєкт збережено як .zip; %1$d ключ підпису не додано</item>
+        <item quantity="few">Проєкт збережено як .zip; %1$d ключі підпису не додано</item>
+        <item quantity="many">Проєкт збережено як .zip; %1$d ключів підпису не додано</item>
+        <item quantity="other">Проєкт збережено як .zip; %1$d ключа підпису не додано</item>
+    </plurals>
+    <string name="export_zip_failed">Не вдалося зберегти проєкт: %1$s</string>
+    <string name="export_zip_menu">Експорт у .zip</string>
+
+    <!-- Export APK dialog -->
+    <string name="export_dialog_title">Експорт APK</string>
+    <string name="export_dialog_subtitle">Виберіть, як зібрати й підписати гру</string>
+    <string name="export_abi">Тип процесора (ABI)</string>
+    <string name="export_abi_both">Обидва</string>
+    <string name="export_abi_missing">У цій збірці MurkaEngine немає рушія для %1$s</string>
+    <string name="export_abi_note_v7">Google Play вимагає arm64-v8a, а багато нових телефонів запускають лише 64-бітні застосунки.</string>
+    <string name="export_abi_note_v7_here">Цей телефон запускає лише 64-бітні застосунки: APK для armeabi-v7a на нього не встановиться.</string>
+    <string name="export_build_type">Тип збірки</string>
+    <string name="export_build_vm">Байт-код (VM)</string>
+    <string name="export_build_aot">AOT</string>
+    <string name="export_build_aot_later">AOT (машинний код) поки недоступний.</string>
+    <string name="export_signing">Підпис</string>
+    <string name="export_key_default">Стандартний ключ (для тестування)</string>
+    <string name="export_key_default_hint">Створений на цьому телефоні. Підходить для тестування; ігри для публікації підписуйте власним ключем.</string>
+    <string name="export_key_own_hint">Ключ «%1$s» · %2$s</string>
+    <string name="export_key_create">Створити ключ</string>
+    <string name="export_key_choose">Вибрати ключ</string>
+    <string name="export_key_reset">Повернути стандартний ключ</string>
+    <string name="export_key_open">Ключі підпису</string>
+    <string name="export_debug_engine">Рушій: налагоджувальна збірка (повільніша). Релізні збірки MurkaEngine експортують швидкий рушій.</string>
+    <string name="export_action">Експортувати APK</string>
+    <string name="export_aab_dialog_title">Експорт AAB</string>
+    <string name="export_aab_dialog_subtitle">Файл для публікації в Google Play</string>
+    <string name="export_aab_action">Експортувати AAB</string>
+    <string name="export_aab_default_key">Google Play запам\'ятовує ключ першого завантаження як ключ завантаження гри. Створіть або виберіть власний ключ: стандартний ключ — лише для тестування.</string>
+    <string name="export_aab_upload_key">Цей ключ стане ключем завантаження гри в Google Play: збережіть його копію та пароль.</string>
+
+    <!-- Signing keys -->
+    <string name="keys_title">Ключі підпису</string>
+    <string name="keys_hint">Ключ підтверджує, що оновлення гри випускаєте ви. Збережіть копію файлу ключа та його пароль: без них гру вже ніколи не вдасться оновити.</string>
+    <string name="keys_default_hint">Створений на цьому телефоні; на інших телефонах і після перевстановлення MurkaEngine він буде іншим.</string>
+    <string name="keys_import">Імпортувати файл ключа…</string>
+    <string name="keys_save_copy">Зберегти копію…</string>
+    <string name="keys_menu">Інші дії: %1$s</string>
+    <string name="keys_valid_until">Ключ «%1$s» · %2$s · дійсний до %3$s</string>
+    <string name="keys_delete_title">Видалити ключ «%1$s»?</string>
+    <string name="keys_delete_text">Ігри, підписані цим ключем, більше не можна буде оновити, якщо у вас немає копії файлу ключа та його пароля.</string>
+    <string name="keys_saved">Файл ключа збережено</string>
+    <string name="keys_save_failed">Не вдалося зберегти файл ключа: %1$s</string>
+    <string name="keys_import_failed">Не вдалося імпортувати файл ключа: %1$s</string>
+    <string name="keys_too_big">Цей файл завеликий для файлу ключа.</string>
+    <string name="keys_choose_alias_title">Який ключ?</string>
+    <string name="keys_choose_alias_text">У цьому файлі кілька ключів. Виберіть той, яким підписувати ігри.</string>
+
+    <!-- Create key -->
+    <string name="key_create_title">Створити ключ</string>
+    <string name="key_create_text">Новий ключ підпису, створений на цьому телефоні (RSA 2048, дійсний близько 27 років). Він стане ключем цього проєкту.</string>
+    <string name="key_create_name">Ваше ім\'я або студія</string>
+    <string name="key_create_alias">Назва ключа</string>
+    <string name="key_create_alias_error">Використовуйте латинські літери, цифри, _, - або .</string>
+    <string name="key_create_password">Пароль</string>
+    <string name="key_create_password_again">Повторіть пароль</string>
+    <string name="key_create_password_short">Щонайменше 6 символів</string>
+    <string name="key_create_password_mismatch">Паролі не збігаються</string>
+    <string name="key_create_password_again_empty">Введіть пароль ще раз</string>
+    <string name="key_create_working">Створення ключа… Це займе кілька секунд.</string>
+    <string name="key_create_failed">Не вдалося створити ключ: %1$s</string>
+    <string name="key_backup_title">Збережіть копію ключа</string>
+    <string name="key_backup_text">Без цього файлу та його пароля гру ніколи не вдасться оновити. Збережіть копію в надійному місці, а не лише на цьому телефоні.</string>
+    <string name="key_backup_later">Пізніше</string>
+
+    <!-- Password dialog -->
+    <string name="password_title">Пароль ключа</string>
+    <string name="password_text">Введіть пароль для «%1$s». MurkaEngine тримає його в пам\'яті лише до закриття й ніколи не зберігає.</string>
+    <string name="password_key_text">Ключ «%1$s» має власний пароль: введіть також пароль ключа.</string>
+    <string name="password_field">Пароль сховища ключів</string>
+    <string name="password_key_field">Пароль ключа</string>
+    <string name="password_show">Показати пароль</string>
+    <string name="password_hide">Сховати пароль</string>
+    <string name="password_wrong">Неправильний пароль; регістр літер має значення</string>
+
+    <!-- Export progress and result -->
+    <string name="export_progress_title">Збирання APK</string>
+    <string name="export_step_saving">Збереження змінених файлів</string>
+    <string name="export_step_checking">Перевірка скриптів</string>
+    <string name="export_step_key">Підготовка ключа</string>
+    <string name="export_step_packing">Пакування файлів</string>
+    <string name="export_step_engine">Додавання рушія</string>
+    <string name="export_step_signing">Підписування</string>
+    <string name="export_cancelling">Скасування…</string>
+    <string name="export_ready">%1$s %2$s: готово (%3$s)</string>
+    <string name="export_ready_details">%1$s · код версії %2$d · %3$s</string>
+    <string name="export_cert">Сертифікат SHA-256: %1$s</string>
+    <string name="export_warnings">Попередження</string>
+    <string name="export_warning_no_icon">Гра не має значка, тому буде показано стандартний значок MurkaEngine: виберіть свій у розділі Налаштування проєкту → Значок гри.</string>
+    <string name="export_install">Встановити</string>
+    <string name="export_save">Зберегти в…</string>
+    <string name="export_share">Поділитися</string>
+    <string name="export_share_title">Поділитися APK</string>
+    <string name="export_saved">APK збережено</string>
+    <string name="export_save_failed">Не вдалося зберегти APK: %1$s</string>
+    <string name="export_failed_title">Не вдалося зібрати APK</string>
+    <string name="export_cancelled">Експорт скасовано</string>
+    <plurals name="export_problems_title">
+        <item quantity="one">У скриптах %1$d помилка</item>
+        <item quantity="few">У скриптах %1$d помилки</item>
+        <item quantity="many">У скриптах %1$d помилок</item>
+        <item quantity="other">У скриптах %1$d помилки</item>
+    </plurals>
+    <string name="export_problems_text">Виправте їх і експортуйте знову. Натисніть на помилку, щоб відкрити її файл.</string>
+    <string name="export_problem_place">%1$s, рядок %2$d</string>
+    <string name="export_retry">Ще раз</string>
+    <string name="export_aab_progress_title">Збирання AAB</string>
+    <string name="export_aab_ready_hint">Завантажте цей файл у Google Play Console. AAB не можна встановити напряму: щоб спробувати гру на телефоні, скористайтеся кнопкою «Зібрати APK».</string>
+    <string name="export_aab_share_title">Поділитися AAB</string>
+    <string name="export_aab_saved">AAB збережено</string>
+    <string name="export_aab_save_failed">Не вдалося зберегти AAB: %1$s</string>
+    <string name="export_aab_failed_title">Не вдалося зібрати AAB</string>
+    <string name="export_warning_no_64_bit">В AAB немає рушія arm64-v8a, а Google Play не приймає застосунки без 64-бітного коду: експортуйте знову з arm64-v8a або «Обидва».</string>
+
+    <!-- Installing an exported game -->
+    <string name="install_permission_title">Дозвольте встановлювати ігри</string>
+    <string name="install_permission_text">Щоб встановити гру, дозвольте MurkaEngine встановлювати застосунки (Налаштування → Встановлення невідомих застосунків). Це потрібно зробити лише раз; потім поверніться й знову натисніть «Встановити».</string>
+    <string name="install_permission_open">Відкрити налаштування</string>
+    <string name="install_installing">Встановлення…</string>
+    <string name="install_done">Встановлено. Гра з\'явилася в списку застосунків.</string>
+    <string name="install_conflict">Гру з цим пакетом уже встановлено з іншим ключем: спершу видаліть її (її збереження буде втрачено) або експортуйте з тим самим ключем.</string>
+    <string name="install_downgrade">Уже встановлено новішу версію цієї гри: збільште код версії в налаштуваннях проєкту або спершу видаліть гру.</string>
+    <string name="install_incompatible">Цей телефон не може запустити цей APK: експортуйте його для arm64-v8a або «Обидва».</string>
+    <string name="install_storage">На телефоні недостатньо місця, щоб встановити гру.</string>
+    <string name="install_cancelled">Встановлення скасовано.</string>
+    <string name="install_blocked">Телефон заблокував встановлення (політика пристрою або перевірка безпеки).</string>
+    <string name="install_invalid">APK пошкоджений; експортуйте його знову.</string>
+    <string name="install_other">Не вдалося встановити: %1$s</string>
+
+    <!-- Project zip import -->
+    <string name="zip_import_menu">Імпорт проєкту (.zip)</string>
+    <string name="zip_import_title">Імпорт проєкту</string>
+    <string name="zip_import_name">Назва гри</string>
+    <plurals name="zip_import_files">
+        <item quantity="one">%1$d файл, %2$s</item>
+        <item quantity="few">%1$d файли, %2$s</item>
+        <item quantity="many">%1$d файлів, %2$s</item>
+        <item quantity="other">%1$d файлу, %2$s</item>
+    </plurals>
+    <plurals name="zip_import_keys_skipped">
+        <item quantity="one">%1$d ключ підпису з архіву не буде імпортовано.</item>
+        <item quantity="few">%1$d ключі підпису з архіву не буде імпортовано.</item>
+        <item quantity="many">%1$d ключів підпису з архіву не буде імпортовано.</item>
+        <item quantity="other">%1$d ключа підпису з архіву не буде імпортовано.</item>
+    </plurals>
+    <string name="zip_import_working">Імпорт… %1$d з %2$d</string>
+    <string name="zip_import_reading">Читання архіву…</string>
+    <string name="zip_import_failed">Не вдалося імпортувати проєкт: %1$s</string>
+    <string name="zip_import_not_zip">Цей файл не є zip-архівом.</string>
+    <string name="zip_import_no_project">В архіві немає project.mproj ні в корені, ні в єдиній папці.</string>
+    <string name="zip_import_unsafe">В архіві є небезпечна назва файлу (%1$s), тому його не імпортовано.</string>
+    <plurals name="zip_import_too_many">
+        <item quantity="one">В архіві %1$d файл; дозволено не більше 60 000.</item>
+        <item quantity="few">В архіві %1$d файли; дозволено не більше 60 000.</item>
+        <item quantity="many">В архіві %1$d файлів; дозволено не більше 60 000.</item>
+        <item quantity="other">В архіві %1$d файлу; дозволено не більше 60 000.</item>
+    </plurals>
+    <string name="zip_import_no_room">Недостатньо місця: проєкту потрібно %1$s, вільно %2$s.</string>
+    <string name="zip_import_inflates">Архів пошкоджений: %1$s містить більше даних, ніж зазначено.</string>
+    <string name="zip_import_exists">У вибраній папці вже є проєкт.</string>
+    <!-- Engine bridge -->
+    <string name="engine_library_missing">Бібліотеку рушія не знайдено: %1$s</string>
+    <string name="engine_library_failed">Не вдається завантажити бібліотеку рушія: %1$s</string>
+    <string name="engine_answer_unreadable">Рушій повернув нечитабельну відповідь</string>
+    <string name="engine_answer_unreadable_detail">Нечитабельна відповідь рушія: %1$s</string>
+    <string name="collision_cannot_open">Не вдається відкрити %1$s</string>
+    <string name="collision_cannot_trace">Не вдається обвести контур зображення</string>
+    <string name="workspace_not_in_list">Немає в списку проєктів</string>
+    <string name="console_clip_label">Консоль MurkaEngine</string>
+    <string name="keys_algorithm_unknown">невідомий</string>
+    <plurals name="keys_bits">
+        <item quantity="one">%d біт</item>
+        <item quantity="few">%d біти</item>
+        <item quantity="many">%d біт</item>
+        <item quantity="other">%d біта</item>
+    </plurals>
+    <string name="keys_unusable">Тип ключа: %1$s, %2$s; MurkaEngine підписує лише ключами RSA від 2048 біт\nпідказка: створіть новий ключ у MurkaEngine (Створити ключ)</string>
+</resources>

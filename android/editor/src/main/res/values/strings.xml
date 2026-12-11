@@ -1,16 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Every user-visible text of the editor (English; translations go into values-ru etc.). -->
+<!-- Every user-visible text of the editor (English; translations go into values-ru and values-uk, checked by StringsParityTest). -->
 <resources>
     <string name="app_name" translatable="false">MurkaEngine</string>
-    <!-- The language of these strings (BCP 47): dates are formatted in it, not in the system's. -->
-    <string name="ui_locale" translatable="false">en</string>
+    <!-- Each language in its own name: the same in every values folder, never translated. -->
+    <string name="language_en" translatable="false">English</string>
+    <string name="language_ru" translatable="false">Русский</string>
+    <string name="language_uk" translatable="false">Українська</string>
 
-    <!-- Relative times (no plural forms: Android picks them by the system locale) -->
+    <!-- Relative times (plurals: Russian and Ukrainian need one/few/many) -->
     <string name="time_just_now">just now</string>
-    <string name="time_minutes_ago">%1$d min ago</string>
-    <string name="time_hours_ago">%1$d h ago</string>
+    <plurals name="time_minutes_ago">
+        <item quantity="one">%1$d min ago</item>
+        <item quantity="other">%1$d min ago</item>
+    </plurals>
+    <plurals name="time_hours_ago">
+        <item quantity="one">%1$d h ago</item>
+        <item quantity="other">%1$d h ago</item>
+    </plurals>
     <string name="time_yesterday">yesterday</string>
-    <string name="time_days_ago">%1$d days ago</string>
+    <plurals name="time_days_ago">
+        <item quantity="one">%1$d day ago</item>
+        <item quantity="other">%1$d days ago</item>
+    </plurals>
 
     <!-- Common actions -->
     <string name="action_back">Back</string>
@@ -85,6 +96,8 @@
     <string name="create_orientation">Orientation</string>
     <string name="orientation_landscape">Landscape</string>
     <string name="orientation_portrait">Portrait</string>
+    <string name="orientation_auto">Auto</string>
+    <string name="orientation_auto_hint">The game turns with the phone (unless rotation is locked). Its design size turns too: 720×1280 in portrait, 1280×720 in landscape. Read screen.width, screen.height and screen.orientation in update() to place things.</string>
     <string name="create_max_fps">Max FPS</string>
     <string name="fps_value">%1$d FPS</string>
     <string name="fps_unlimited">Unlimited</string>
@@ -105,7 +118,10 @@
     <string name="package_error_empty_part">Package name \"%1$s\" has an empty part (two dots together, or a dot at the start or end)</string>
     <string name="package_error_bad_char">Package name \"%1$s\": \'%2$s\' is not allowed, only Latin letters, digits and _</string>
     <string name="package_error_bad_start">Package name \"%1$s\": the part \'%2$s\' must start with a Latin letter</string>
-    <string name="package_error_too_long">Package name \"%1$s\" is too long (%2$d characters, at most %3$d)</string>
+    <plurals name="package_error_too_long">
+        <item quantity="one">Package name \"%1$s\" is too long (%2$d character, at most %3$d)</item>
+        <item quantity="other">Package name \"%1$s\" is too long (%2$d characters, at most %3$d)</item>
+    </plurals>
     <string name="package_warning_example">Package name \"%1$s\" is fine for testing, but Google Play does not accept com.example: choose your own before publishing (like %2$s)</string>
     <string name="package_warning_keyword">Package name \"%1$s\" has the part \'%2$s\', a reserved word of Java; it may break some Android tools: choose a different word (like %3$s)</string>
     <string name="package_warning_uppercase">Package name \"%1$s\" has capital letters; package names are usually all lowercase</string>
@@ -113,6 +129,9 @@
     <!-- Project settings -->
     <string name="project_settings_title">Project settings</string>
     <string name="project_settings_autosave">Changes are saved to project.mproj automatically.</string>
+    <string name="project_background">Background color</string>
+    <string name="project_background_hint">The color behind the game (the engine default is #1d1d26). Letterbox bars stay black.</string>
+    <string name="project_background_reset">Reset</string>
     <string name="project_settings_error_title">Cannot open the project</string>
     <string name="project_settings_error_text">project.mproj could not be read: %1$s</string>
     <string name="project_app_name">App name</string>
@@ -145,9 +164,13 @@
     <!-- App settings -->
     <string name="settings_title">Settings</string>
     <string name="settings_app_title">App settings</string>
+    <string name="settings_language">Language</string>
     <string name="settings_color">Color</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_app_icon">App icon</string>
+    <string name="settings_code_editor">Code editor</string>
+    <string name="settings_auto_indent">Auto-indent</string>
+    <string name="settings_auto_indent_hint">Indent the next line after if, func, for ... Off: Enter starts the new line at the left edge.</string>
     <string name="settings_apply_note">Changes apply immediately.</string>
     <string name="color_wallpaper">Wallpaper colors</string>
     <string name="color_purple">Purple</string>
@@ -322,7 +345,39 @@
     <string name="scene_add_classes">Your classes</string>
     <string name="scene_no_classes">No classes yet</string>
     <string name="scene_add_scroll">Scroll</string>
-    <string name="scene_scroll_unavailable">Scroll is not available yet</string>
+    <!-- Scene editor: Scroll and Joystick, orientation preview (docs/m15.1.md §7, §11) -->
+    <string name="scene_add_joystick">Joystick</string>
+    <string name="scene_prop_fixed">Fixed on screen</string>
+    <string name="scene_prop_fixed_hint">Stays in place on the screen when the camera moves</string>
+    <string name="scene_prop_direction">Direction</string>
+    <string name="scene_direction_vertical">Up-down</string>
+    <string name="scene_direction_horizontal">Left-right</string>
+    <string name="scene_direction_both">All ways</string>
+    <string name="scene_prop_deadzone">Deadzone (px)</string>
+    <string name="scene_prop_fling">Fling</string>
+    <string name="scene_prop_fling_hint">Keeps scrolling after a quick swipe</string>
+    <string name="scene_prop_objects">Objects inside</string>
+    <string name="scene_objects_none">None yet. Choose the objects this scroll shows.</string>
+    <string name="scene_objects_choose">Choose…</string>
+    <string name="scene_objects_title">Objects inside %1$s</string>
+    <string name="scene_objects_text">Every object with a chosen name is inside the scroll, also ones your code makes later.</string>
+    <string name="scene_member_self">This scroll itself</string>
+    <string name="scene_member_scroll">A scroll: scrolls do not nest</string>
+    <string name="scene_member_joystick">A joystick keeps its finger, so the list could not scroll</string>
+    <string name="scene_member_body">Has physics: objects in a scroll take no part in physics</string>
+    <string name="scene_member_note">Inside the scroll %1$s: shown only within its area</string>
+    <string name="scene_prop_joystick_type">Type</string>
+    <string name="scene_joystick_fixed">Fixed</string>
+    <string name="scene_joystick_dynamic">Dynamic</string>
+    <string name="scene_joystick_following">Following</string>
+    <string name="scene_joystick_type_hint">Dynamic: appears where the finger lands. Following: also moves after the finger. Both are hidden until touched (shown faint here).</string>
+    <string name="scene_prop_base_color">Base color</string>
+    <string name="scene_prop_base_picture">Base picture</string>
+    <string name="scene_prop_knob_color">Knob color</string>
+    <string name="scene_prop_knob_picture">Knob picture</string>
+    <string name="scene_prop_knob_size">Knob size</string>
+    <string name="scene_preview_landscape">Show the landscape frame</string>
+    <string name="scene_preview_portrait">Show the portrait frame</string>
 
     <string name="scene_copy">Copy</string>
     <string name="scene_paste">Paste</string>
@@ -375,6 +430,7 @@
     <string name="scene_prop_size">Size</string>
     <string name="scene_prop_text">Text</string>
     <string name="scene_prop_color">Color</string>
+    <string name="scene_color_transparent">Transparent</string>
     <string name="scene_prop_picture">Picture</string>
     <string name="scene_prop_rotation">Rotation</string>
     <string name="scene_prop_alpha">Alpha</string>
@@ -734,4 +790,19 @@
     <string name="zip_import_no_room">Not enough space: the project needs %1$s, %2$s are free.</string>
     <string name="zip_import_inflates">The zip is damaged: %1$s holds more data than it says.</string>
     <string name="zip_import_exists">The chosen folder already holds a project.</string>
+    <!-- Engine bridge: failures that happen before the engine can answer -->
+    <string name="engine_library_missing">The engine library is missing: %1$s</string>
+    <string name="engine_library_failed">The engine library cannot be loaded: %1$s</string>
+    <string name="engine_answer_unreadable">The engine gave an unreadable answer</string>
+    <string name="engine_answer_unreadable_detail">Unreadable answer from the engine: %1$s</string>
+    <string name="collision_cannot_open">Cannot open %1$s</string>
+    <string name="collision_cannot_trace">Cannot trace the picture</string>
+    <string name="workspace_not_in_list">Not in the project list</string>
+    <string name="console_clip_label">MurkaEngine console</string>
+    <string name="keys_algorithm_unknown">unknown</string>
+    <plurals name="keys_bits">
+        <item quantity="one">%d bit</item>
+        <item quantity="other">%d bits</item>
+    </plurals>
+    <string name="keys_unusable">The key is an %1$s key of %2$s; MurkaEngine signs only with RSA keys of 2048 bits or more\nhint: create a new key in MurkaEngine (Create key)</string>
 </resources>

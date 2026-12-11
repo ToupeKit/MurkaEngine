@@ -118,6 +118,7 @@ import com.kbs.murkaengine.editor.scene.SceneObject
 import com.kbs.murkaengine.editor.scene.SceneOps
 import com.kbs.murkaengine.editor.scene.SceneStatus
 import com.kbs.murkaengine.editor.scene.SceneView
+import com.kbs.murkaengine.editor.scene.ScrollMembers
 import com.kbs.murkaengine.editor.scene.Selection
 import com.kbs.murkaengine.editor.scene.Snap
 import com.kbs.murkaengine.editor.settings.AppSettings
@@ -142,7 +143,8 @@ import kotlinx.coroutines.launch
 
 /** Dialogs and sheets of the scene editor (one at a time). */
 private sealed interface SceneDialog {
-    data class Color(val o: SceneObject, val current: SceneColor) : SceneDialog
+    data class Color(val o: SceneObject, val current: SceneColor, val key: String) : SceneDialog
+    data class Members(val o: SceneObject) : SceneDialog
     data class PickPicture(val forAdd: Boolean) : SceneDialog
     data class Rename(val o: SceneObject) : SceneDialog
     data class RenameConfirm(val o: SceneObject, val newName: String, val group: Boolean, val changed: List<Place>, val unchanged: List<Place>) : SceneDialog
@@ -275,7 +277,6 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
     }
     val undoLabel = stringResource(R.string.scene_undo_action)
     val deletedText = stringResource(R.string.scene_deleted, "%s")
-    val scrollText = stringResource(R.string.scene_scroll_unavailable)
     val cameraExistsText = stringResource(R.string.scene_add_camera_exists)
     val copiedText = stringResource(R.string.scene_copied, "%s")
     fun snack(text: String) {
@@ -307,7 +308,7 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
     // The view fits the frame when the scene and the canvas size are first known, and again
     // whenever the canvas changes size (a panel opened or closed, the screen turned) until
     // the user pans or zooms; after that the view keeps its center.
-    LaunchedEffect(doc != null, canvasSize) {
+    LaunchedEffect(doc != null, canvasSize, state.landscapePreview) {
         if (doc != null && canvasSize.width > 0 && (state.view == null || state.followFit)) {
             state.view = SceneView.fit(canvasSize.width.toDouble(), canvasSize.height.toDouble(), doc.frame, 8 * density, density, top = 56 * density, bottom = 64 * density)
         }
@@ -347,9 +348,7 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
 
     fun addObject(kind: ObjKind, className: String? = null, picture: String? = null) {
         val c = viewCenter()
-        val props = mutableListOf("x" to SceneOps.num(c.x), "y" to SceneOps.num(c.y))
-        if (picture != null) props += "picture" to DataValue.Str(picture)
-        edit(SceneOps.add(kind, className, null, props))
+        edit(SceneOps.add(kind, className, null, SceneOps.addValues(kind, c.x, c.y, picture)))
     }
 
     fun deleteNow(o: SceneObject) {
@@ -396,6 +395,8 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
             live = e
             when {
                 e == null -> preview?.clearOverride()
+                // A joystick's radius is drawn by the overlay; the object itself stays.
+                e.kind == DragKind.Radius -> Unit
                 e.index != null -> preview?.setOverride(e.index, e.box)
             }
         }
@@ -416,6 +417,7 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
                     o == null -> emptyList()
                     e.kind == DragKind.Move -> CanvasCommit.move(o, e.box, d.camera)
                     e.kind == DragKind.Rotate -> CanvasCommit.rotate(o, e.box)
+                    e.kind == DragKind.Radius -> CanvasCommit.radius(o, e.radius)
                     else -> CanvasCommit.resize(o, e.start, e.box, d.camera)
                 }
                 if (o != null && values.isNotEmpty()) SceneOps.set(o.index, o.name, values) else null
@@ -446,9 +448,15 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
             state.selectedObject?.let { dialog = SceneDialog.Rename(it) }
         }
 
-        override fun pickColor(current: SceneColor) {
-            state.selectedObject?.let { dialog = SceneDialog.Color(it, current) }
+        override fun pickColor(current: SceneColor, key: String) {
+            state.selectedObject?.let { dialog = SceneDialog.Color(it, current, key) }
         }
+
+        override fun chooseMembers() {
+            state.selectedObject?.let { dialog = SceneDialog.Members(it) }
+        }
+
+        override fun objectName(index: Int): String? = state.doc?.obj(index)?.name
 
         override fun pictureMenu(): List<String> = state.doc?.pictures.orEmpty()
         override fun importPicture() = startImport(forAdd = false)
@@ -491,6 +499,11 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
                     onProblems = { dialog = SceneDialog.Problems },
                     onCode = { openCode(state.selectedObject?.line ?: 1) },
                     onRun = ::run,
+                    landscape = doc?.takeIf { it.autoOrientation }?.landscape,
+                    onTurn = {
+                        state.showLandscape(!state.landscapePreview)
+                        fitFrame()
+                    },
                 )
             },
             snackbarHost = { SnackbarHost(snackbar) },
@@ -511,8 +524,10 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
                                     selection = state.selection,
                                     onSelect = { state.selection = it },
                                     onMove = { index, pos ->
-                                        val o = d.objects.firstOrNull { it.index == index } ?: return@LayersPanel
-                                        Layers.orderTarget(d.objects, index, pos)?.let { to -> edit(SceneOps.order(o.index, o.name, to)) }
+                                        // The document as it is at the drop, never one captured
+                                        // earlier: indexes stay while names move between them.
+                                        val now = state.doc ?: return@LayersPanel
+                                        Layers.orderOp(now.objects, index, pos)?.let { op -> edit(op) }
                                     },
                                     onToggleVisible = { o ->
                                         edit(SceneOps.set(o.index, o.name, listOf("visible" to DataValue.Bool(!(o.bool("visible") ?: true)))))
@@ -684,7 +699,6 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
                                             edit(SceneOps.camera(listOf("x" to SceneOps.num(c.x), "y" to SceneOps.num(c.y)))) { Selection.Camera }
                                         }
                                     },
-                                    onScroll = { snack(scrollText) },
                                 )
                                 ZoomButtons(
                                     zoom = view.zoom(density),
@@ -763,10 +777,25 @@ fun SceneEditorScreen(app: EditorApplication, nav: Navigator, projectId: String,
             initial = d.current,
             onApply = { c ->
                 dialog = null
-                edit(SceneOps.set(d.o.index, d.o.name, listOf("color" to SceneOps.color(c))))
+                edit(SceneOps.set(d.o.index, d.o.name, listOf(d.key to SceneOps.color(c))))
             },
             onDismiss = { dialog = null },
         )
+        is SceneDialog.Members -> doc?.let { current ->
+            val scroll = current.obj(d.o.index)?.takeIf { it.name == d.o.name } ?: d.o
+            val choices = ScrollMembers.choices(current, scroll)
+            ScrollMembersDialog(
+                scroll = scroll.name,
+                choices = choices,
+                onApply = { chosen ->
+                    dialog = null
+                    val before = ScrollMembers.current(scroll)
+                    val after = ScrollMembers.apply(before, choices, chosen)
+                    if (after != before) edit(SceneOps.set(scroll.index, scroll.name, listOf("objects" to SceneOps.names(after))))
+                },
+                onDismiss = { dialog = null },
+            )
+        }
         is SceneDialog.PickPicture -> PicturePickerDialog(
             pictures = doc?.pictures.orEmpty(),
             onPick = { p ->
@@ -902,6 +931,8 @@ private fun SceneTopBar(
     onProblems: () -> Unit,
     onCode: () -> Unit,
     onRun: (Boolean) -> Unit,
+    landscape: Boolean?,
+    onTurn: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     TopAppBar(
@@ -936,6 +967,13 @@ private fun SceneTopBar(
         actions = {
             FilledTonalIconToggleButton(checked = showLayers, onCheckedChange = { onLayers() }) {
                 Icon(painterResource(R.drawable.ic_layers), stringResource(R.string.scene_layers))
+            }
+            // An auto-orientation game: the frame in portrait or landscape (docs/m15.1.md §7).
+            if (landscape != null) {
+                TooltipIconButton(
+                    stringResource(if (landscape) R.string.scene_preview_portrait else R.string.scene_preview_landscape),
+                    onClick = onTurn,
+                ) { Icon(icon(if (landscape) R.drawable.ic_landscape else R.drawable.ic_portrait), null) }
             }
             val tick = state.undoTick
             TooltipIconButton(stringResource(R.string.workspace_undo), onClick = { scope.launch { state.undo() } }, enabled = tick >= 0 && state.undo.canUndo && !state.busy) {
@@ -1000,7 +1038,6 @@ private fun AddButton(
     onAdd: (ObjKind, String?) -> Unit,
     onPicture: () -> Unit,
     onCamera: () -> Unit,
-    onScroll: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -1045,7 +1082,8 @@ private fun AddButton(
                 enabled = !doc.camera.present,
                 supporting = if (doc.camera.present) stringResource(R.string.scene_add_camera_exists) else null,
             ) { onCamera() }
-            item(R.string.scene_add_scroll, R.drawable.ic_scroll) { onScroll() }
+            item(R.string.scene_add_scroll, R.drawable.ic_scroll) { onAdd(ObjKind.Scroll, null) }
+            item(R.string.scene_add_joystick, R.drawable.ic_joystick) { onAdd(ObjKind.Joystick, null) }
             HorizontalDivider()
             Text(
                 stringResource(R.string.scene_add_classes),

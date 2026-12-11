@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use murka_i18n::t;
 use murka_lang::ast::MAX_NESTING;
 use murka_lang::lexer::{is_ident_continue, is_ident_start, tokenize_data};
 use murka_lang::token::{RESERVED_WORDS, Token, TokenKind, keyword};
@@ -105,7 +106,11 @@ impl Cursor {
     pub fn expected(&self, what: &str) -> Diagnostic {
         self.error(
             self.span(),
-            format!("expected {what}, found {}", self.peek()),
+            t!(
+                SceneSyntaxExpected,
+                what = what,
+                found = self.peek().to_string()
+            ),
         )
     }
 
@@ -155,7 +160,7 @@ impl Cursor {
                 Ok(())
             }
             TokenKind::Eof => Ok(()),
-            _ => Err(self.expected("end of line")),
+            _ => Err(self.expected(&t!(SceneExpectEndOfLine))),
         }
     }
 
@@ -174,10 +179,7 @@ impl Cursor {
     fn value_at(&mut self, locals: Option<&[String]>, depth: u32) -> PResult<(DataValue, Span)> {
         let start = self.span();
         if depth >= MAX_NESTING {
-            return Err(self.error(
-                start,
-                format!("value is nested too deeply (limit {MAX_NESTING})"),
-            ));
+            return Err(self.error(start, t!(SceneSyntaxValueTooDeep, limit = MAX_NESTING)));
         }
         let value = match self.peek().clone() {
             TokenKind::Nil => {
@@ -198,7 +200,7 @@ impl Cursor {
                     TokenKind::Int(n) => {
                         self.bump();
                         let value = 0i64.checked_sub_unsigned(n).ok_or_else(|| {
-                            self.error(start.to(self.span()), "integer literal is too small")
+                            self.error(start.to(self.span()), t!(SceneSyntaxIntTooSmall))
                         })?;
                         DataValue::Int(value)
                     }
@@ -206,17 +208,13 @@ impl Cursor {
                         self.bump();
                         DataValue::Float(-f)
                     }
-                    _ => return Err(self.expected("a number after '-'")),
+                    _ => return Err(self.expected(&t!(SceneExpectNumberAfterMinus))),
                 }
             }
             TokenKind::Int(n) => {
                 let span = self.bump().span;
-                let value = i64::try_from(n).map_err(|_| {
-                    self.error(
-                        span,
-                        "integer literal is too large (the maximum is 9223372036854775807)",
-                    )
-                })?;
+                let value =
+                    i64::try_from(n).map_err(|_| self.error(span, t!(SceneSyntaxIntTooLarge)))?;
                 DataValue::Int(value)
             }
             TokenKind::Float(f) => {
@@ -228,7 +226,7 @@ impl Cursor {
                 DataValue::Str(s)
             }
             TokenKind::FString(_) => {
-                return Err(self.error(start, "f-strings are not allowed in data files"));
+                return Err(self.error(start, t!(SceneSyntaxFstringNotAllowed)));
             }
             TokenKind::LBracket => {
                 self.bump();
@@ -262,10 +260,12 @@ impl Cursor {
                             self.bump();
                             k
                         }
-                        _ => return Err(self.expected("a map key (a name or a string)")),
+                        _ => return Err(self.expected(&t!(SceneExpectMapKey))),
                     };
                     if entries.iter().any(|(k, _)| *k == key) {
-                        return Err(self.error(key_span, format!("duplicate map key '{key}'")));
+                        return Err(
+                            self.error(key_span, t!(SceneSyntaxDuplicateMapKey, key = &key))
+                        );
                     }
                     self.skip_newlines();
                     self.expect(&TokenKind::Colon)?;
@@ -283,19 +283,14 @@ impl Cursor {
             }
             TokenKind::Dollar => {
                 self.bump();
-                let (name, span) = self.expect_ident("a local resource name after '$'")?;
+                let (name, span) = self.expect_ident(&t!(SceneExpectLocalResName))?;
                 match locals {
                     None => {
-                        return Err(self.error(
-                            start.to(span),
-                            "'$' resource references are only allowed in .mscn files",
-                        ));
+                        return Err(self.error(start.to(span), t!(SceneSyntaxDollarOnlyMscn)));
                     }
                     Some(names) if !names.contains(&name) => {
-                        return Err(self.error(
-                            start.to(span),
-                            format!("unknown local resource '${name}' (declare it with 'resource {name} = ...' before the root node)"),
-                        ));
+                        return Err(self
+                            .error(start.to(span), t!(SceneSyntaxUnknownLocalRes, name = &name)));
                     }
                     Some(_) => {}
                 }
@@ -304,10 +299,7 @@ impl Cursor {
             TokenKind::Ident(name) => {
                 let name_span = self.bump().span;
                 if !self.at(&TokenKind::LParen) {
-                    return Err(self.error(
-                        name_span,
-                        format!("'{name}' is not a value (texts need quotes: \"{name}\")"),
-                    ));
+                    return Err(self.error(name_span, t!(SceneSyntaxNotAValue, name = &name)));
                 }
                 if name == "res" {
                     return self.res_ref(start);
@@ -315,9 +307,10 @@ impl Cursor {
                 if !VALUE_CONSTRUCTORS.contains(&name.as_str()) {
                     return Err(self.error(
                         name_span,
-                        format!(
-                            "unknown value type '{name}' (known: res, {})",
-                            VALUE_CONSTRUCTORS.join(", ")
+                        t!(
+                            SceneSyntaxUnknownValueType,
+                            name = &name,
+                            known = VALUE_CONSTRUCTORS.join(", ")
                         ),
                     ));
                 }
@@ -332,19 +325,20 @@ impl Cursor {
                     let is_named = matches!(self.peek(), TokenKind::Ident(_))
                         && *self.peek_at(1) == TokenKind::Assign;
                     if is_named {
-                        let (arg, arg_span) = self.expect_ident("an argument name")?;
+                        let (arg, arg_span) = self.expect_ident(&t!(SceneExpectArgumentName))?;
                         if named.iter().any(|(n, _)| *n == arg) {
-                            return Err(self.error(arg_span, format!("duplicate argument '{arg}'")));
+                            return Err(
+                                self.error(arg_span, t!(SceneSyntaxDuplicateArgument, name = &arg))
+                            );
                         }
                         self.bump();
                         self.skip_newlines();
                         named.push((arg, self.value_at(locals, depth + 1)?.0));
                     } else {
                         if !named.is_empty() {
-                            return Err(self.error(
-                                self.span(),
-                                "positional arguments must come before named ones",
-                            ));
+                            return Err(
+                                self.error(self.span(), t!(SceneSyntaxPositionalAfterNamed))
+                            );
                         }
                         args.push(self.value_at(locals, depth + 1)?.0);
                     }
@@ -357,7 +351,7 @@ impl Cursor {
                 }
                 DataValue::Typed(TypedValue { name, args, named })
             }
-            _ => return Err(self.expected("a value")),
+            _ => return Err(self.expected(&t!(SceneExpectValue))),
         };
         Ok((value, start.to(self.prev_span())))
     }
@@ -368,14 +362,14 @@ impl Cursor {
         self.skip_newlines();
         let path_span = self.span();
         let TokenKind::Str(text) = self.peek().clone() else {
-            return Err(self.expected("a path in quotes"));
+            return Err(self.expected(&t!(SceneExpectPathQuoted)));
         };
         self.bump();
         self.skip_newlines();
         self.expect(&TokenKind::RParen)?;
         let path = ResPath::new(&text).map_err(|e| self.error(path_span, e.to_string()))?;
         if path.is_root() {
-            return Err(self.error(path_span, "empty resource path"));
+            return Err(self.error(path_span, t!(SceneSyntaxEmptyResPath)));
         }
         Ok((DataValue::Res(path), start.to(self.prev_span())))
     }
@@ -384,13 +378,13 @@ impl Cursor {
     pub fn expect_res(&mut self) -> PResult<(ResPath, Span)> {
         let start = self.span();
         if !self.is_ident("res") {
-            return Err(self.expected("res(\"path\")"));
+            return Err(self.expected(&t!(SceneExpectResCall)));
         }
         self.bump();
         match self.res_ref(start)? {
             (DataValue::Res(path), span) => Ok((path, span)),
             // `res_ref` only produces `Res`.
-            (_, span) => Err(self.error(span, "expected res(\"path\")")),
+            (_, span) => Err(self.error(span, t!(SceneSyntaxExpectedRes))),
         }
     }
 

@@ -16,6 +16,7 @@
 //! file works with any `--size`.
 
 use murka_core::{Game, PointerId, TouchPhase};
+use murka_i18n::t;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -42,15 +43,14 @@ impl InputScript {
             if line.is_empty() {
                 continue;
             }
-            let at = |e: String| format!("line {}: {e}", n + 1);
+            let at = |e: String| t!(CliInputLine, line = n + 1, message = e);
             let words: Vec<&str> = line.split_whitespace().collect();
-            let frame: u64 =
-                words[0].parse().ok().filter(|&f| f >= 1).ok_or_else(|| {
-                    at(format!("'{}' is not a frame number (1 or more)", words[0]))
-                })?;
-            let verb = words
-                .get(1)
-                .ok_or_else(|| at("an action is missing after the frame".to_owned()))?;
+            let frame: u64 = words[0]
+                .parse()
+                .ok()
+                .filter(|&f| f >= 1)
+                .ok_or_else(|| at(t!(CliInputBadFrame, word = words[0])))?;
+            let verb = words.get(1).ok_or_else(|| at(t!(CliInputActionMissing)))?;
             let args = &words[2..];
             match *verb {
                 "down" | "move" | "up" | "tap" => {
@@ -69,7 +69,7 @@ impl InputScript {
                             actions.push((frame, touch(TouchPhase::Down)));
                             let up = frame
                                 .checked_add(1)
-                                .ok_or_else(|| at("frame number is too large".to_owned()))?;
+                                .ok_or_else(|| at(t!(CliInputFrameTooLarge)))?;
                             actions.push((up, touch(TouchPhase::Up)));
                         }
                     }
@@ -84,13 +84,9 @@ impl InputScript {
                     },
                 )),
                 "key" if args.len() == 1 => actions.push((frame, Action::Key(args[0].to_owned()))),
-                "cancel" => return Err(at("'cancel' takes nothing more".to_owned())),
-                "key" => return Err(at("'key' needs one key name, like 'key back'".to_owned())),
-                other => {
-                    return Err(at(format!(
-                        "unknown action '{other}' (down, move, up, tap, cancel, key)"
-                    )));
-                }
+                "cancel" => return Err(at(t!(CliInputCancelExtra))),
+                "key" => return Err(at(t!(CliInputKeyNeedsName))),
+                other => return Err(at(t!(CliInputUnknownAction, action = other))),
             }
         }
         // Stable: actions of one frame keep the file order.
@@ -127,7 +123,7 @@ fn touch_args(args: &[&str]) -> Result<(f64, f64, PointerId), String> {
         s.parse::<f64>()
             .ok()
             .filter(|v| v.is_finite())
-            .ok_or_else(|| format!("'{s}' is not a number"))
+            .ok_or_else(|| t!(CliInputNotNumber, text = s))
     };
     match args {
         [x, y] => Ok((number(x)?, number(y)?, 0)),
@@ -136,10 +132,10 @@ fn touch_args(args: &[&str]) -> Result<(f64, f64, PointerId), String> {
                 .parse::<PointerId>()
                 .ok()
                 .filter(|&f| f >= 0)
-                .ok_or_else(|| format!("'{f}' is not a finger number (0 or more)"))?;
+                .ok_or_else(|| t!(CliInputNotFinger, text = f))?;
             Ok((number(x)?, number(y)?, finger))
         }
-        _ => Err("a touch needs X Y and maybe a finger number, like 'down -300 -100'".to_owned()),
+        _ => Err(t!(CliInputTouchArgs)),
     }
 }
 

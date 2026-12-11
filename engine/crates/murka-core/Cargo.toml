@@ -9,6 +9,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+murka-i18n.workspace = true
 murka-lang.workspace = true
 murka-physics.workspace = true
 murka-audio.workspace = true

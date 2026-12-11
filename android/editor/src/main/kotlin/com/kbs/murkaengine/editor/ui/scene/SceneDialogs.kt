@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kbs.murkaengine.editor.R
+import com.kbs.murkaengine.editor.scene.MemberChoice
 import com.kbs.murkaengine.editor.scene.Place
 import com.kbs.murkaengine.editor.scene.SceneColor
 import com.kbs.murkaengine.editor.scene.SceneDoc
@@ -177,6 +179,73 @@ fun PicturePickerDialog(pictures: List<String>, onPick: (String) -> Unit, onImpo
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
+
+/**
+ * "Objects inside" a scroll (docs/m15.1.md §11): a checkbox per name of the scene. Names
+ * that cannot be inside a scroll (another scroll, a joystick, an object with physics, the
+ * scroll itself) are disabled with the reason. [onApply] gets the chosen names.
+ */
+@Composable
+fun ScrollMembersDialog(scroll: String, choices: List<MemberChoice>, onApply: (Set<String>) -> Unit, onDismiss: () -> Unit) {
+    var chosen by remember(choices) { mutableStateOf(choices.filter { it.checked }.map { it.name }.toSet()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        // One line: a two-line title and the explanation would take the whole height of a
+        // landscape phone; the explanation scrolls with the list instead.
+        title = {
+            Text(
+                stringResource(R.string.scene_objects_title, scroll),
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        text = {
+            Column {
+                LazyColumn {
+                    item {
+                        Text(
+                            stringResource(R.string.scene_objects_text),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
+                    items(choices) { c ->
+                        val on = c.name in chosen
+                        fun toggle() {
+                            chosen = if (on) chosen - c.name else chosen + c.name
+                        }
+                        ListItem(
+                            leadingContent = { Checkbox(checked = on, onCheckedChange = { toggle() }, enabled = c.enabled) },
+                            supportingContent = c.problem?.let { p -> { Text(memberProblemText(p)) } },
+                            modifier = if (c.enabled) Modifier.clickable { toggle() } else Modifier,
+                        ) {
+                            Text(
+                                c.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (c.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onApply(chosen) }) { Text(stringResource(R.string.scene_apply)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+    )
+}
+
+@Composable
+private fun memberProblemText(problem: String): String = stringResource(
+    when (problem) {
+        "self" -> R.string.scene_member_self
+        "scroll" -> R.string.scene_member_scroll
+        "joystick" -> R.string.scene_member_joystick
+        else -> R.string.scene_member_body
+    },
+)
 
 /**
  * Rename (§4.7), step 1: the new name, and for a group whether only this object or all of

@@ -1,0 +1,25 @@
+# `function` is a full synonym of `func` (docs/m15.1.md §1).
+function add(a, b)
+    return a + b
+end
+print(add(1, 2))                # expect: 3
+
+class Counter
+    var n = 0
+    function inc()
+        n += 1
+        return n
+    end
+end
+var c = Counter()
+c.inc()
+print(c.inc())                  # expect: 2
+
+# The type name and anonymous functions.
+var f: function = function(x) return x * 2 end
+print(f(4))                     # expect: 8
+var g = func(x) return x + 1 end
+print(g(1))                     # expect: 2
+print(type(f))                  # expect: func
+var h: func = f
+print(h(5))                     # expect: 10

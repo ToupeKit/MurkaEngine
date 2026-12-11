@@ -1,6 +1,7 @@
 //! Draw order (`docs/scene-editor.md` §4.6): moving an object's block among the other
 //! blocks of the scene script, refused whenever the move could change what the code does.
 
+use murka_i18n::t;
 use murka_lang::ast::{Expr, ExprKind, Stmt, StmtKind};
 
 use super::Project;
@@ -75,10 +76,12 @@ fn blank_line(text: &Text, line: u32) -> bool {
 }
 
 fn refuse(a: &Object, line: u32, text: &str, why: &str) -> EditError {
-    EditError::new(format!(
-        "Can't move {}: line {line} `{}` {why}",
-        a.name,
-        text.trim()
+    EditError::new(t!(
+        SceneOrderRefuse,
+        name = &a.name,
+        line = line,
+        text = text.trim(),
+        why = why
     ))
     .at(line)
 }
@@ -94,9 +97,7 @@ pub(crate) fn order(
     let body = &scr.module.body;
     let n = code.objects.len();
     if to >= n {
-        return Err(EditError::new(format!(
-            "there is no place {to} (the scene shows {n} objects)"
-        )));
+        return Err(EditError::new(t!(SceneOrderNoPlace, to = to, n = n)));
     }
     if to == a.index {
         return Ok(EditResult {
@@ -106,11 +107,9 @@ pub(crate) fn order(
         });
     }
     if a.fixed_locked {
-        return Err(
-            EditError::new(format!("Can't move {}: fixed is set in code", a.name))
-                .at(a.span.line)
-                .hint("move it in the code"),
-        );
+        return Err(EditError::new(t!(SceneOrderFixedCode, name = &a.name))
+            .at(a.span.line)
+            .hint(t!(SceneOrderFixedCodeHint)));
     }
     let down = to > a.index;
     // The crossed objects and lines.
@@ -152,17 +151,17 @@ pub(crate) fn order(
             | Top::Decl
             | Top::Plain(_) => {}
             Top::Other => {
-                return Err(refuse(
-                    a,
-                    line,
-                    line_text,
-                    "is code the editor can't move objects across; move it in the code",
-                ));
+                return Err(refuse(a, line, line_text, &t!(SceneOrderWhyOtherCode)));
             }
         }
         // Rule 2: a crossed statement uses A's name, or binds a name A's block uses.
         if !matches!(kind, Top::Decl) && uses(stmt).contains(&a.name) {
-            return Err(refuse(a, line, line_text, &format!("uses {}", a.name)));
+            return Err(refuse(
+                a,
+                line,
+                line_text,
+                &t!(SceneOrderWhyUses, name = &a.name),
+            ));
         }
         let bound = match kind {
             Top::Plain(names) => names.clone(),
@@ -174,7 +173,7 @@ pub(crate) fn order(
                 a,
                 line,
                 line_text,
-                &format!("sets '{b}', which {}'s lines use", a.name),
+                &t!(SceneOrderWhySets, var = b, name = &a.name),
             ));
         }
     }
@@ -185,7 +184,7 @@ pub(crate) fn order(
                 a,
                 o.span.line,
                 text.line_text(o.span.line),
-                &format!("creates {}, which {}'s lines use", o.name, a.name),
+                &t!(SceneOrderWhyCreates, other = &o.name, name = &a.name),
             ));
         }
         // Rule 5: an object whose section is unknown.
@@ -194,7 +193,7 @@ pub(crate) fn order(
                 a,
                 o.span.line,
                 text.line_text(o.span.line),
-                "has fixed set in code",
+                &t!(SceneOrderWhyFixed),
             ));
         }
     }
@@ -202,17 +201,16 @@ pub(crate) fn order(
     if let Some(same) = crossed_objects.iter().find(|o| o.name == a.name) {
         let has_lines = |o: &Object| o.attached.iter().any(|x| x.applied.is_some());
         if has_lines(a) || has_lines(same) {
-            return Err(EditError::new(format!(
-                "Can't move {}: the first {} has lines that would then change another {}",
-                a.name, a.name, a.name
-            ))
-            .at(same.span.line));
+            return Err(EditError::new(t!(SceneOrderGroupLines, name = &a.name)).at(same.span.line));
         }
         let used = super::rename::oldest_uses(project, &code.scene, &a.name)?;
         if let Some(u) = used.first() {
-            return Err(EditError::new(format!(
-                "Can't move {}: {} line {} `{}` means the oldest {}, which the move would change",
-                a.name, u.file, u.line, u.text, a.name
+            return Err(EditError::new(t!(
+                SceneOrderOldestUse,
+                name = &a.name,
+                file = &u.file,
+                line = u.line,
+                text = &u.text
             ))
             .at(u.line));
         }

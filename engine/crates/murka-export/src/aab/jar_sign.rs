@@ -17,6 +17,7 @@
 //!
 //! [`verify`] checks such a signature (tests and `murka aab-check`).
 
+use murka_i18n::t;
 use std::collections::BTreeMap;
 
 use rsa::pkcs8::DecodePublicKey;
@@ -179,7 +180,7 @@ fn signature_block(sf: &[u8], signer: &dyn Signer) -> Result<Vec<u8>, ExportErro
     let (issuer, serial) = issuer_and_serial(cert_der).map_err(|e| {
         ExportError::new(
             ErrorKind::UnsupportedKey,
-            format!("the key's certificate cannot be read ({e})"),
+            t!(ExportKeyCertUnreadable, error = e.to_string()),
         )
     })?;
     let signature = signer.sign(sf)?;

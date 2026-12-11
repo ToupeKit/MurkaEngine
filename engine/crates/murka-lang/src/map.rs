@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
+use murka_i18n::t;
+
 use crate::value::Value;
 
 /// A normalized map key. The heap builds it from a value (see `Heap::map_key`): integral
@@ -114,7 +116,7 @@ impl MapObj {
         let i = u32::try_from(self.entries.len())
             .ok()
             .filter(|&i| i < u32::MAX)
-            .ok_or_else(|| "map is too large".to_owned())?;
+            .ok_or_else(|| t!(LangMapTooLarge))?;
         self.entries.push(Some((key_value, value)));
         self.index.insert(key, i);
         self.version = self.version.wrapping_add(1);

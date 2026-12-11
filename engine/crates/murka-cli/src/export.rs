@@ -25,6 +25,7 @@ use murka_export::{
     Abi, ApkRequest, ErrorKind, ExportError, KeySource, Progress, WarningKind, Zeroizing,
     build_aab, build_apk, fingerprint,
 };
+use murka_i18n::t;
 
 /// Must match `android/player/build.gradle.kts`.
 const COMPILE_SDK: u32 = 36;
@@ -99,9 +100,9 @@ fn flag_value(
     what: &str,
     value: Option<&OsString>,
 ) -> Result<(), String> {
-    let value = value.ok_or(format!("'{flag}' needs {what}"))?;
+    let value = value.ok_or_else(|| t!(CliFlagNeeds, flag = flag, what = what))?;
     if slot.replace(value.clone()).is_some() {
-        return Err(format!("'{flag}' is given twice"));
+        return Err(t!(CliFlagTwice, flag = flag));
     }
     Ok(())
 }
@@ -109,17 +110,15 @@ fn flag_value(
 fn utf8(value: OsString, flag: &str) -> Result<String, String> {
     value
         .into_string()
-        .map_err(|v| format!("'{flag}' {v:?} is not valid text"))
+        .map_err(|v| t!(CliFlagNotText, flag = flag, value = format!("{v:?}")))
 }
 
 fn parse_abi(value: &str) -> Result<Vec<Abi>, String> {
     match value {
         "both" => Ok(Abi::ALL.to_vec()),
-        other => Abi::from_name(other).map(|a| vec![a]).ok_or_else(|| {
-            format!(
-                "'--abi' is arm64-v8a, armeabi-v7a or both, not {other:?} (example: --abi both)"
-            )
-        }),
+        other => Abi::from_name(other)
+            .map(|a| vec![a])
+            .ok_or_else(|| t!(CliFlagBadAbi, value = format!("{other:?}"))),
     }
 }
 
@@ -130,64 +129,37 @@ pub(crate) fn parse_export_args(args: &[OsString]) -> Result<ExportOptions, Stri
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.to_str() {
-            Some("--package") => flag_value(
-                &mut package,
-                "--package",
-                "a package name like com.yourname.catgame",
-                it.next(),
-            )?,
-            Some("--keystore") => flag_value(
-                &mut keystore,
-                "--keystore",
-                "a key file (make one with: murka keygen my-games.p12)",
-                it.next(),
-            )?,
-            Some("--alias") => flag_value(
-                &mut alias,
-                "--alias",
-                "the key's name in the keystore",
-                it.next(),
-            )?,
-            Some("--abi") => flag_value(
-                &mut abi,
-                "--abi",
-                "arm64-v8a, armeabi-v7a or both",
-                it.next(),
-            )?,
-            Some("--template") => flag_value(
-                &mut template,
-                "--template",
-                "the player template APK (player-template.apk), or with --aab the AAB kit (player-aab-kit.zip)",
-                it.next(),
-            )?,
-            Some("--aab") if aab => return Err("'--aab' is given twice".to_owned()),
+            Some("--package") => {
+                flag_value(&mut package, "--package", &t!(CliFlagPackage), it.next())?
+            }
+            Some("--keystore") => {
+                flag_value(&mut keystore, "--keystore", &t!(CliFlagKeystore), it.next())?
+            }
+            Some("--alias") => flag_value(&mut alias, "--alias", &t!(CliFlagAlias), it.next())?,
+            Some("--abi") => flag_value(&mut abi, "--abi", &t!(CliFlagAbi), it.next())?,
+            Some("--template") => {
+                flag_value(&mut template, "--template", &t!(CliFlagTemplate), it.next())?
+            }
+            Some("--aab") if aab => return Err(t!(CliFlagTwice, flag = "--aab")),
             Some("--aab") => aab = true,
-            Some("--libs") => flag_value(
-                &mut libs,
-                "--libs",
-                "an APK with lib/<abi>/libmurka.so, or a folder with <abi>/libmurka.so",
-                it.next(),
-            )?,
-            Some("--out") => flag_value(
-                &mut out,
-                "--out",
-                "the file to write (.apk, or .aab with --aab)",
-                it.next(),
-            )?,
-            Some(a) if a.starts_with("--") => return Err(format!("unknown option {arg:?}")),
+            Some("--libs") => flag_value(&mut libs, "--libs", &t!(CliFlagLibs), it.next())?,
+            Some("--out") => flag_value(&mut out, "--out", &t!(CliFlagOut), it.next())?,
+            Some(a) if a.starts_with("--") => {
+                return Err(t!(CliArgUnknownOption, arg = format!("{arg:?}")));
+            }
             _ if dir.is_none() => dir = Some(PathBuf::from(arg)),
-            _ => return Err(format!("unexpected argument {arg:?}")),
+            _ => return Err(t!(CliArgUnexpected, arg = format!("{arg:?}"))),
         }
     }
     if alias.is_some() && keystore.is_none() {
-        return Err("'--alias' needs '--keystore FILE' (the key is in that keystore)".to_owned());
+        return Err(t!(CliFlagAliasNeedsKeystore));
     }
     let abis = match abi {
         Some(a) => parse_abi(&utf8(a, "--abi")?)?,
         None => Abi::ALL.to_vec(),
     };
     Ok(ExportOptions {
-        dir: dir.ok_or("'export' needs <game_dir>")?,
+        dir: dir.ok_or_else(|| t!(CliFlagExportNeedsDir))?,
         package: package.map(|p| utf8(p, "--package")).transpose()?,
         keystore: keystore.map(PathBuf::from),
         alias: alias.map(|a| utf8(a, "--alias")).transpose()?,
@@ -204,18 +176,20 @@ pub(crate) fn parse_keygen_args(args: &[OsString]) -> Result<KeygenOptions, Stri
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.to_str() {
-            Some("--alias") => flag_value(&mut alias, "--alias", "a name for the key", it.next())?,
-            Some("--name") => flag_value(&mut name, "--name", "your name or studio", it.next())?,
-            Some(a) if a.starts_with("--") => return Err(format!("unknown option {arg:?}")),
+            Some("--alias") => flag_value(&mut alias, "--alias", &t!(CliFlagKeyName), it.next())?,
+            Some("--name") => flag_value(&mut name, "--name", &t!(CliFlagStudio), it.next())?,
+            Some(a) if a.starts_with("--") => {
+                return Err(t!(CliArgUnknownOption, arg = format!("{arg:?}")));
+            }
             _ if file.is_none() => file = Some(PathBuf::from(arg)),
-            _ => return Err(format!("unexpected argument {arg:?}")),
+            _ => return Err(t!(CliArgUnexpected, arg = format!("{arg:?}"))),
         }
     }
     let alias = alias.map(|a| utf8(a, "--alias")).transpose()?;
     let alias = alias.unwrap_or_else(|| DEFAULT_ALIAS.to_owned());
     check_alias(&alias)?;
     Ok(KeygenOptions {
-        file: file.ok_or("'keygen' needs <file>, for example my-games.p12")?,
+        file: file.ok_or_else(|| t!(CliFlagKeygenNeedsFile))?,
         alias,
         name: name
             .map(|n| utf8(n, "--name"))
@@ -229,9 +203,11 @@ pub(crate) fn parse_apk_check_args(args: &[OsString]) -> Result<ApkCheckOptions,
     for arg in args {
         match arg.to_str() {
             Some("--template") => template = true,
-            Some(a) if a.starts_with("--") => return Err(format!("unknown option {arg:?}")),
+            Some(a) if a.starts_with("--") => {
+                return Err(t!(CliArgUnknownOption, arg = format!("{arg:?}")));
+            }
             _ if file.is_none() => file = Some(PathBuf::from(arg)),
-            _ => return Err(format!("unexpected argument {arg:?}")),
+            _ => return Err(t!(CliArgUnexpected, arg = format!("{arg:?}"))),
         }
     }
     Ok(ApkCheckOptions {
@@ -245,9 +221,11 @@ pub(crate) fn parse_aab_check_args(args: &[OsString]) -> Result<AabCheckOptions,
     for arg in args {
         match arg.to_str() {
             Some("--kit") => kit = true,
-            Some(a) if a.starts_with("--") => return Err(format!("unknown option {arg:?}")),
+            Some(a) if a.starts_with("--") => {
+                return Err(t!(CliArgUnknownOption, arg = format!("{arg:?}")));
+            }
             _ if file.is_none() => file = Some(PathBuf::from(arg)),
-            _ => return Err(format!("unexpected argument {arg:?}")),
+            _ => return Err(t!(CliArgUnexpected, arg = format!("{arg:?}"))),
         }
     }
     Ok(AabCheckOptions {
@@ -276,12 +254,10 @@ fn read_secret(prompt: &str, env: &str) -> Result<Zeroizing<String>, String> {
         return value
             .into_string()
             .map(Zeroizing::new)
-            .map_err(|_| format!("{env} is not valid text"));
+            .map_err(|_| t!(CliSecretEnvNotText, env = env));
     }
     if !std::io::stdin().is_terminal() {
-        return Err(format!(
-            "{prompt}: no terminal to ask on; set the environment variable {env}"
-        ));
+        return Err(t!(CliSecretNoTerminal, prompt = prompt, env = env));
     }
     eprint!("{prompt}: ");
     let _ = std::io::stderr().flush();
@@ -292,19 +268,17 @@ fn read_secret(prompt: &str, env: &str) -> Result<Zeroizing<String>, String> {
         .is_ok_and(|s| s.success());
     if !hidden {
         eprintln!();
-        return Err(format!(
-            "cannot hide the typed password (stty failed); set the environment variable {env} instead"
-        ));
+        return Err(t!(CliSecretCannotHide, env = env));
     }
     let guard = EchoOff;
     let mut line = Zeroizing::new(String::new());
     let read = std::io::stdin().read_line(&mut line);
     drop(guard);
     eprintln!();
-    read.map_err(|e| format!("cannot read the password: {e}"))?;
+    read.map_err(|e| t!(CliSecretCannotRead, error = e.to_string()))?;
     let password = Zeroizing::new(line.trim_end_matches(['\n', '\r']).to_owned());
     if password.is_empty() {
-        return Err("no password typed".to_owned());
+        return Err(t!(CliSecretEmpty));
     }
     Ok(password)
 }
@@ -707,13 +681,16 @@ fn default_key() -> Result<PathBuf, String> {
             return Ok(sdk_key);
         }
     }
-    let dir = data_dir().ok_or("no home folder (HOME) for the default test key")?;
+    let dir = data_dir().ok_or_else(|| t!(CliExportNoHome))?;
     let path = dir.join("debug-key.p12");
     if path.is_file() {
         return Ok(path);
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    eprintln!("making the default test key {} (once) ...", path.display());
+    eprintln!(
+        "{}",
+        t!(CliExportMakingDefaultKey, path = path.display().to_string())
+    );
     let bytes = keys::create_pkcs12(DEBUG_NAME, DEBUG_ALIAS, DEBUG_PASSWORD, DEFAULT_DAYS)
         .map_err(|e| e.to_string())?;
     write_new_key(&path, &bytes)?;
@@ -733,9 +710,9 @@ fn choose_key(o: &ExportOptions) -> Result<KeySource, String> {
         });
     };
     let bytes = std::fs::read(keystore).map_err(|e| format!("{}: {e}", keystore.display()))?;
-    let store = read_secret("Keystore password", STORE_PASSWORD_ENV)?;
+    let store = read_secret(&t!(CliSecretPromptStore), STORE_PASSWORD_ENV)?;
     let mut key = match std::env::var_os(KEY_PASSWORD_ENV) {
-        Some(_) => Some(read_secret("Key password", KEY_PASSWORD_ENV)?),
+        Some(_) => Some(read_secret(&t!(CliSecretPromptKey), KEY_PASSWORD_ENV)?),
         None => None,
     };
     loop {
@@ -748,7 +725,7 @@ fn choose_key(o: &ExportOptions) -> Result<KeySource, String> {
             Ok(_) => break,
             Err(e) if e.kind == ErrorKind::KeyPasswordNeeded && key.is_none() => {
                 eprintln!("{e}");
-                key = Some(read_secret("Key password", KEY_PASSWORD_ENV)?);
+                key = Some(read_secret(&t!(CliSecretPromptKey), KEY_PASSWORD_ENV)?);
             }
             Err(e) => return Err(e.to_string()),
         }
@@ -782,9 +759,14 @@ pub(crate) fn export(o: &ExportOptions) -> ExitCode {
 }
 
 /// The usage lines of a wrong `<game_dir>` (the error-hints rule).
-const GAME_DIR_USAGE: &str = "  hint: give the game's folder, the one that holds project.mproj\n  \
-     usage: murka export [options] <game_dir>\n  \
-     example: murka export examples/catgame";
+fn game_dir_usage() -> String {
+    format!(
+        "  {}\n  {}\n  {}",
+        t!(CliExportDirHint),
+        t!(CliExportDirUsage),
+        t!(CliExportDirExample)
+    )
+}
 
 /// `<game_dir>` of `murka export`, with links resolved: an existing folder that holds
 /// project.mproj.
@@ -792,24 +774,32 @@ fn game_dir(dir: &Path) -> Result<PathBuf, String> {
     let shown = dir.display();
     if dir.is_file() {
         let hint = if dir.file_name().is_some_and(|n| n == MANIFEST_FILE) {
-            "\n  hint: give the folder of project.mproj, not the file itself"
+            format!("\n  {}", t!(CliExportIsManifestHint))
         } else {
-            ""
+            String::new()
         };
         return Err(format!(
-            "{shown} is a file, not a game folder{hint}\n{GAME_DIR_USAGE}"
+            "{}{hint}\n{}",
+            t!(CliExportIsFile, shown = shown.to_string()),
+            game_dir_usage()
         ));
     }
     let real = dir.canonicalize().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            format!("the folder {shown} does not exist\n{GAME_DIR_USAGE}")
+            format!(
+                "{}\n{}",
+                t!(CliExportDirMissing, shown = shown.to_string()),
+                game_dir_usage()
+            )
         } else {
-            format!("{shown}: {e}\n{GAME_DIR_USAGE}")
+            format!("{shown}: {e}\n{}", game_dir_usage())
         }
     })?;
     if !real.join(MANIFEST_FILE).is_file() {
         return Err(format!(
-            "{shown} has no {MANIFEST_FILE}, so it is not a game folder\n{GAME_DIR_USAGE}"
+            "{}\n{}",
+            t!(CliExportNoManifest, shown = shown.to_string()),
+            game_dir_usage()
         ));
     }
     Ok(real)
@@ -817,9 +807,12 @@ fn game_dir(dir: &Path) -> Result<PathBuf, String> {
 
 fn try_export(o: &ExportOptions) -> Result<(), String> {
     let dir = game_dir(&o.dir)?;
-    eprintln!("checking {} ...", o.dir.display());
+    eprintln!(
+        "{}",
+        t!(CliExportChecking, dir = o.dir.display().to_string())
+    );
     if !crate::check_game_ok(&dir) {
-        return Err("the project has errors (above); fix them and export again".to_owned());
+        return Err(t!(CliExportProjectErrors));
     }
     let manifest = murka_export::apk::read_manifest(&dir).map_err(|e| e.to_string())?;
     let package = o
@@ -833,15 +826,16 @@ fn try_export(o: &ExportOptions) -> Result<(), String> {
     if let Some(keystore) = &o.keystore {
         if !keystore.is_file() {
             return Err(format!(
-                "keystore {} not found\n  hint: make one with: murka keygen my-games.p12",
-                keystore.display()
+                "{}\n  {}",
+                t!(
+                    CliExportKeystoreMissing,
+                    path = keystore.display().to_string()
+                ),
+                t!(CliExportKeystoreMissingHint)
             ));
         }
         if is_inside(keystore, &dir) {
-            eprintln!(
-                "warning: the keystore is inside the game folder; it is never packed into the \
-                 APK, but keep it somewhere else so it is not shared with the project"
-            );
+            eprintln!("warning: {}", t!(CliExportKeystoreInProject));
         }
     }
     let template = find_template(o.template.as_deref(), o.aab)?;
@@ -872,15 +866,22 @@ fn try_export(o: &ExportOptions) -> Result<(), String> {
         output,
     };
     eprintln!(
-        "exporting {}{package} {} ({}) ...",
-        if o.aab { "an app bundle of " } else { "" },
-        manifest.version,
-        request
-            .abis
-            .iter()
-            .map(|a| a.name())
-            .collect::<Vec<_>>()
-            .join(", ")
+        "{}",
+        t!(
+            CliExportExporting,
+            what = if o.aab {
+                t!(CliExportWhatBundle, package = &package)
+            } else {
+                package.clone()
+            },
+            version = &manifest.version,
+            abis = request
+                .abis
+                .iter()
+                .map(|a| a.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     );
     let build = if o.aab { build_aab } else { build_apk };
     let report = build(&request, &Progress::new()).map_err(|e: ExportError| e.to_string())?;
@@ -893,58 +894,76 @@ fn try_export(o: &ExportOptions) -> Result<(), String> {
     }
     println!("{}", report.output.display());
     eprintln!(
-        "done: {} ({:.1} MB), package {}, version {} ({})",
-        report.output.display(),
-        report.size as f64 / 1_000_000.0,
-        report.package,
-        report.version_name,
-        report.version_code
+        "{}",
+        t!(
+            CliExportDone,
+            output = report.output.display().to_string(),
+            size = format!("{:.1}", report.size as f64 / 1_000_000.0),
+            package = &report.package,
+            version = &report.version_name,
+            code = report.version_code
+        )
     );
+    let template_path = template.display().to_string();
     eprintln!(
-        "  {}: {}",
-        if o.aab { "AAB kit" } else { "template" },
-        template.display()
+        "  {}",
+        if o.aab {
+            t!(CliExportKitLine, path = template_path)
+        } else {
+            t!(CliExportTemplateLine, path = template_path)
+        }
     );
     for (abi, source) in &report.lib_sources {
-        eprintln!("  engine {abi}: {}", source.display());
+        eprintln!(
+            "  {}",
+            t!(
+                CliExportEngineLine,
+                abi = abi.to_string(),
+                path = source.display().to_string()
+            )
+        );
     }
-    eprintln!("  signer SHA-256: {}", fingerprint(&report.cert_sha256));
+    eprintln!(
+        "  {}",
+        t!(CliExportSignerLine, sha = fingerprint(&report.cert_sha256))
+    );
     if o.aab {
         eprintln!(
-            "upload it in the Google Play Console (signed with your upload key: JAR signature, \
-             SHA-256); check it with: murka aab-check \"{}\"",
-            report.output.display()
+            "{}",
+            t!(
+                CliExportUploadHint,
+                path = report.output.display().to_string()
+            )
         );
         if report
             .warnings
             .iter()
             .any(|w| w.kind == WarningKind::No64Bit)
         {
-            eprintln!("note: Google Play needs arm64-v8a: leave out --abi or use --abi both");
+            eprintln!("{}", t!(CliExportPlay64bit));
         }
     } else {
         eprintln!(
-            "install on a phone (USB debugging on): adb install -r \"{}\"",
-            report.output.display()
+            "{}",
+            t!(
+                CliExportInstallHint,
+                path = report.output.display().to_string()
+            )
         );
     }
     if debug && o.aab {
         eprintln!(
-            "note: signed with the default test key, which Google Play should never get as \
-             your upload key: murka export --aab --keystore my-games.p12 {}",
-            o.dir.display()
+            "{}",
+            t!(CliExportDebugKeyAab, dir = o.dir.display().to_string())
         );
     } else if debug {
         eprintln!(
-            "note: signed with the default test key; to publish, sign with your own key: \
-             murka export --keystore my-games.p12 {}",
-            o.dir.display()
+            "{}",
+            t!(CliExportDebugKeyApk, dir = o.dir.display().to_string())
         );
     }
     if o.package.is_some() && o.package.as_deref() != Some(manifest.package.as_str()) {
-        eprintln!(
-            "note: to keep this package name, write package = \"{package}\" in project.mproj"
-        );
+        eprintln!("{}", t!(CliExportKeepPackage, package = &package));
     }
     Ok(())
 }
@@ -964,40 +983,40 @@ pub(crate) fn keygen(o: &KeygenOptions) -> ExitCode {
 fn try_keygen(o: &KeygenOptions) -> Result<(), String> {
     if o.file.exists() || o.file.symlink_metadata().is_ok() {
         return Err(format!(
-            "{} already exists; a keystore is never overwritten (losing a key means you can \
-             never update your games)\n  hint: choose a new file name, like my-games-2.p12",
-            o.file.display()
+            "{}\n  {}",
+            t!(CliKeygenExists, path = o.file.display().to_string()),
+            t!(CliKeygenExistsHint)
         ));
     }
     if let Some(parent) = o.file.parent().filter(|p| !p.as_os_str().is_empty()) {
         if !parent.is_dir() {
             return Err(format!(
-                "the folder {} does not exist\n  hint: make it first, or choose another place",
-                parent.display()
+                "{}\n  {}",
+                t!(CliKeygenNoFolder, path = parent.display().to_string()),
+                t!(CliKeygenNoFolderHint)
             ));
         }
     }
     let password = match std::env::var_os(STORE_PASSWORD_ENV) {
-        Some(_) => read_secret("Password", STORE_PASSWORD_ENV)?,
+        Some(_) => read_secret(&t!(CliSecretPromptPassword), STORE_PASSWORD_ENV)?,
         None => {
-            eprintln!(
-                "Choose a password for the keystore (at least {MIN_PASSWORD} characters; it is not shown)."
-            );
-            let first = read_secret("Password", STORE_PASSWORD_ENV)?;
-            let again = read_secret("Password again", STORE_PASSWORD_ENV)?;
+            eprintln!("{}", t!(CliKeygenChoosePassword, min = MIN_PASSWORD));
+            let first = read_secret(&t!(CliSecretPromptPassword), STORE_PASSWORD_ENV)?;
+            let again = read_secret(&t!(CliSecretPromptAgain), STORE_PASSWORD_ENV)?;
             if first != again {
-                return Err("the two passwords are different; nothing was made".to_owned());
+                return Err(t!(CliKeygenPasswordsDiffer));
             }
             first
         }
     };
     if password.trim().chars().count() < MIN_PASSWORD {
         return Err(format!(
-            "the password must have at least {MIN_PASSWORD} characters (the keytool rule)\n  \
-             example: MURKA_KEYSTORE_PASSWORD='a-long-secret' murka keygen my-games.p12"
+            "{}\n  {}",
+            t!(CliKeygenPasswordShort, min = MIN_PASSWORD),
+            t!(CliKeygenPasswordShortExample)
         ));
     }
-    eprintln!("making an RSA 2048 key ...");
+    eprintln!("{}", t!(CliKeygenMaking));
     let bytes = keys::create_pkcs12(&o.name, &o.alias, &password, DEFAULT_DAYS)
         .map_err(|e| e.to_string())?;
     write_new_key(&o.file, &bytes)?;
@@ -1006,21 +1025,13 @@ fn try_keygen(o: &KeygenOptions) -> Result<(), String> {
         .and_then(|k| k.first().map(|k| fingerprint(&k.cert_sha256)))
         .unwrap_or_default();
     eprintln!(
-        "\n\
-         ==========================================================================\n\
-         Made the keystore {} (key name '{}', PKCS#12).\n\
-         SHA-256: {sha}\n\
-         \n\
-         KEEP IT SAFE. Back up this file and its password now (another disk, a USB\n\
-         stick, a password manager). If you lose either, you can NEVER publish an\n\
-         update of a game signed with it. Never share it, never put it in a game\n\
-         folder or a git repository (*.jks, *.keystore and *.p12 are ignored there).\n\
-         \n\
-         Use it: murka export --keystore {} <game_dir>\n\
-         ==========================================================================",
-        o.file.display(),
-        o.alias,
-        o.file.display()
+        "{}",
+        t!(
+            CliKeygenMade,
+            file = o.file.display().to_string(),
+            alias = &o.alias,
+            sha = sha
+        )
     );
     Ok(())
 }
@@ -1045,10 +1056,11 @@ fn print_manifest(m: &murka_export::axml::ManifestInfo, abis: &[String]) {
         "  orientation   {}",
         m.orientations
             .iter()
-            .map(|o| match o {
-                6 => "sensorLandscape".to_owned(),
-                7 => "sensorPortrait".to_owned(),
-                other => other.to_string(),
+            .map(|&o| {
+                u32::try_from(o)
+                    .ok()
+                    .and_then(murka_export::axml::orientation_name)
+                    .map_or_else(|| o.to_string(), str::to_owned)
             })
             .collect::<Vec<_>>()
             .join(", ")

@@ -7,6 +7,7 @@
 //! on white (the background layer of an adaptive icon must be opaque).
 
 use murka_core::texture::{Image, decode_image};
+use murka_i18n::t;
 
 use crate::{ErrorKind, ExportError};
 
@@ -29,10 +30,11 @@ pub struct IconLayers {
 /// Makes the layers from a PNG or JPEG file's bytes.
 pub fn make_icon(bytes: &[u8], name: &str) -> Result<IconLayers, ExportError> {
     let image = decode_image(bytes, name).map_err(|e| {
-        ExportError::new(ErrorKind::BadProject, format!("the game icon {name}: {e}")).hint(
-            "hint: use a PNG or JPEG picture, best a square of 512 × 512 pixels: \
-             icon = res(\"icon.png\") in project.mproj",
+        ExportError::new(
+            ErrorKind::BadProject,
+            t!(ExportIconBad, path = name, error = e.to_string()),
         )
+        .hint(t!(ExportIconFormatHint))
     })?;
     let square = crop_square(&image);
     let visible = resample(&square, VISIBLE_SIZE);
@@ -146,7 +148,10 @@ fn resample(square: &Image, size: u32) -> Vec<u8> {
 fn encode_png(pixels: &[u8], color: png::ColorType) -> Result<Vec<u8>, ExportError> {
     let mut out = Vec::new();
     let fail = |e: png::EncodingError| {
-        ExportError::new(ErrorKind::Io, format!("cannot write the icon PNG: {e}"))
+        ExportError::new(
+            ErrorKind::Io,
+            t!(ExportIconPngFailed, error = e.to_string()),
+        )
     };
     let mut encoder = png::Encoder::new(&mut out, LAYER_SIZE, LAYER_SIZE);
     encoder.set_color(color);

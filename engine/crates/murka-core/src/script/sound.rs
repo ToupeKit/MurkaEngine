@@ -3,6 +3,7 @@
 //! `resume`, `stop` and `volume` (also `.volume.smooth`). The sounds themselves live in
 //! [`crate::audio::AudioState`].
 
+use murka_i18n::t;
 use murka_lang::{
     LockType, NativeClassDesc, NativeHandle, NativeHooks, NativeRef, RuntimeError, Value, Vm,
 };
@@ -18,7 +19,9 @@ use crate::value::DataValue;
 const VOLUME_RANGE: Range = Range::PERCENT;
 
 /// Under a wrong volume: volumes are percent.
-const PERCENT_NOTE: &str = "note: volumes are percent: 0 is silent, 100 is full, 50 is half";
+fn percent_note() -> String {
+    t!(CoreSoundNotePercent)
+}
 
 /// The `Sound` value of sound `index`.
 fn sound_value(vm: &mut Vm<World>, w: &World, index: usize) -> Result<Value, RuntimeError> {
@@ -28,11 +31,11 @@ fn sound_value(vm: &mut Vm<World>, w: &World, index: usize) -> Result<Value, Run
 
 /// The sound index behind a `Sound` value.
 fn sound_index(w: &World, r: NativeRef) -> Result<usize, RuntimeError> {
-    let i = usize::try_from(r.handle.0).map_err(|_| err("internal error: bad sound"))?;
+    let i = usize::try_from(r.handle.0).map_err(|_| err(t!(CoreInternalBadSound)))?;
     w.audio
         .sound(i)
         .map(|_| i)
-        .ok_or_else(|| err("internal error: unknown sound"))
+        .ok_or_else(|| err(t!(CoreInternalUnknownSound)))
 }
 
 /// The receiver of a `Sound` method (`args[0]`).
@@ -40,7 +43,7 @@ fn receiver(vm: &Vm<World>, w: &World, args: &[Value]) -> Result<usize, RuntimeE
     let r = args
         .first()
         .and_then(|&v| vm.native_ref(v))
-        .ok_or_else(|| err("internal error: no sound"))?;
+        .ok_or_else(|| err(t!(CoreInternalNoSound)))?;
     sound_index(w, r)
 }
 
@@ -51,7 +54,7 @@ fn loop_arg(vm: &Vm<World>, args: &[Value], i: usize) -> Result<bool, RuntimeErr
         Some(Value::Bool(b)) => Ok(b),
         Some(other) => Err(RuntimeError::bad_argument(
             i,
-            "true (repeat forever) or false",
+            &t!(CoreArgLoopForever),
             vm.type_name(other),
         )),
     }
@@ -65,11 +68,11 @@ pub(crate) fn load_audio(
 ) -> Result<Value, RuntimeError> {
     let name = arg_text(vm, args, 1)?;
     if name.is_empty() {
-        return Err(err("a sound needs a name: load.audio(\"Jump\", \"jump.wav\")").with_usage());
+        return Err(err(t!(CoreSoundNeedsName)).with_usage());
     }
     let path_value = args.get(2).copied().unwrap_or(Value::Nil);
     let text = vm.as_str(path_value).map(str::to_owned).ok_or_else(|| {
-        RuntimeError::bad_argument(2, "a file path in quotes", vm.type_name(path_value))
+        RuntimeError::bad_argument(2, &t!(CoreArgFilePath), vm.type_name(path_value))
     })?;
     let path = project_file(w.vfs(), &text, ResKind::Audio, "load.audio")
         .map_err(|(message, hints)| err(message).with_usage().with_hints(hints))?;
@@ -83,7 +86,7 @@ pub(crate) fn load_audio(
 }
 
 fn format_note() -> String {
-    "note: sounds are WAV, OGG (Vorbis) or MP3 files".to_owned()
+    t!(CoreSoundNoteFormats)
 }
 
 /// A text that names a file rather than a sound: it has a sound file's extension.
@@ -120,24 +123,23 @@ fn audio_play(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value
 fn no_sound(vm: &Vm<World>, w: &World, name: &str, call: bool) -> RuntimeError {
     let names: Vec<&str> = w.audio.names().collect();
     let close = murka_lang::docs::close_matches(name, names.iter().copied(), |_| false);
-    let hint = close
-        .first()
-        .map(|c| format!(" (did you mean '{c}'?)"))
-        .unwrap_or_default();
+    let message = match close.first() {
+        Some(c) => t!(CoreSoundNoSoundDidYouMean, name = name, suggestion = c),
+        None => t!(CoreSoundNoSound, name = name),
+    };
     let mut hints = Vec::new();
     if close.is_empty() {
-        hints.push(format!(
-            "note: load it first: load.audio(\"{name}\", \"{}.wav\") makes the sound '{name}'",
-            name.to_ascii_lowercase()
+        hints.push(t!(
+            CoreSoundNoteLoadFirst,
+            name = name,
+            file = name.to_ascii_lowercase()
         ));
     }
     if call {
-        hints.push(
-            "note: a file plays without a name too: audio.play(\"sounds/hit.ogg\")".to_owned(),
-        );
+        hints.push(t!(CoreSoundNotePlayFile));
     }
     let _ = vm;
-    let e = err(format!("there is no sound named '{name}'{hint}")).with_hints(hints);
+    let e = err(message).with_hints(hints);
     if call { e.with_usage() } else { e }
 }
 
@@ -156,15 +158,14 @@ fn audio_member(
     }
     if let Some(doc) = vm.docs().mistake("audio", &name) {
         // `audio.playSound("Jump")` → `audio.play("Jump")`.
-        return Err(err(format!(
-            "module 'audio' has no member '{name}' ({})",
-            doc.summary
+        return Err(err(t!(
+            CoreSoundAudioNoMember,
+            name = name,
+            summary = doc.summary
         ))
         .with_hints(murka_lang::docs::mistake_hints(doc)));
     }
-    Err(no_sound(vm, w, &name, false).with_hints([
-        "note: the audio module has play and volume; other names are sounds: audio.Jump".to_owned(),
-    ]))
+    Err(no_sound(vm, w, &name, false).with_hints([t!(CoreSoundNoteAudioMembers)]))
 }
 
 /// `audio.Name = ...`.
@@ -176,14 +177,12 @@ fn audio_set_member(
     _: Value,
 ) -> Result<bool, RuntimeError> {
     let name = vm.as_str(name).unwrap_or("?").to_owned();
-    Err(err(format!(
-        "audio.{name} cannot be set: sounds are made with load.audio"
-    ))
-    .with_hints([
-        format!("usage: load.audio(\"{name}\", path)"),
-        format!(
-            "example: load.audio(\"{name}\", \"sounds/{}.wav\")",
-            name.to_ascii_lowercase()
+    Err(err(t!(CoreSoundCannotSet, name = name)).with_hints([
+        t!(CoreSoundUsageLoad, name = name),
+        t!(
+            CoreSoundExampleLoad,
+            name = name,
+            file = name.to_ascii_lowercase()
         ),
     ]))
 }
@@ -199,7 +198,7 @@ fn volume_arg(
 ) -> Result<f64, RuntimeError> {
     let hints = || {
         let mut h = super::docs::doc_hints(key);
-        h.push(PERCENT_NOTE.to_owned());
+        h.push(percent_note());
         h
     };
     let volume = number(vm, v, label).map_err(|e| e.with_hints(hints()))?;
@@ -218,10 +217,11 @@ fn volume_arg(
 fn warn_fraction(w: &mut World, key: &str, volume: f64) {
     if volume > 0.0 && volume <= 1.0 && !w.audio.warned_fraction {
         w.audio.warned_fraction = true;
-        w.audio.warnings.push(format!(
-            "warning: {key} = {volume} is {volume} percent, almost silent: volumes go from 0 \
-             to 100 (write {} for {volume} of full)\n",
-            volume * VOLUME_MAX
+        w.audio.warnings.push(t!(
+            CoreSoundFractionWarning,
+            key = key,
+            volume = volume,
+            suggested = volume * VOLUME_MAX
         ));
     }
 }
@@ -248,30 +248,18 @@ pub(crate) fn smooth_volume(
         return Ok(false);
     };
     if property != "volume" {
-        let what = if key == "audio.volume" {
-            "audio"
+        let message = if key == "audio.volume" {
+            t!(CoreSoundCannotSmoothAudio, property = property)
         } else {
-            "a sound"
+            t!(CoreSoundCannotSmoothSound, property = property)
         };
-        return Err(
-            err(format!("'{property}' of {what} cannot change smoothly")).with_hints([
-                "note: only volume can change smoothly: Music.volume.smooth = 0, 2".to_owned(),
-            ]),
-        );
+        return Err(err(message).with_hints([t!(CoreSoundNoteOnlyVolume)]));
     }
-    let usage = || {
-        vec![
-            "usage: sound.volume.smooth = percent, seconds".to_owned(),
-            "example: Music.volume.smooth = 0, 2".to_owned(),
-        ]
-    };
+    let usage = || vec![t!(CoreSoundUsageSmooth), t!(CoreSoundExampleSmooth)];
     let [to] = targets else {
-        return Err(
-            err("volume.smooth needs one new volume and the time in seconds").with_hints(usage()),
-        );
+        return Err(err(t!(CoreSoundSmoothNeedsOne)).with_hints(usage()));
     };
-    let to =
-        number(vm, *to, "the new value of volume.smooth").map_err(|e| e.with_hints(usage()))?;
+    let to = number(vm, *to, &t!(CoreValueWhatSmoothVolume)).map_err(|e| e.with_hints(usage()))?;
     let name = if key == "audio.volume" {
         "audio.volume.smooth"
     } else {
@@ -279,7 +267,7 @@ pub(crate) fn smooth_volume(
     };
     check_range(w, name, Some(VOLUME_RANGE), &DataValue::Float(to), || {
         let mut h = usage();
-        h.push(PERCENT_NOTE.to_owned());
+        h.push(percent_note());
         h
     })?;
     warn_fraction(w, name, to);

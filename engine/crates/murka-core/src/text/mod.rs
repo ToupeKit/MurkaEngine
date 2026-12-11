@@ -17,6 +17,7 @@ mod atlas;
 mod font;
 mod layout;
 
+use murka_i18n::t;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -87,16 +88,36 @@ fn searched_default_font() -> Result<Arc<Font>, String> {
                 .iter()
                 .map(|p| p.display().to_string())
                 .collect();
-            return Err(format!(
-                "the default font {DEFAULT_FONT_FILE} was not found (looked for {})",
-                looked.join(" and ")
-            ));
+            return Err(match looked.as_slice() {
+                [first, second, ..] => t!(
+                    CoreFontDefaultNotFound,
+                    file = DEFAULT_FONT_FILE,
+                    first = first,
+                    second = second
+                ),
+                _ => t!(
+                    CoreFontDefaultNotFoundOne,
+                    file = DEFAULT_FONT_FILE,
+                    first = looked.first().map_or("", String::as_str)
+                ),
+            });
         };
-        let bytes = std::fs::read(&path)
-            .map_err(|e| format!("cannot read the default font {}: {e}", path.display()))?;
+        let bytes = std::fs::read(&path).map_err(|e| {
+            t!(
+                CoreFontCannotReadDefault,
+                path = path.display().to_string(),
+                error = e.to_string()
+            )
+        })?;
         Font::parse(FontData::from(bytes))
             .map(Arc::new)
-            .map_err(|e| format!("cannot use the default font {}: {e}", path.display()))
+            .map_err(|e| {
+                t!(
+                    CoreFontCannotUseDefault,
+                    path = path.display().to_string(),
+                    reason = e
+                )
+            })
     })
     .clone()
 }
@@ -164,10 +185,14 @@ impl TextSystem {
         if self.default.is_none() {
             let loaded = match &self.default_source {
                 DefaultFont::Search => searched_default_font(),
-                DefaultFont::Data(data) => Font::parse(data.clone())
-                    .map(Arc::new)
-                    .map_err(|e| format!("cannot use the default font {DEFAULT_FONT_FILE}: {e}")),
-                DefaultFont::None => Err("no default font was given".to_owned()),
+                DefaultFont::Data(data) => Font::parse(data.clone()).map(Arc::new).map_err(|e| {
+                    t!(
+                        CoreFontCannotUseDefault,
+                        path = DEFAULT_FONT_FILE,
+                        reason = e
+                    )
+                }),
+                DefaultFont::None => Err(t!(CoreFontNoDefaultGiven)),
             };
             self.default = Some(loaded.map(|font| self.add(font)));
         }
@@ -183,10 +208,7 @@ impl TextSystem {
             return None;
         }
         self.reported_missing = true;
-        Some(format!(
-            "warning: {reason}; texts are not drawn (the font belongs in \
-             engine/assets/{FONTS_DIR}/ with its license OFL.txt)\n"
-        ))
+        Some(t!(CoreFontMissingWarning, reason = reason, dir = FONTS_DIR))
     }
 
     fn add(&mut self, font: Arc<Font>) -> FontId {
@@ -208,10 +230,16 @@ impl TextSystem {
         }
         let loaded = vfs
             .read(path)
-            .map_err(|e| format!("cannot read the font '{path}': {e}"))
+            .map_err(|e| {
+                t!(
+                    CoreFontCannotRead,
+                    path = path.as_str(),
+                    reason = e.to_string()
+                )
+            })
             .and_then(|bytes| {
                 Font::parse(FontData::from(bytes))
-                    .map_err(|e| format!("cannot read the font '{path}': {e}"))
+                    .map_err(|e| t!(CoreFontCannotRead, path = path.as_str(), reason = e))
             });
         match loaded {
             Ok(font) => {

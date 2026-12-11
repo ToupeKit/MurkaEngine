@@ -18,6 +18,7 @@
 //! - A script error stops the game: the message goes to stderr, the last frame stays on
 //!   the screen and the title says so (an error screen comes with the editor).
 
+use murka_i18n::t;
 use std::num::NonZeroU32;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -127,7 +128,7 @@ pub fn run(player: Player, options: WindowOptions) -> ExitCode {
     let event_loop = match EventLoop::new() {
         Ok(event_loop) => event_loop,
         Err(e) => {
-            eprintln!("murka: cannot open a window: {e} (is a display available?)");
+            eprintln!("murka: {}", t!(CliWindowCannotOpen, error = e.to_string()));
             return ExitCode::FAILURE;
         }
     };
@@ -143,7 +144,7 @@ pub fn run(player: Player, options: WindowOptions) -> ExitCode {
         exit_code: ExitCode::SUCCESS,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("murka: the window failed: {e}");
+        eprintln!("murka: {}", t!(CliWindowFailed, error = e.to_string()));
         return ExitCode::FAILURE;
     }
     app.exit_code
@@ -202,15 +203,15 @@ impl App {
                 Some(c) => c,
                 None => no_config(api),
             })
-            .map_err(|e| format!("no {} configuration: {e}", api.name()))?;
-        let window = window.ok_or("the window could not be created")?;
+            .map_err(|e| t!(CliWindowNoConfig, api = api.name(), error = e.to_string()))?;
+        let window = window.ok_or_else(|| t!(CliWindowNotCreated))?;
         let handle = window.window_handle().map_err(|e| e.to_string())?.as_raw();
         let display = config.display();
         // SAFETY: the config comes from this display and the window handle is alive (the
         // window is kept in `Gl` next to the context).
         let context =
             unsafe { display.create_context(&config, &api.context_attributes(Some(handle))) }
-                .map_err(|e| format!("cannot create an {} context: {e}", api.name()))?;
+                .map_err(|e| t!(CliWindowNoContext, api = api.name(), error = e.to_string()))?;
         let surface_attributes = window
             .build_surface_attributes(Default::default())
             .map_err(|e| e.to_string())?;
@@ -224,12 +225,15 @@ impl App {
             SwapInterval::DontWait
         };
         if let Err(e) = surface.set_swap_interval(&context, interval) {
-            eprintln!("murka: warning: cannot set vsync: {e}");
+            eprintln!(
+                "murka: warning: {}",
+                t!(CliWindowVsync, error = e.to_string())
+            );
         }
         let gl = load_gl(&display);
         self.player
             .surface_created(gl)
-            .map_err(|e| format!("cannot set up the renderer: {e}"))?;
+            .map_err(|e| t!(CliRunRendererSetup, error = e.to_string()))?;
         if let Some(r) = self.player.renderer() {
             eprintln!("murka: {} on {}", api.name(), r.describe());
         }
@@ -249,11 +253,11 @@ impl App {
         let Some(gl) = &self.gl else { return };
         let loader = load_gl(&gl.context.display());
         match self.player.simulate_context_loss(loader) {
-            Ok(()) => eprintln!(
-                "murka: simulated a lost GL context after frame {}",
-                self.frames
+            Ok(()) => eprintln!("murka: {}", t!(CliRunContextLoss, frame = self.frames)),
+            Err(e) => eprintln!(
+                "murka: {}",
+                t!(CliRunRendererSetupAgain, error = e.to_string())
             ),
-            Err(e) => eprintln!("murka: cannot set up the renderer again: {e}"),
         }
         gl.window.request_redraw();
         self.print_log();
@@ -285,21 +289,19 @@ impl App {
                 if !matches!(e, murka_core::GameError::Script(_)) {
                     eprint!("{}", e.render());
                 }
-                eprintln!("murka: the game stopped because of the error above; press Esc to close");
+                eprintln!("murka: {}", t!(CliWindowGameStopped));
                 self.stopped = true;
                 self.exit_code = ExitCode::FAILURE;
                 if let Some(gl) = &self.gl {
-                    gl.window.set_title(&format!(
-                        "{} — stopped by an error (see the terminal)",
-                        self.player.name()
-                    ));
+                    gl.window
+                        .set_title(&t!(CliWindowTitleStopped, name = self.player.name()));
                 }
             }
         }
         self.player.render();
         if let Some(gl) = &self.gl {
             if let Err(e) = gl.surface.swap_buffers(&gl.context) {
-                eprintln!("murka: cannot show the frame: {e}");
+                eprintln!("murka: {}", t!(CliWindowCannotShow, error = e.to_string()));
             }
         }
         if self.options.context_loss == Some(self.frames) {
@@ -368,10 +370,7 @@ impl App {
 /// The driver offers no configuration at all. glutin's picker must return one, so the
 /// runner cannot go on: report it and exit.
 fn no_config(api: GlApi) -> Config {
-    eprintln!(
-        "murka: the graphics driver offers no {} configuration for a window",
-        api.name()
-    );
+    eprintln!("murka: {}", t!(CliWindowDriverNoConfig, api = api.name()));
     std::process::exit(1)
 }
 

@@ -1,4 +1,7 @@
 Box2D v3.2.0
 commit 178495ba35695aefe9c321e569d2277f06db3b90
 source https://github.com/erincatto/box2d/archive/refs/tags/v3.2.0.tar.gz
-vendored: include/, src/*.c, src/*.h, src/*.inl, LICENSE (MIT, unmodified)
+vendored: include/, src/*.c, src/*.h, src/*.inl, LICENSE (MIT, unmodified except the patch below)
+patched: src/physics_world.c b2CollideTask: no contact recycling for a non-touching contact
+  whose body had a time of impact (backport of upstream dd8bd3fb, #1129; a landing box sank
+  one step of velocity into the ground, docs/m15.1.md "Bug 97b")

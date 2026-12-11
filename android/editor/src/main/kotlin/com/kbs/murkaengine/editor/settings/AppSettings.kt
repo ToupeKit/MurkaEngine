@@ -46,7 +46,14 @@ data class AppSettings(
     val sceneSnap: Boolean = true,
     /** Scene editor: grid size in game pixels (one of [GRID_SIZES]). */
     val sceneGridSize: Int = 32,
+    /** Code editor: indent the next line after `if`, `func`, ... (off: Enter starts at column 0). */
+    val autoIndent: Boolean = false,
+    /** The language of the editor and of the engine's messages (see [AppLocale]). */
+    val language: AppLanguage = AppLanguage.Default,
 ) {
+    /** The language code for the engine bridge (same as [AppLocale.code]). */
+    val languageCode: String get() = language.code
+
     companion object {
         val wallpaperColorsAvailable: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
@@ -74,6 +81,7 @@ class SettingsRepository(private val context: Context) {
     private val gridKey = booleanPreferencesKey("sceneGrid")
     private val snapKey = booleanPreferencesKey("sceneSnap")
     private val gridSizeKey = intPreferencesKey("sceneGridSize")
+    private val autoIndentKey = booleanPreferencesKey("autoIndent")
 
     val settings: Flow<AppSettings> = context.settingsStore.data.map { p ->
         val seed = SeedColor.entries.firstOrNull { it.name == p[seedKey] }
@@ -86,6 +94,9 @@ class SettingsRepository(private val context: Context) {
             sceneGrid = p[gridKey] ?: true,
             sceneSnap = p[snapKey] ?: true,
             sceneGridSize = p[gridSizeKey]?.takeIf { it in AppSettings.GRID_SIZES } ?: 32,
+            autoIndent = p[autoIndentKey] ?: false,
+            // Not stored here: AppCompat keeps the application locales itself.
+            language = AppLocale.current(),
         )
     }
 
@@ -129,6 +140,13 @@ class SettingsRepository(private val context: Context) {
     suspend fun setSceneGridSize(size: Int) {
         context.settingsStore.edit { it[gridSizeKey] = size }
     }
+
+    suspend fun setAutoIndent(on: Boolean) {
+        context.settingsStore.edit { it[autoIndentKey] = on }
+    }
+
+    /** Switches the language; AppCompat recreates the activities, so call it on the main thread. */
+    fun setLanguage(language: AppLanguage) = AppLocale.set(language)
 
     suspend fun setTheme(theme: ThemeMode) {
         context.settingsStore.edit { it[themeKey] = theme.name }

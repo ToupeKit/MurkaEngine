@@ -11,6 +11,7 @@
 //! scenes = {Main: {script: res("main.murka")}, Level1: {file: res("level1.mscn")}}
 //! ```
 
+use murka_i18n::t;
 use murka_lang::{Diagnostic, SourceId};
 
 use crate::format::{PropertyDesc, parse_flat, write_flat};
@@ -22,10 +23,13 @@ pub const MPROJ_VERSION: u32 = 1;
 /// Where the manifest lives in a project.
 pub const MANIFEST_FILE: &str = "project.mproj";
 
+/// `display.orientation`. `Auto` games rotate with the phone and their design size turns
+/// with it (`docs/m15.1.md` §7): see [`DisplaySettings::design_size`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Orientation {
     Portrait,
     Landscape,
+    Auto,
 }
 
 impl Orientation {
@@ -33,13 +37,15 @@ impl Orientation {
         match self {
             Orientation::Portrait => "portrait",
             Orientation::Landscape => "landscape",
+            Orientation::Auto => "auto",
         }
     }
 
-    /// The design size a new project gets (decision D16).
+    /// The design size a new project gets (decision D16); auto projects store portrait
+    /// numbers.
     pub fn default_size(self) -> (u32, u32) {
         match self {
-            Orientation::Portrait => (720, 1280),
+            Orientation::Portrait | Orientation::Auto => (720, 1280),
             Orientation::Landscape => (1280, 720),
         }
     }
@@ -207,6 +213,33 @@ impl DisplaySettings {
             orientation,
         }
     }
+
+    /// The orientation the game is shown in on a `surface` (real pixels): the manifest's
+    /// for portrait and landscape games (the platform locks the screen to it), and for auto
+    /// games landscape when the surface is wider than tall, else portrait. Never `Auto`
+    /// (`screen.orientation`).
+    pub fn current_orientation(&self, surface: [u32; 2]) -> Orientation {
+        match self.orientation {
+            Orientation::Auto if surface[0] > surface[1] => Orientation::Landscape,
+            Orientation::Auto => Orientation::Portrait,
+            fixed => fixed,
+        }
+    }
+
+    /// The design size in effect on a `surface`: the manifest's `width` × `height`, but for
+    /// auto games turned with the phone (answer 89a): the shorter side across in portrait,
+    /// the longer side across in landscape (720×1280 ↔ 1280×720), so objects keep their
+    /// pixel size.
+    pub fn design_size(&self, surface: [u32; 2]) -> [u32; 2] {
+        let (w, h) = (self.width, self.height);
+        if self.orientation != Orientation::Auto {
+            return [w, h];
+        }
+        match self.current_orientation(surface) {
+            Orientation::Landscape => [w.max(h), w.min(h)],
+            _ => [w.min(h), w.max(h)],
+        }
+    }
 }
 
 /// Collects manifest problems; each one points at the line of its top-level key.
@@ -235,7 +268,7 @@ impl Reader {
             other => {
                 self.error(
                     at,
-                    format!("'{path}' needs a text, found {}", other.type_name()),
+                    t!(CoreMprojNeedsText, path = path, found = other.type_name()),
                 );
                 None
             }
@@ -255,14 +288,20 @@ impl Reader {
             DataValue::Int(i) => {
                 self.error(
                     at,
-                    format!("'{path}' must be between {min} and {max}, found {i}"),
+                    t!(
+                        CoreMprojIntRange,
+                        path = path,
+                        min = min,
+                        max = max,
+                        found = i
+                    ),
                 );
                 None
             }
             other => {
                 self.error(
                     at,
-                    format!("'{path}' needs a whole number, found {}", other.type_name()),
+                    t!(CoreMprojNeedsInt, path = path, found = other.type_name()),
                 );
                 None
             }
@@ -273,13 +312,13 @@ impl Reader {
         match v.as_f64() {
             Some(f) if f >= min => Some(f),
             Some(f) => {
-                self.error(at, format!("'{path}' must be at least {min}, found {f}"));
+                self.error(at, t!(CoreMprojFloatMin, path = path, min = min, found = f));
                 None
             }
             None => {
                 self.error(
                     at,
-                    format!("'{path}' needs a number, found {}", v.type_name()),
+                    t!(CoreMprojNeedsNumber, path = path, found = v.type_name()),
                 );
                 None
             }
@@ -292,7 +331,7 @@ impl Reader {
             other => {
                 self.error(
                     at,
-                    format!("'{path}' needs true or false, found {}", other.type_name()),
+                    t!(CoreMprojNeedsBool, path = path, found = other.type_name()),
                 );
                 None
             }
@@ -305,7 +344,7 @@ impl Reader {
             other => {
                 self.error(
                     at,
-                    format!("'{path}' needs res(\"path\"), found {}", other.type_name()),
+                    t!(CoreMprojNeedsRes, path = path, found = other.type_name()),
                 );
                 None
             }
@@ -327,10 +366,11 @@ impl Reader {
         let names: Vec<String> = options.iter().map(|(n, _)| format!("\"{n}\"")).collect();
         self.error(
             at,
-            format!(
-                "'{path}' must be one of {}, found {}",
-                names.join(", "),
-                crate::format::syntax::inline(v)
+            t!(
+                CoreMprojNeedsChoice,
+                path = path,
+                options = names.join(", "),
+                found = crate::format::syntax::inline(v)
             ),
         );
         None
@@ -346,11 +386,7 @@ impl Reader {
         let DataValue::Map(entries) = v else {
             self.error(
                 at,
-                format!(
-                    "'{}' needs a map {{key: value, ...}}, found {}",
-                    at.name,
-                    v.type_name()
-                ),
+                t!(CoreMprojNeedsMap, name = at.name, found = v.type_name()),
             );
             return Vec::new();
         };
@@ -368,10 +404,11 @@ impl Reader {
                 }
                 self.warn(
                     at,
-                    format!(
-                        "unknown key '{key}' in '{}' (known: {})",
-                        at.name,
-                        known.join(", ")
+                    t!(
+                        CoreMprojUnknownKey,
+                        key = key,
+                        name = at.name,
+                        known = known.join(", ")
                     ),
                 );
             }
@@ -464,12 +501,12 @@ impl Manifest {
                 "scenes" => {
                     seen_scenes = true;
                     let DataValue::Map(scenes) = v else {
-                        r.error(e, format!("'scenes' needs a map {{Name: {{file: res(\"...\"), script: res(\"...\")}}}}, found {}", v.type_name()));
+                        r.error(e, t!(CoreMprojScenesNeedsMap, found = v.type_name()));
                         continue;
                     };
                     for (scene_name, desc) in scenes {
                         if scene_name.is_empty() {
-                            r.error(e, "a scene name must not be empty".to_owned());
+                            r.error(e, t!(CoreMprojEmptySceneName));
                             continue;
                         }
                         let mut entry = SceneEntry {
@@ -491,15 +528,13 @@ impl Manifest {
                                 ("file", Some(p)) if !ext_ok(&p, &["mscn"]) => {
                                     r.error(
                                         e,
-                                        format!("'{what}' must be a .mscn file, found '{p}'"),
+                                        t!(CoreMprojSceneFileExt, what = what, path = p.as_str()),
                                     );
                                 }
                                 ("script", Some(p)) if !ext_ok(&p, &["murka", "mpl"]) => {
                                     r.error(
                                         e,
-                                        format!(
-                                            "'{what}' must be a .murka or .mpl file, found '{p}'"
-                                        ),
+                                        t!(CoreMprojSceneScriptExt, what = what, path = p.as_str()),
                                     );
                                 }
                                 ("file", res) => entry.file = res,
@@ -552,6 +587,7 @@ impl Manifest {
                                     &[
                                         ("portrait", Orientation::Portrait),
                                         ("landscape", Orientation::Landscape),
+                                        ("auto", Orientation::Auto),
                                     ],
                                 );
                             }
@@ -617,7 +653,9 @@ impl Manifest {
                         } else {
                             match Color::from_data(value) {
                                 Ok(c) => m.rendering.clear_color = c,
-                                Err(msg) => r.error(e, format!("'{what}': {msg}")),
+                                Err(msg) => {
+                                    r.error(e, t!(CorePropNameReason, name = what, reason = msg))
+                                }
                             }
                         }
                     }
@@ -630,16 +668,10 @@ impl Manifest {
                             }
                         }
                     }
-                    other => r.error(
-                        e,
-                        format!(
-                            "'exportExclude' needs a list of texts, found {}",
-                            other.type_name()
-                        ),
-                    ),
+                    other => r.error(e, t!(CoreMprojNeedsTextList, found = other.type_name())),
                 },
                 other => {
-                    r.warn(e, format!("unknown setting '{other}'"));
+                    r.warn(e, t!(CoreMprojUnknownSetting, name = other));
                     m.extra.push((other.to_owned(), v.clone()));
                 }
             }
@@ -655,30 +687,30 @@ impl Manifest {
             r.errors.push(Diagnostic::error(
                 source,
                 file_start,
-                "the manifest needs 'name = \"...\"'",
+                t!(CoreMprojNeedsName),
             ));
         }
         if !seen_scenes || m.scenes.is_empty() {
             r.errors.push(Diagnostic::error(
                 source,
                 file_start,
-                "the manifest needs at least one scene in 'scenes = {...}'",
+                t!(CoreMprojNeedsScene),
             ));
         }
         match seen_main {
             None => r.errors.push(Diagnostic::error(
                 source,
                 file_start,
-                "the manifest needs 'mainScene = \"...\"'",
+                t!(CoreMprojNeedsMainScene),
             )),
             Some(at) if !m.scenes.is_empty() && m.scene(&m.main_scene).is_none() => {
                 let known: Vec<&str> = m.scenes.iter().map(|s| s.name.as_str()).collect();
                 r.error(
                     at,
-                    format!(
-                        "main scene '{}' is not in 'scenes' (known: {})",
-                        m.main_scene,
-                        known.join(", ")
+                    t!(
+                        CoreMprojMainSceneUnknown,
+                        name = m.main_scene,
+                        known = known.join(", ")
                     ),
                 );
             }

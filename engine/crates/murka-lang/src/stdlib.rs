@@ -3,6 +3,8 @@
 //! built-in methods ([`crate::methods`]) and the `math` and `random` modules
 //! ([`crate::corelib`]).
 
+use murka_i18n::t;
+
 use crate::docs::Doc;
 use crate::heap::{Object, RangeObj};
 use crate::value::Value;
@@ -284,13 +286,13 @@ pub(crate) static MISTAKES: &[Doc] = &[
     Doc::mistake(
         "mistake.string.contains",
         "part in text",
-        "use \"a\" in text, or text.find(\"a\") which is -1 when it is not there",
+        "use \"a\" in text, or text.find(\"a\") which is nil when it is not there",
         "if \"_\" in name then print(\"found\") end",
     ),
     Doc::mistake(
         "mistake.string.includes",
         "part in text",
-        "use \"a\" in text, or text.find(\"a\") which is -1 when it is not there",
+        "use \"a\" in text, or text.find(\"a\") which is nil when it is not there",
         "if \"_\" in name then print(\"found\") end",
     ),
     Doc::mistake(
@@ -355,8 +357,7 @@ pub(crate) fn expect_int<H>(vm: &Vm<H>, func: &str, v: Value) -> Result<i64, Run
     match v {
         Value::Int(i) => Ok(i),
         _ => Err(
-            RuntimeError::new(format!("{func}() expects an int, got {}", vm.type_name(v)))
-                .with_usage(),
+            RuntimeError::new(t!(LangExpectInt, func = func, ty = vm.type_name(v))).with_usage(),
         ),
     }
 }
@@ -365,11 +366,9 @@ pub(crate) fn expect_number<H>(vm: &Vm<H>, func: &str, v: Value) -> Result<f64, 
     match v {
         Value::Int(i) => Ok(i as f64),
         Value::Float(f) => Ok(f),
-        _ => Err(RuntimeError::new(format!(
-            "{func}() expects a number, got {}",
-            vm.type_name(v)
-        ))
-        .with_usage()),
+        _ => Err(
+            RuntimeError::new(t!(LangExpectNumber, func = func, ty = vm.type_name(v))).with_usage(),
+        ),
     }
 }
 
@@ -379,11 +378,7 @@ pub(crate) fn expect_str<'a, H>(
     v: Value,
 ) -> Result<&'a str, RuntimeError> {
     vm.as_str(v).ok_or_else(|| {
-        RuntimeError::new(format!(
-            "{func}() expects a string, got {}",
-            vm.type_name(v)
-        ))
-        .with_usage()
+        RuntimeError::new(t!(LangExpectString, func = func, ty = vm.type_name(v))).with_usage()
     })
 }
 
@@ -395,8 +390,7 @@ pub(crate) fn expect_list<H>(
     match v.as_obj() {
         Some(r) if vm.heap.list(r).is_some() => Ok(r),
         _ => Err(
-            RuntimeError::new(format!("{func}() expects a list, got {}", vm.type_name(v)))
-                .with_usage(),
+            RuntimeError::new(t!(LangExpectList, func = func, ty = vm.type_name(v))).with_usage(),
         ),
     }
 }
@@ -429,18 +423,17 @@ fn int<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeErr
     match args[0] {
         Value::Int(i) => Ok(Value::Int(i)),
         Value::Float(f) => float_to_int(f).map(Value::Int).ok_or_else(|| {
-            RuntimeError::new(format!(
-                "cannot convert {} to int",
-                crate::value::format_float(f)
-            ))
+            RuntimeError::new(t!(LangConvertToInt, value = crate::value::format_float(f)))
         }),
         v => match vm.as_str(v) {
-            Some(s) => s.trim().parse::<i64>().map(Value::Int).map_err(|_| {
-                RuntimeError::new(format!("cannot convert the string \"{s}\" to int"))
-            }),
-            None => Err(RuntimeError::new(format!(
-                "cannot convert {} to int",
-                vm.type_name(v)
+            Some(s) => s
+                .trim()
+                .parse::<i64>()
+                .map(Value::Int)
+                .map_err(|_| RuntimeError::new(t!(LangConvertStringToInt, text = s))),
+            None => Err(RuntimeError::new(t!(
+                LangConvertToInt,
+                value = vm.type_name(v)
             ))),
         },
     }
@@ -463,12 +456,14 @@ fn float<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeE
         Value::Int(i) => Ok(Value::Float(i as f64)),
         Value::Float(f) => Ok(Value::Float(f)),
         v => match vm.as_str(v) {
-            Some(s) => s.trim().parse::<f64>().map(Value::Float).map_err(|_| {
-                RuntimeError::new(format!("cannot convert the string \"{s}\" to float"))
-            }),
-            None => Err(RuntimeError::new(format!(
-                "cannot convert {} to float",
-                vm.type_name(v)
+            Some(s) => s
+                .trim()
+                .parse::<f64>()
+                .map(Value::Float)
+                .map_err(|_| RuntimeError::new(t!(LangConvertStringToFloat, text = s))),
+            None => Err(RuntimeError::new(t!(
+                LangConvertToFloat,
+                value = vm.type_name(v)
             ))),
         },
     }
@@ -489,13 +484,11 @@ fn len<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeErr
         Some(Object::Map(m)) => m.len() as i64,
         Some(Object::Range(r)) => r
             .len()
-            .ok_or_else(|| RuntimeError::new("range is too long"))?,
+            .ok_or_else(|| RuntimeError::new(t!(LangRangeTooLong)))?,
         _ => {
-            return Err(RuntimeError::new(format!(
-                "len() expects a string, list, map or range, got {}",
-                vm.type_name(args[0])
-            ))
-            .with_usage());
+            return Err(
+                RuntimeError::new(t!(LangLenExpects, ty = vm.type_name(args[0]))).with_usage(),
+            );
         }
     };
     Ok(Value::Int(n))
@@ -508,11 +501,9 @@ fn range<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeE
         *slot = match arg {
             Value::Int(i) => i,
             _ => {
-                return Err(RuntimeError::new(format!(
-                    "range() expects int arguments, got {}",
-                    vm.type_name(arg)
-                ))
-                .with_usage());
+                return Err(
+                    RuntimeError::new(t!(LangRangeExpectsInt, ty = vm.type_name(arg))).with_usage(),
+                );
             }
         };
     }
@@ -534,7 +525,7 @@ fn range<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeE
         },
     };
     if range.step == 0 {
-        return Err(RuntimeError::new("range() step cannot be 0"));
+        return Err(RuntimeError::new(t!(LangRangeStepZero)));
     }
     Ok(Value::Obj(vm.heap.alloc(Object::Range(range))))
 }
@@ -559,8 +550,8 @@ fn assert<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Runtime
         return Ok(Value::Nil);
     }
     Err(RuntimeError::new(match args.get(1) {
-        Some(&msg) => format!("assertion failed: {}", vm.display(msg)),
-        None => "assertion failed".to_owned(),
+        Some(&msg) => t!(LangAssertFailedWith, message = vm.display(msg)),
+        None => t!(LangAssertFailed),
     }))
 }
 
@@ -572,25 +563,23 @@ fn wait<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeEr
         Some(&Value::Int(i)) => i as f64,
         Some(&Value::Float(f)) => f,
         Some(&v) => {
-            return Err(RuntimeError::new(format!(
-                "wait() expects a number of seconds, got {}",
-                vm.type_name(v)
+            return Err(RuntimeError::new(t!(
+                LangWaitExpectsNumber,
+                ty = vm.type_name(v)
             )));
         }
     };
     if seconds.is_nan() {
-        return Err(RuntimeError::new(
-            "wait() expects a number of seconds, got nan",
-        ));
+        return Err(RuntimeError::new(t!(LangWaitNan)));
     }
     if seconds < 0.0 {
-        return Err(RuntimeError::new(format!(
-            "wait() cannot wait a negative time ({} seconds)",
-            vm.display(args[0])
+        return Err(RuntimeError::new(t!(
+            LangWaitNegative,
+            seconds = vm.display(args[0])
         )));
     }
     if seconds.is_infinite() {
-        return Err(RuntimeError::new("wait() needs a finite number of seconds"));
+        return Err(RuntimeError::new(t!(LangWaitInfinite)));
     }
     vm.suspend(WaitRequest { seconds })
 }

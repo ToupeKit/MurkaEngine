@@ -108,7 +108,7 @@ fn other_languages_operators_get_a_hint() {
 fn def_function_local_let_get_a_hint() {
     for (src, word) in [
         ("def foo():\n    print(1)\n", "func"),
-        ("function foo()\n    print(1)\nend\n", "func"),
+        ("fn foo()\n    print(1)\nend\n", "func"),
         ("local x = 5\n", "var"),
         ("let x = 5\n", "var"),
     ] {
@@ -241,6 +241,6 @@ fn unterminated_fstring_brace_reports_one_error() {
 
 #[test]
 fn function_keyword_reports_one_error() {
-    let t = error_of("function foo()\n    print(1)\nend\n");
+    let t = error_of("fn foo()\n    print(1)\nend\n");
     assert_eq!(t.matches("error:").count(), 1, "{t}");
 }

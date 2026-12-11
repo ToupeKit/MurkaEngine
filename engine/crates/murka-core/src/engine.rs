@@ -22,6 +22,7 @@
 //!   clock runs on unscaled real time and each step only runs `hold`, so a "resume" button
 //!   held down keeps working at the same rate.
 
+use murka_i18n::t;
 use std::fmt;
 use std::io;
 use std::rc::Rc;
@@ -33,15 +34,18 @@ use crate::audio::AudioState;
 use crate::classdb::ClassRegistry;
 use crate::collision::CollisionStore;
 use crate::draw::{
-    DrawCmd, DrawColor, DrawHooks, DrawItem, DrawList, DrawSink, Space, build_draw_list_with,
-    shown_position,
+    DrawCmd, DrawColor, DrawHooks, DrawItem, DrawList, DrawOptions, DrawSink, Space,
+    build_draw_list_opts, shown_position,
 };
 use crate::input::{InputState, ViewMapping};
-use crate::manifest::{GameDefaults, MANIFEST_FILE, Manifest};
+use crate::joystick::JoystickSystem;
+use crate::manifest::{GameDefaults, MANIFEST_FILE, Manifest, Orientation};
 use crate::node::{NodeKind, ObjectData, Shape, TextData};
 use crate::physics::{ScenePhysics, ShapeSource, shape_source};
 use crate::scene::{InstantiateOptions, SceneError, SceneLibrary, instantiate};
 use crate::script::ScriptState;
+use crate::scroll::ScrollSystem;
+use crate::shake::ShakeState;
 use crate::text::TextSystem;
 use crate::texture::TextureStore;
 use crate::tree::{NodeId, SceneRunId, SceneTree, TreeError};
@@ -187,15 +191,25 @@ impl EngineError {
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EngineError::NoManifest(e) => write!(f, "cannot read {MANIFEST_FILE}: {e}"),
-            EngineError::Manifest { diagnostics, .. } => {
-                write!(f, "{MANIFEST_FILE} has {} error(s)", diagnostics.len())
+            EngineError::NoManifest(e) => f.write_str(&t!(
+                CoreEngineCannotReadManifest,
+                file = MANIFEST_FILE,
+                error = e.to_string()
+            )),
+            EngineError::Manifest { diagnostics, .. } => f.write_str(&t!(
+                CoreEngineManifestErrors,
+                file = MANIFEST_FILE,
+                count = diagnostics.len()
+            )),
+            EngineError::UnknownScene(name) => {
+                f.write_str(&t!(CoreEngineUnknownScene, name = name))
             }
-            EngineError::UnknownScene(name) => write!(f, "there is no scene named '{name}'"),
-            EngineError::Scene { scene, message } => {
-                write!(f, "cannot start scene '{scene}':\n{message}")
-            }
-            EngineError::NoScene => f.write_str("no scene is running"),
+            EngineError::Scene { scene, message } => f.write_str(&t!(
+                CoreEngineCannotStartScene,
+                scene = scene,
+                message = message
+            )),
+            EngineError::NoScene => f.write_str(&t!(CoreEngineNoScene)),
             EngineError::Tree(e) => write!(f, "{e}"),
         }
     }
@@ -236,6 +250,10 @@ pub struct World {
     pub input: InputState,
     /// The Box2D world of the running scene and the bodies of its objects.
     pub physics: ScenePhysics,
+    /// Scrolls of the scene and the fingers they watch (`crate::scroll`).
+    pub scroll: ScrollSystem,
+    /// Joysticks that hold a finger (`crate::joystick`).
+    pub joysticks: JoystickSystem,
     /// Collision files and traced pictures of the run (M14.1), shared by every object.
     pub collisions: CollisionStore,
     /// Objects already warned about their body (rounding of an outline, no picture to
@@ -254,6 +272,10 @@ pub struct World {
     options: InstantiateOptions,
     /// Rendered warnings (unknown properties, unresolved overrides, ...) for the log.
     warnings: Vec<String>,
+    /// Shakes started so far (gives each one its own seed) and whether any may still run (the
+    /// per-frame scan is skipped otherwise).
+    shakes_started: u64,
+    shakes_running: bool,
 }
 
 impl World {
@@ -266,6 +288,19 @@ impl World {
 
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// The design size in effect on the current surface: the manifest's, turned with the
+    /// phone for auto-orientation games ([`crate::manifest::DisplaySettings::design_size`]).
+    pub fn design_size(&self) -> [u32; 2] {
+        self.manifest.display.design_size(self.screen.surface)
+    }
+
+    /// `screen.orientation`: the orientation the game is shown in now (never `Auto`).
+    pub fn orientation(&self) -> Orientation {
+        self.manifest
+            .display
+            .current_orientation(self.screen.surface)
     }
 
     pub fn vfs(&self) -> &dyn Vfs {
@@ -421,6 +456,61 @@ impl World {
         }
     }
 
+    /// Starts (or replaces) a shake of object `id`, or of the camera node `id`; `None`
+    /// stops it (`docs/m15.1.md` §5). Returns false when `id` is neither.
+    pub fn set_shake(&mut self, id: NodeId, shake: Option<(f64, f64, f64)>) -> bool {
+        let seed = self.shakes_started.wrapping_add(1);
+        let state = shake.map(|(magnitude, frequency, seconds)| {
+            ShakeState::new(magnitude, frequency, seconds, seed)
+        });
+        let slot = match self.tree.get_mut(id).map(|n| &mut n.kind) {
+            Some(NodeKind::Camera(c)) => &mut c.shake,
+            Some(
+                NodeKind::GameObject(o)
+                | NodeKind::Text(o, _)
+                | NodeKind::Scroll(o, _)
+                | NodeKind::Joystick(o, _),
+            ) => &mut o.shake,
+            _ => return false,
+        };
+        if state.is_some() {
+            self.shakes_started = seed;
+            self.shakes_running = true;
+        }
+        *slot = state;
+        true
+    }
+
+    /// Moves every running shake on by `dt` game seconds and drops the finished ones (the
+    /// ANIMATE phase: follows `game.timeScale`, not run while paused).
+    pub fn advance_shakes(&mut self, dt: f64) {
+        if !self.shakes_running {
+            return;
+        }
+        let mut any = false;
+        for id in self.tree.tree_order() {
+            let Some(node) = self.tree.get_mut(id) else {
+                continue;
+            };
+            let slot = match &mut node.kind {
+                NodeKind::Camera(c) => &mut c.shake,
+                NodeKind::GameObject(o)
+                | NodeKind::Text(o, _)
+                | NodeKind::Scroll(o, _)
+                | NodeKind::Joystick(o, _) => &mut o.shake,
+                NodeKind::Node => continue,
+            };
+            if let Some(shake) = slot {
+                if shake.advance(dt) {
+                    any = true;
+                } else {
+                    *slot = None;
+                }
+            }
+        }
+        self.shakes_running = any;
+    }
+
     /// Shows a picture of an animation on an object (its `texture`, decoded already by
     /// `create.Animation`; a picture that cannot be decoded is reported once).
     /// Shows the first frame of an animation that starts: an outline body is built from
@@ -454,22 +544,25 @@ impl World {
         }
     }
 
-    /// The surface changed size: recomputes the visible game area (`screen.width`/`height`).
+    /// The surface changed size: recomputes the visible game area (`screen.width`/`height`)
+    /// and, for auto-orientation games, the orientation and the design size in effect.
     pub fn set_surface_size(&mut self, width: u32, height: u32) {
-        let d = &self.manifest.display;
-        let view = fit([d.width, d.height], [width, height], d.stretch);
         self.screen.surface = [width, height];
+        let view = fit(
+            self.design_size(),
+            [width, height],
+            self.manifest.display.stretch,
+        );
         self.screen.visible = view.visible;
     }
 
     /// Surface pixels ↔ game coordinates for the surface, the stretch mode and the camera
     /// that was drawn last.
     pub fn view_mapping(&self) -> ViewMapping {
-        let d = &self.manifest.display;
         ViewMapping::new(
-            [d.width, d.height],
+            self.design_size(),
             self.screen.surface,
-            d.stretch,
+            self.manifest.display.stretch,
             self.input.camera(),
         )
     }
@@ -484,6 +577,11 @@ impl World {
     /// Decodes the texture of an object (if it has one that is not decoded yet) and records
     /// its id and size. Objects without a texture lose their texture data.
     pub fn resolve_texture(&mut self, id: NodeId) -> Result<(), String> {
+        self.resolve_object_texture(id)?;
+        self.resolve_knob_texture(id)
+    }
+
+    fn resolve_object_texture(&mut self, id: NodeId) -> Result<(), String> {
         let Some(o) = self.tree.get(id).and_then(|n| n.kind.object()) else {
             return Ok(());
         };
@@ -545,9 +643,7 @@ impl World {
             ShapeSource::File(p) => Some((true, p.clone())),
             ShapeSource::Outline(p) => Some((false, p.clone())),
             ShapeSource::NoPicture => {
-                self.warn_body(id, "no picture", || {
-                    format!("{name} has no picture to trace; it uses a rectangle")
-                });
+                self.warn_body(id, "no picture", || t!(CoreBodyNoPicture, name = name));
                 None
             }
             ShapeSource::Plain => None,
@@ -556,31 +652,24 @@ impl World {
             Some((true, path)) => {
                 if !self.collisions.has_file(&path) {
                     if let Err(e) = self.collisions.load(self.vfs.as_ref(), &path) {
-                        self.warnings
-                            .push(format!("warning: {}; {name} uses a rectangle\n", e.message));
+                        let message = t!(CoreBodyRectangle, problem = e.message, name = name);
+                        self.warnings.push(format!("warning: {message}\n"));
                     }
                 }
             }
             Some((false, path)) => {
                 if !self.collisions.has_trace(&path) {
                     if let Err(e) = self.collisions.trace(self.vfs.as_ref(), &path) {
-                        let tip = if e.contains("too big") {
-                            "; draw its shapes in the Collision editor"
+                        let message = if self.collisions.trace_too_big(&path) {
+                            t!(CoreBodyRectangleTip, problem = e, name = name)
                         } else {
-                            ""
+                            t!(CoreBodyRectangle, problem = e, name = name)
                         };
-                        self.warnings
-                            .push(format!("warning: {e}; {name} uses a rectangle{tip}\n"));
+                        self.warnings.push(format!("warning: {message}\n"));
                     }
                 }
                 if rounded {
-                    self.warn_body(id, "rounding", || {
-                        format!(
-                            "{name}'s body follows its picture's outline, so rounding does not \
-                             round the body; write {name}.body.shape = \"box\" for a rounded \
-                             rectangle"
-                        )
-                    });
+                    self.warn_body(id, "rounding", || t!(CoreBodyRounding, name = name));
                 }
             }
             None => {}
@@ -607,17 +696,23 @@ impl World {
     /// decode, like `.mscn` values). A picture that cannot be decoded is reported once.
     fn resolve_pending_textures(&mut self) {
         let pending = self.tree.find_all(|_, n| {
-            n.kind
+            let knob = matches!(&n.kind, NodeKind::Joystick(_, j)
+                if j.knob_texture.is_some() && j.knob_texture_id.is_none());
+            knob || n
+                .kind
                 .object()
                 .is_some_and(|o| o.texture.is_some() && o.texture_id.is_none())
         });
         for id in pending {
-            let first_failure = self
-                .tree
-                .get(id)
-                .and_then(|n| n.kind.object())
-                .and_then(|o| o.texture.as_ref())
-                .is_some_and(|p| !self.textures.has_failed(p));
+            let pictures = match self.tree.get(id).map(|n| &n.kind) {
+                Some(NodeKind::Joystick(o, j)) => [o.texture.as_ref(), j.knob_texture.as_ref()],
+                Some(kind) => [kind.object().and_then(|o| o.texture.as_ref()), None],
+                None => [None, None],
+            };
+            let first_failure = pictures
+                .iter()
+                .flatten()
+                .any(|p| !self.textures.has_failed(p));
             if let Err(message) = self.resolve_texture(id) {
                 if first_failure {
                     self.warnings.push(format!("warning: {message}\n"));
@@ -681,8 +776,11 @@ impl World {
 
     /// Real pixels per game pixel on the current surface (the larger of both axes).
     pub fn pixels_per_unit(&self) -> f64 {
-        let d = &self.manifest.display;
-        let view = fit([d.width, d.height], self.screen.surface, d.stretch);
+        let view = fit(
+            self.design_size(),
+            self.screen.surface,
+            self.manifest.display.stretch,
+        );
         let per_axis = |pixels: i32, visible: f64| {
             if visible > 0.0 {
                 f64::from(pixels.max(0)) / visible
@@ -779,10 +877,13 @@ impl World {
     }
 
     /// Adds a detached node to the current scene (as the newest object, drawn on top).
-    /// Returns the nodes that entered the tree, children first (for `ready()`).
+    /// Returns the nodes that entered the tree, children first (for `ready()`). An object
+    /// that a scroll's `objects` names joins that scroll at once.
     pub fn add_object(&mut self, id: NodeId) -> Result<Vec<NodeId>, EngineError> {
         let root = self.current.as_ref().ok_or(EngineError::NoScene)?.root;
-        Ok(self.tree.add_child(root, id)?)
+        let entered = self.tree.add_child(root, id)?;
+        self.join_scrolls(id);
+        Ok(entered)
     }
 
     /// Creates an object in the current scene.
@@ -989,6 +1090,8 @@ pub struct Engine {
     physics_steps: u64,
     stats: FrameStats,
     draw_list: DrawList,
+    /// How frames are drawn (the scene editor's preview sets [`DrawOptions::editor_preview`]).
+    draw_options: DrawOptions,
 }
 
 impl Engine {
@@ -1036,6 +1139,8 @@ impl Engine {
                 device: DeviceInfo::default(),
                 input: InputState::default(),
                 physics: ScenePhysics::new(manifest.physics.pixels_per_meter),
+                scroll: ScrollSystem::default(),
+                joysticks: JoystickSystem::default(),
                 collisions: CollisionStore::new(),
                 body_warnings: std::collections::HashSet::new(),
                 audio: AudioState::new(),
@@ -1048,13 +1153,22 @@ impl Engine {
                 exit_requested: false,
                 options: InstantiateOptions::default(),
                 warnings: Vec::new(),
+                shakes_started: 0,
+                shakes_running: false,
             },
             accumulator: 0.0,
             frames: 0,
             physics_steps: 0,
             stats: FrameStats::default(),
             draw_list,
+            draw_options: DrawOptions::default(),
         }
+    }
+
+    /// How the next frames are drawn (the scene editor's preview draws hidden joysticks
+    /// as ghosts, `docs/m15.1.md` §11).
+    pub fn set_draw_options(&mut self, options: DrawOptions) {
+        self.draw_options = options;
     }
 
     /// How strict scene loading is (the editor turns missing files into warnings).
@@ -1087,6 +1201,14 @@ impl Engine {
 
     pub fn draw_list(&self) -> &DrawList {
         &self.draw_list
+    }
+
+    /// The surface changed size ([`World::set_surface_size`]). The last `DrawList` takes the
+    /// design size in effect at once, so a frame drawn before the next update (a stopped
+    /// game after a rotation) still fits the new surface.
+    pub fn set_surface_size(&mut self, width: u32, height: u32) {
+        self.world.set_surface_size(width, height);
+        self.draw_list.design_size = self.world.design_size();
     }
 
     /// Ends the current scene (if any) and starts `name` at once.
@@ -1135,7 +1257,10 @@ impl Engine {
                     let _ = w.tree.discard(made.root);
                     return Err(EngineError::Scene {
                         scene: name.to_owned(),
-                        message: format!("{file}: the root of a scene file must be a 'Node'\n"),
+                        message: format!(
+                            "{}\n",
+                            t!(CoreEngineSceneRootNotNode, file = file.as_str())
+                        ),
                     });
                 }
                 made.root
@@ -1165,6 +1290,12 @@ impl Engine {
         // not trace (a few ms per picture, once per run).
         for &id in &entered {
             w.prepare_body(id);
+        }
+        // Joysticks of the last scene are gone (their fingers press nothing here).
+        w.joysticks.clear();
+        // Scrolls placed in the scene take their objects before any script runs.
+        for problem in w.start_scene_scrolls(&entered) {
+            w.warnings.push(format!("warning: {problem}\n"));
         }
         w.current = Some(CurrentScene {
             name: name.to_owned(),
@@ -1239,6 +1370,7 @@ impl Engine {
         };
         if !paused {
             self.world.advance_animations(scaled_dt);
+            self.world.advance_shakes(scaled_dt);
             hooks.animate(&mut self.world, scaled_dt);
             self.world.audio.advance_fades(scaled_dt);
             hooks.update(&mut self.world, scaled_dt);
@@ -1276,6 +1408,9 @@ impl Engine {
         if self.world.game.paused {
             self.world.physics.snap();
         }
+        // Scrolls take new members, keep inside their range and fling (in real time, so a
+        // list still scrolls while the game is paused).
+        self.world.step_scrolls(dt);
         // The camera follows after everything moved this frame.
         self.world.update_camera(scaled_dt);
         self.world.resolve_pending_textures();
@@ -1290,14 +1425,18 @@ impl Engine {
             paused,
         };
         hooks.prepare_draw(&mut self.world);
+        // Auto-orientation games: the design size turns with the phone.
+        self.draw_list.design_size = self.world.design_size();
         let poses = self.world.physics.shown_poses(&self.world.tree);
-        build_draw_list_with(
+        build_draw_list_opts(
             &self.world.tree,
             &mut DrawAdapter(hooks),
             &mut self.draw_list,
             &poses,
+            self.draw_options,
         );
         self.apply_camera_limits();
+        self.apply_camera_shake();
         self.world.prepare_texts(&mut self.draw_list);
         if self.world.physics.debug_draw {
             self.add_physics_outlines();
@@ -1330,6 +1469,25 @@ impl Engine {
                     color,
                 },
             });
+        }
+    }
+
+    /// `camera.shake`: the view is moved after the limits, so it still shakes at an edge.
+    /// `camera.x`/`y` keep their values. The offset is in screen pixels, so it looks the
+    /// same at any zoom.
+    fn apply_camera_shake(&mut self) {
+        let w = &self.world;
+        let Some(NodeKind::Camera(c)) = w.camera().and_then(|id| w.tree.get(id)).map(|n| &n.kind)
+        else {
+            return;
+        };
+        let Some(shake) = &c.shake else { return };
+        let [dx, dy] = shake.offset();
+        let view = &mut self.draw_list.camera;
+        let zoom = f64::from(view.zoom);
+        if zoom > 0.0 {
+            view.x += (dx / zoom) as f32;
+            view.y += (dy / zoom) as f32;
         }
     }
 

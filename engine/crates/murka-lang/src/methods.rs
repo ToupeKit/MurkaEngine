@@ -5,6 +5,8 @@
 
 use std::cmp::Ordering;
 
+use murka_i18n::t;
+
 use crate::docs::Doc;
 use crate::heap::{Heap, Object};
 use crate::ops::{self, check_list_len};
@@ -308,7 +310,7 @@ fn list_pop<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Runti
     let r = receiver(args)?;
     list_mut(vm, r)?
         .pop()
-        .ok_or_else(|| err("list.pop() on an empty list"))
+        .ok_or_else(|| err(t!(LangListPopEmpty)))
 }
 
 /// `insert(i, v)`: `v` ends up at index `i`; `i` may be the length (append) or negative.
@@ -321,9 +323,7 @@ fn list_insert<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Ru
     let pos = match pos {
         Some(p) if (0..=n).contains(&p) => p as usize,
         _ => {
-            return Err(err(format!(
-                "list.insert() index {i} is out of range (length {len})"
-            )));
+            return Err(err(t!(LangListInsertRange, index = i, len = len)));
         }
     };
     check_list_len(len + 1).map_err(err)?;
@@ -407,7 +407,7 @@ fn list_join<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Runt
         }
         text.push_str(&vm.display(item));
         if text.len() > ops::MAX_STRING_BYTES {
-            return Err(err("string is too long"));
+            return Err(err(t!(LangOpStringTooLong)));
         }
     }
     vm.new_string(text)
@@ -426,19 +426,14 @@ fn sort_kind(heap: &Heap, keys: &[Value]) -> Result<SortKind, RuntimeError> {
             Value::Int(_) | Value::Float(_) => SortKind::Numbers,
             _ if heap.as_string(k).is_some() => SortKind::Strings,
             _ => {
-                return Err(err(format!(
-                    "list.sort() can only sort numbers or strings, found {}",
-                    ops::type_name(heap, k)
-                )));
+                return Err(err(t!(LangListSortKind, ty = ops::type_name(heap, k))));
             }
         };
         match (&kind, &this) {
             (None, _) => kind = Some(this),
             (Some(SortKind::Numbers), SortKind::Strings)
             | (Some(SortKind::Strings), SortKind::Numbers) => {
-                return Err(err(
-                    "list.sort() cannot compare numbers with strings".to_owned()
-                ));
+                return Err(err(t!(LangListSortMixed)));
             }
             _ => {}
         }
@@ -678,7 +673,7 @@ fn str_split<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Runt
         Some(&sep) => {
             let sep = expect_str(vm, "string.split", sep)?;
             if sep.is_empty() {
-                return Err(err("string.split() separator cannot be empty"));
+                return Err(err(t!(LangStringSplitEmpty)));
             }
             s.split(sep).map(str::to_owned).collect()
         }
@@ -696,14 +691,14 @@ fn str_replace<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Ru
     let s = text(vm, args)?;
     let old = expect_str(vm, "string.replace", args[1])?;
     if old.is_empty() {
-        return Err(err("string.replace() cannot replace an empty string"));
+        return Err(err(t!(LangStringReplaceEmpty)));
     }
     let new = expect_str(vm, "string.replace", args[2])?;
     // Check the size before building the result: a large replacement can multiply it.
     let count = s.matches(old).count();
     let len = (s.len() - count * old.len()) as u128 + count as u128 * new.len() as u128;
     if len > ops::MAX_STRING_BYTES as u128 {
-        return Err(err("string is too long"));
+        return Err(err(t!(LangOpStringTooLong)));
     }
     let result = s.replace(old, new);
     vm.new_string(result)

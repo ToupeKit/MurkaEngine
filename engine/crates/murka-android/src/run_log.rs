@@ -17,6 +17,7 @@
 //!
 //! The editor's reader is `RunLog.kt` (`com.kbs.murkaengine.editor.workspace`).
 
+use murka_i18n::t;
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -90,10 +91,7 @@ impl RunLog {
         let size = u64::try_from(line.len()).unwrap_or(u64::MAX);
         if !essential && self.written.saturating_add(size) > MAX_LOG_BYTES {
             self.truncated = true;
-            let note = record(
-                "log",
-                "warning: the log is too long; the rest of this run is only in logcat",
-            );
+            let note = record("log", &format!("warning: {}", t!(CliPlayerLogTooLong)));
             let _ = self.out.write_all(note.as_bytes());
             let _ = self.out.flush();
             return;

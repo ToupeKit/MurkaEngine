@@ -10,6 +10,7 @@
 //! - Errors follow `ARCHITECTURE.md` §6.4: logged with their trace; with `stop_on_error` the
 //!   game stops at the first one, otherwise the failing call is skipped.
 
+use murka_i18n::t;
 use std::collections::{HashMap, HashSet};
 
 use murka_lang::{
@@ -18,7 +19,7 @@ use murka_lang::{
 };
 
 use super::loader::VfsLoader;
-use super::objects::{self, new_event, new_event_with, object_value, register_object};
+use super::objects::{self, new_event_with, object_value, register_object};
 use super::save::SaveStore;
 use super::values::from_data;
 use super::{DrawState, EventData, GameConfig, TweenTarget, callback, check, modules};
@@ -94,11 +95,19 @@ impl ScriptHooks {
         let mut failed = None;
         match objects::register_classes(&mut vm) {
             Ok(ids) => world.script.ids = Some(ids),
-            Err(e) => failed = Some(format!("internal error: {e}\n")),
+            Err(e) => {
+                failed = Some(format!(
+                    "{}\n",
+                    t!(CoreScriptInternalError, error = e.to_string())
+                ))
+            }
         }
         if failed.is_none() {
             if let Err(e) = modules::register_modules(&mut vm, world) {
-                failed = Some(format!("internal error: {e}\n"));
+                failed = Some(format!(
+                    "{}\n",
+                    t!(CoreScriptInternalError, error = e.to_string())
+                ));
             }
         }
         check::configure_host(&mut vm, world);
@@ -320,7 +329,7 @@ impl ScriptHooks {
             .collect();
         let class_name = match &spec.class {
             Some(c) if in_file.contains(c) => c.clone(),
-            Some(c) => return Err(format!("{where_}: the script has no class '{c}'")),
+            Some(c) => return Err(t!(CoreScriptNoClass, place = where_, class = c)),
             None => {
                 let engine: Vec<&String> = in_file
                     .iter()
@@ -333,12 +342,9 @@ impl ScriptHooks {
                     .collect();
                 match engine.as_slice() {
                     [one] => (*one).clone(),
-                    [] => return Err(format!("{where_}: the script has no object class")),
+                    [] => return Err(t!(CoreScriptNoObjectClass, place = where_)),
                     _ => {
-                        return Err(format!(
-                            "{where_}: the script has several classes; choose one with \
-                             class = \"Name\" in the scene"
-                        ));
+                        return Err(t!(CoreScriptSeveralClasses, place = where_));
                     }
                 }
             }
@@ -346,7 +352,7 @@ impl ScriptHooks {
         let class = self
             .vm
             .module_var(module, &class_name)
-            .ok_or_else(|| format!("{where_}: class '{class_name}' is missing"))?;
+            .ok_or_else(|| t!(CoreScriptClassMissing, place = where_, class = class_name))?;
         let before = w.tree.get(id).map(|n| n.kind.clone());
         w.script.adopt = Some(id);
         let made = self.vm.call(w, class, &[]);
@@ -356,11 +362,16 @@ impl ScriptHooks {
             restore_scene_values(w, id, &before);
         }
         for (name, data) in &spec.fields {
-            let value =
-                from_data(&mut self.vm, data).map_err(|e| format!("{where_}: {}", e.message))?;
-            self.vm
-                .store_field(object, name, value)
-                .map_err(|e| format!("{where_}: field '{name}': {}", e.message))?;
+            let value = from_data(&mut self.vm, data)
+                .map_err(|e| t!(CoreScriptWhereError, place = where_, error = e.message))?;
+            self.vm.store_field(object, name, value).map_err(|e| {
+                t!(
+                    CoreScriptFieldError,
+                    place = where_,
+                    name = name,
+                    error = e.message
+                )
+            })?;
         }
         register_object(&mut self.vm, w, id, object);
         Ok(())
@@ -387,6 +398,20 @@ impl ScriptHooks {
         target: NodeId,
         finger: Option<Finger>,
     ) {
+        self.dispatch_with(w, event, bit, target, finger, false);
+    }
+
+    /// [`Self::dispatch`] with `event.scrolled` (a `released` because a scroll took the
+    /// finger, `docs/m15.1.md` §6).
+    fn dispatch_with(
+        &mut self,
+        w: &mut World,
+        event: &str,
+        bit: u32,
+        target: NodeId,
+        finger: Option<Finger>,
+        scrolled: bool,
+    ) {
         if !self.running() {
             return;
         }
@@ -394,8 +419,14 @@ impl ScriptHooks {
             return;
         };
         let name = name.as_str();
+        let data = EventData {
+            object: Some(target),
+            touch: finger,
+            scrolled,
+            ..EventData::default()
+        };
         let made = object_value(&mut self.vm, w, target)
-            .and_then(|object| Ok((object, new_event(&mut self.vm, w, Some(target), finger)?)));
+            .and_then(|object| Ok((object, new_event_with(&mut self.vm, w, data)?)));
         let (object, ev) = match made {
             Ok(v) => v,
             Err(e) => return self.report_text(w, format!("runtime error: {}", e.message)),
@@ -777,14 +808,70 @@ impl ScriptHooks {
         }
     }
 
-    /// A finger went down: the topmost object under it that takes touches is pressed.
+    /// A finger went down: the topmost object under it that takes touches is pressed. A
+    /// scroll covers what is below it: a finger on a scroll (on one of its objects or on its
+    /// empty area) is also watched by the scroll, which takes it past `deadzone`
+    /// (`docs/m15.1.md` §6).
+    ///
+    /// A joystick takes the finger when it is the topmost object under it and holds no
+    /// finger yet (a second finger on a held joystick goes to what is below); the finger
+    /// then presses nothing else (`docs/m15.1.md` §8).
     fn finger_down(&mut self, w: &mut World, f: &Finger, names: &HashSet<String>) {
-        let target = input::objects_under(&w.tree, f)
-            .into_iter()
-            .find(|&id| self.pressable(w, id, names));
+        let mut target = None;
+        let mut scroll = None;
+        let mut joystick = None;
+        for id in input::objects_under(&w.tree, f) {
+            if matches!(
+                w.tree.get(id).map(|n| &n.kind),
+                Some(NodeKind::Joystick(..))
+            ) {
+                if !w.joystick_is_free(id) {
+                    continue;
+                }
+                joystick = Some(id);
+                if self.pressable(w, id, names) {
+                    target = Some(id);
+                }
+                break;
+            }
+            if matches!(w.tree.get(id).map(|n| &n.kind), Some(NodeKind::Scroll(..))) {
+                scroll = Some(id);
+                if self.pressable(w, id, names) {
+                    target = Some(id);
+                }
+                break;
+            }
+            if self.pressable(w, id, names) {
+                target = Some(id);
+                scroll = crate::scroll::enclosing_scroll(&w.tree, id);
+                break;
+            }
+        }
+        if let Some(joystick) = joystick {
+            w.joystick_finger_down(f, joystick);
+        }
+        if let Some(scroll) = scroll {
+            w.scroll_finger_down(f, scroll);
+        }
         if let Some(target) = target {
             self.on_objects.push((f.id, target));
             self.dispatch(w, "pressed", callback::PRESSED, target, Some(*f));
+        }
+    }
+
+    /// A finger moved: past its scroll's `deadzone` the scroll takes it, and the object it
+    /// pressed is released at once with `event.scrolled` (so `hold` stops and every
+    /// `pressed` still gets its `released`).
+    fn finger_move(&mut self, w: &mut World, f: &Finger) {
+        w.joystick_finger_move(f);
+        if !w.scroll_finger_move(f) {
+            return;
+        }
+        if let Some(i) = self.on_objects.iter().position(|&(id, _)| id == f.id) {
+            let (_, target) = self.on_objects.remove(i);
+            if w.tree.is_alive(target) {
+                self.dispatch_with(w, "released", callback::RELEASED, target, Some(*f), true);
+            }
         }
     }
 
@@ -804,6 +891,10 @@ impl ScriptHooks {
         for (id, target) in self.on_objects.clone() {
             if !self.running() {
                 return;
+            }
+            // A joystick keeps its finger wherever it goes.
+            if w.joystick_holds(target, id) {
+                continue;
             }
             let finger = w.input.finger(id).copied();
             let on = match finger {
@@ -846,15 +937,21 @@ fn restore_scene_values(w: &mut World, id: NodeId, before: &NodeKind) {
         .registry
         .properties(class)
         .into_iter()
-        .filter(|p| p.name != "name" && p.name != "xy")
+        // `objects` is restored whole below (it may hold objects, not only names).
+        .filter(|p| p.name != "name" && p.name != "xy" && p.name != "objects" && !p.read_only)
         .filter_map(|p| {
             let v = before.get(p.name)?;
-            (v != p.default).then_some((p.name, v))
+            (v != *w.registry.default_of(class, p)).then_some((p.name, v))
         })
         .collect();
     if let Some(node) = w.tree.get_mut(id) {
         for (name, value) in restore {
             let _ = node.kind.set(name, value);
+        }
+        if let (NodeKind::Scroll(_, scene), NodeKind::Scroll(_, now)) = (before, &mut node.kind) {
+            if !scene.members.is_empty() {
+                now.members = scene.members.clone();
+            }
         }
     }
 }
@@ -885,6 +982,7 @@ impl FrameHooks for ScriptHooks {
         }
         let events = w.input.take_events();
         if events.is_empty() {
+            w.update_joysticks();
             self.check_slide_off(w);
             return;
         }
@@ -900,14 +998,21 @@ impl FrameHooks for ScriptHooks {
                     let names = names.get_or_insert_with(|| self.press_names(w));
                     self.finger_down(w, f, names);
                 }
-                InputEvent::Up(f) => self.finger_up(w, f),
-                InputEvent::Move(_) | InputEvent::Key(_) => {}
+                InputEvent::Up(f) => {
+                    // A joystick reads 0 again before its `released` runs.
+                    w.joystick_finger_up(f);
+                    w.scroll_finger_up(f);
+                    self.finger_up(w, f);
+                }
+                InputEvent::Move(f) => self.finger_move(w, f),
+                InputEvent::Key(_) => {}
             }
             self.run_input_callbacks(w, ev, &listeners);
             if matches!(ev, InputEvent::Key(k) if k == KEY_BACK) && self.running() {
                 self.run_back(w);
             }
         }
+        w.update_joysticks();
         self.check_slide_off(w);
     }
 
@@ -1010,12 +1115,14 @@ impl FrameHooks for ScriptHooks {
         }
         self.held.clear();
         self.on_objects.clear();
+        w.scroll.clear_fingers();
     }
 
     fn scene_started(&mut self, w: &mut World, entered: &[NodeId]) {
         self.held.clear();
         // Fingers still down from the last scene press nothing here until they lift.
         self.on_objects.clear();
+        w.scroll.clear_fingers();
         if !self.running() {
             return;
         }

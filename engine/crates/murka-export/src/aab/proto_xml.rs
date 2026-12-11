@@ -11,6 +11,7 @@
 
 use crate::axml::{self, ManifestInfo, ManifestPatch, attr};
 use crate::{ErrorKind, ExportError};
+use murka_i18n::t;
 
 // XmlNode
 const NODE_ELEMENT: u32 = 1;
@@ -390,9 +391,9 @@ fn set_int(a: &mut Message, shown: &str, value: u32) {
 fn broken(what: impl std::fmt::Display) -> ExportError {
     ExportError::new(
         ErrorKind::BrokenTemplate,
-        format!("the AAB kit is not usable: {what}"),
+        t!(ExportAabKitUnusableShort, reason = what.to_string()),
     )
-    .hint("hint: use the player-aab-kit.zip of the same MurkaEngine version (build it with ./gradlew :player:aabKit)")
+    .hint(t!(ExportAabKitHint))
 }
 
 /// Patches the kit's protobuf manifest like [`axml::patch_manifest`] patches the binary one:
@@ -406,10 +407,12 @@ pub fn patch_manifest(bytes: &[u8], patch: &ManifestPatch) -> Result<Vec<u8>, Ex
     if info.test_only {
         return Err(broken("it is test-only (android:testOnly)"));
     }
-    let orientation_name = match patch.orientation {
-        axml::SENSOR_LANDSCAPE => "sensorLandscape",
-        _ => "sensorPortrait",
-    };
+    let orientation_name = axml::orientation_name(patch.orientation).ok_or_else(|| {
+        ExportError::new(
+            ErrorKind::BadProject,
+            t!(ExportAabBadOrientation, value = patch.orientation),
+        )
+    })?;
     let version_code = patch.version_code.to_string();
     let (mut package, mut code, mut name, mut label, mut oriented) = (0, 0, 0, 0, 0);
     let patched = walk(

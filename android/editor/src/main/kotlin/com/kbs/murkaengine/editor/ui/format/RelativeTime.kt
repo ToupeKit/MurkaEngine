@@ -1,6 +1,8 @@
 package com.kbs.murkaengine.editor.ui.format
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.kbs.murkaengine.editor.R
 import java.text.DateFormat
@@ -10,8 +12,7 @@ import java.util.Locale
 /**
  * "Just now", "5 min ago", ... in the app's UI language, not the system's: the system
  * formatter (`DateUtils`) would mix a Ukrainian "5 хвилин тому" into the English UI.
- * The strings avoid plural forms, because Android picks plural quantities by the system
- * locale, which may not be the UI language.
+ * The counts are plurals; Android picks their forms by the app's language (per-app locales).
  */
 sealed interface RelativeTime {
     data object JustNow : RelativeTime
@@ -42,17 +43,17 @@ sealed interface RelativeTime {
     }
 }
 
-/** The locale of the UI strings (`ui_locale` in each values folder), for dates. */
+/** The locale of the UI strings (the app's language, not the system's), for dates. */
 @Composable
-fun uiLocale(): Locale = Locale.forLanguageTag(stringResource(R.string.ui_locale))
+fun uiLocale(): Locale = LocalConfiguration.current.locales[0]
 
 @Composable
 fun relativeTimeText(then: Long, now: Long = System.currentTimeMillis()): String =
     when (val t = RelativeTime.of(then, now)) {
         RelativeTime.JustNow -> stringResource(R.string.time_just_now)
-        is RelativeTime.Minutes -> stringResource(R.string.time_minutes_ago, t.n)
-        is RelativeTime.Hours -> stringResource(R.string.time_hours_ago, t.n)
+        is RelativeTime.Minutes -> pluralStringResource(R.plurals.time_minutes_ago, t.n.toInt(), t.n)
+        is RelativeTime.Hours -> pluralStringResource(R.plurals.time_hours_ago, t.n.toInt(), t.n)
         RelativeTime.Yesterday -> stringResource(R.string.time_yesterday)
-        is RelativeTime.Days -> stringResource(R.string.time_days_ago, t.n)
+        is RelativeTime.Days -> pluralStringResource(R.plurals.time_days_ago, t.n.toInt(), t.n)
         is RelativeTime.OnDate -> DateFormat.getDateInstance(DateFormat.MEDIUM, uiLocale()).format(Date(t.millis))
     }

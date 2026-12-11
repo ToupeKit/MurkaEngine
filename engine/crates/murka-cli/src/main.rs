@@ -22,6 +22,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use murka_core::{DirVfs, Game, GameConfig, check_project};
+use murka_i18n::t;
 use murka_lang::{
     FiberId, FiberOwner, FiberResult, MurkaError, SourceLoader, StdinInput, StdoutSink, Vm,
     VmConfig, render_diagnostics,
@@ -157,7 +158,10 @@ Usage:
                                0..100, default 50) and print the .mcol text, or write
                                it to a project path
   murka --version              print the version
-  murka --help                 print this help";
+  murka --help                 print this help
+  --lang en|ru|uk              (any command) the language of the engine's messages
+                               (errors, hints); default English, or the MURKA_LANG
+                               setting; an exported game keeps it";
 
 /// A parsed command line. Paths stay `PathBuf` because they come from the OS and may not be
 /// valid UTF-8.
@@ -233,21 +237,19 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
             args.next()
                 .and_then(|v| v.to_str())
                 .map(str::to_owned)
-                .ok_or_else(|| format!("'{name}' needs a value"))
+                .ok_or_else(|| t!(CliArgNeedsValue, name = name))
         };
         match arg.to_str() {
             Some("--headless") => o.headless = true,
             Some("--gles") => o.gles = true,
             Some("--no-vsync") => o.vsync = false,
             Some("--screenshot") => {
-                let path = args.next().ok_or("'--screenshot' needs a file name")?;
+                let path = args.next().ok_or_else(|| t!(CliArgScreenshotNeedsFile))?;
                 o.screenshot = Some(PathBuf::from(path));
             }
             Some("--size") => {
                 let v = value("--size")?;
-                o.size = Some(parse_size(&v).ok_or_else(|| {
-                    format!("'--size' needs WIDTHxHEIGHT in pixels (like 720x1280), got '{v}'")
-                })?);
+                o.size = Some(parse_size(&v).ok_or_else(|| t!(CliArgBadSize, got = &v))?);
             }
             Some("--snapshot") => o.snapshot = true,
             Some("--debug-physics") => o.debug_physics = true,
@@ -255,10 +257,7 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
             Some("--continue-on-error") => o.continue_on_error = true,
             Some("--frames") => {
                 let v = value("--frames")?;
-                o.frames = Some(
-                    v.parse()
-                        .map_err(|_| format!("'--frames' needs a whole number, got '{v}'"))?,
-                );
+                o.frames = Some(v.parse().map_err(|_| t!(CliArgBadFrames, got = &v))?);
             }
             Some("-h" | "--help") => return Ok(Command::Help),
             Some(flag @ ("--dt" | "--fixed-dt")) => {
@@ -267,51 +266,42 @@ fn parse_run_args(args: &[OsString]) -> Result<Command, String> {
                     .parse::<f64>()
                     .ok()
                     .filter(|d| d.is_finite())
-                    .ok_or_else(|| format!("'{flag}' needs a number of seconds, got '{v}'"))?;
+                    .ok_or_else(|| t!(CliArgBadSeconds, flag = flag, got = &v))?;
                 if dt <= 0.0 {
-                    return Err(format!(
-                        "'{flag}' must be more than 0 seconds, got '{v}' (a frame must move \
-                         time forward)"
-                    ));
+                    return Err(t!(CliArgSecondsPositive, flag = flag, got = &v));
                 }
                 o.dt = dt;
             }
             Some("--input") => {
-                let file = args.next().ok_or("'--input' needs a file")?;
+                let file = args.next().ok_or_else(|| t!(CliArgInputNeedsFile))?;
                 o.input = Some(PathBuf::from(file));
             }
             Some("--simulate-context-loss") => {
                 let v = value("--simulate-context-loss")?;
-                o.context_loss =
-                    Some(v.parse().ok().filter(|&n: &u64| n >= 1).ok_or_else(|| {
-                        format!(
-                            "'--simulate-context-loss' needs a frame number (1 or more), got \
-                             '{v}'"
-                        )
-                    })?);
+                o.context_loss = Some(
+                    v.parse()
+                        .ok()
+                        .filter(|&n: &u64| n >= 1)
+                        .ok_or_else(|| t!(CliArgBadFrameNumber, got = &v))?,
+                );
             }
             Some("--save-dir") => {
-                let dir = args.next().ok_or("'--save-dir' needs a directory")?;
+                let dir = args.next().ok_or_else(|| t!(CliArgSaveDirNeedsDir))?;
                 o.save_dir = Some(PathBuf::from(dir));
             }
-            Some(a) if a.starts_with("--") => return Err(format!("unknown option {arg:?}")),
+            Some(a) if a.starts_with("--") => {
+                return Err(t!(CliArgUnknownOption, arg = format!("{arg:?}")));
+            }
             _ if dir.is_none() => dir = Some(PathBuf::from(arg)),
-            _ => return Err(format!("unexpected argument {arg:?}")),
+            _ => return Err(t!(CliArgUnexpected, arg = format!("{arg:?}"))),
         }
     }
-    o.dir = dir.ok_or("'run' needs <game_dir>")?;
+    o.dir = dir.ok_or_else(|| t!(CliArgRunNeedsDir))?;
     if o.headless && o.screenshot.is_some() {
-        return Err(
-            "'--headless' runs without GL, so it cannot make a '--screenshot'; use one of them"
-                .to_owned(),
-        );
+        return Err(t!(CliArgHeadlessScreenshot));
     }
     if o.headless && o.context_loss.is_some() {
-        return Err(
-            "'--headless' runs without GL, so it has no GL context to lose; use \
-             '--simulate-context-loss' with '--screenshot' or a window"
-                .to_owned(),
-        );
+        return Err(t!(CliArgHeadlessContextLoss));
     }
     Ok(Command::Run(o))
 }
@@ -327,10 +317,10 @@ pub(crate) fn parse_size(text: &str) -> Option<(u32, u32)> {
 /// Parses the arguments after the program name. Hand-written on purpose (no `clap`, §14).
 fn parse_args(args: &[OsString]) -> Result<Command, String> {
     let Some(first) = args.first() else {
-        return Err("missing command".to_owned());
+        return Err(t!(CliArgMissingCommand));
     };
     let Some(first) = first.to_str() else {
-        return Err(format!("unknown command {first:?}"));
+        return Err(t!(CliArgUnknownCommand, command = format!("{first:?}")));
     };
     let (make, what): (fn(PathBuf) -> Command, &str) = match first {
         "-h" | "--help" | "help" => return expect_no_more(args, Command::Help),
@@ -346,12 +336,12 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
         "collision" => {
             return collision::parse_collision_args(&args[1..]).map(Command::Collision);
         }
-        other => return Err(format!("unknown command '{other}'")),
+        other => return Err(t!(CliArgUnknownCommand, command = format!("'{other}'"))),
     };
     match &args[1..] {
         [path] => Ok(make(PathBuf::from(path))),
-        [] => Err(format!("'{first}' needs {what}")),
-        [_, extra, ..] => Err(format!("unexpected argument {extra:?}")),
+        [] => Err(t!(CliArgCommandNeeds, command = first, what = what)),
+        [_, extra, ..] => Err(t!(CliArgUnexpected, arg = format!("{extra:?}"))),
     }
 }
 
@@ -365,16 +355,16 @@ fn parse_script_args(args: &[OsString]) -> Result<Command, String> {
         if arg.to_str() == Some("--no-timeout") {
             timeout = false;
         } else if arg.to_str() == Some("--root") {
-            let dir = args.next().ok_or("'--root' needs a directory")?;
+            let dir = args.next().ok_or_else(|| t!(CliArgRootNeedsDir))?;
             if root.replace(PathBuf::from(dir)).is_some() {
-                return Err("'--root' is given twice".to_owned());
+                return Err(t!(CliArgRootTwice));
             }
         } else if arg.to_str().is_some_and(|a| a.starts_with("--")) {
-            return Err(format!("unknown option {arg:?}"));
+            return Err(t!(CliArgUnknownOption, arg = format!("{arg:?}")));
         } else if path.is_none() {
             path = Some(PathBuf::from(arg));
         } else {
-            return Err(format!("unexpected argument {arg:?}"));
+            return Err(t!(CliArgUnexpected, arg = format!("{arg:?}")));
         }
     }
     match path {
@@ -383,14 +373,14 @@ fn parse_script_args(args: &[OsString]) -> Result<Command, String> {
             timeout,
             root,
         }),
-        None => Err("'script' needs <file.murka>".to_owned()),
+        None => Err(t!(CliArgScriptNeedsFile)),
     }
 }
 
 fn expect_no_more(args: &[OsString], command: Command) -> Result<Command, String> {
     match args.get(1) {
         None => Ok(command),
-        Some(extra) => Err(format!("unexpected argument {extra:?}")),
+        Some(extra) => Err(t!(CliArgUnexpected, arg = format!("{extra:?}"))),
     }
 }
 
@@ -466,18 +456,15 @@ impl SourceLoader for DirLoader {
         };
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         if !real.starts_with(&root) {
-            return Err(format!(
-                "the file is outside the project folder (it resolves to {})",
-                real.display()
+            return Err(t!(
+                CliScriptOutsideProject,
+                path = real.display().to_string()
             ));
         }
         // Check the size first so a huge file is never read into memory.
         let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
         if size > self.max_bytes {
-            return Err(format!(
-                "source file is too large ({size} bytes; the limit is {})",
-                self.max_bytes
-            ));
+            return Err(t!(CliScriptTooLarge, size = size, limit = self.max_bytes));
         }
         std::fs::read_to_string(&file).map_err(|e| e.to_string())
     }
@@ -511,7 +498,7 @@ fn project_entry(path: &Path, root: Option<&Path>) -> Result<(PathBuf, String), 
         None => {
             let name = path
                 .file_name()
-                .ok_or_else(|| format!("{}: not a file", path.display()))?;
+                .ok_or_else(|| t!(CliScriptNotAFile, path = path.display().to_string()))?;
             let parent = path.parent().unwrap_or(Path::new("")).to_path_buf();
             (parent, PathBuf::from(name))
         }
@@ -524,10 +511,10 @@ fn project_entry(path: &Path, root: Option<&Path>) -> Result<(PathBuf, String), 
             let relative = file
                 .strip_prefix(canonical(root)?)
                 .map_err(|_| {
-                    format!(
-                        "{} is not inside the project folder {}",
-                        path.display(),
-                        root.display()
+                    t!(
+                        CliScriptNotInside,
+                        path = path.display().to_string(),
+                        root = root.display().to_string()
                     )
                 })?
                 .to_path_buf();
@@ -539,7 +526,7 @@ fn project_entry(path: &Path, root: Option<&Path>) -> Result<(PathBuf, String), 
         let part = part
             .as_os_str()
             .to_str()
-            .ok_or_else(|| format!("script path is not valid UTF-8: {}", relative.display()))?;
+            .ok_or_else(|| t!(CliScriptNotUtf8, path = relative.display().to_string()))?;
         parts.push(part);
     }
     Ok((root, parts.join("/")))
@@ -812,12 +799,15 @@ fn run_screenshot(o: &RunOptions, out: &Path) -> ExitCode {
     let offscreen = match gpu::Offscreen::new(api, width, height) {
         Ok(offscreen) => offscreen,
         Err(e) => {
-            eprintln!("murka: no {} for --screenshot: {e}", api.name());
+            eprintln!(
+                "murka: {}",
+                t!(CliRunNoGl, api = api.name(), error = e.to_string())
+            );
             return ExitCode::from(EXIT_NO_GL);
         }
     };
     if let Err(e) = player.surface_created(offscreen.gl()) {
-        eprintln!("murka: cannot set up the renderer: {e}");
+        eprintln!("murka: {}", t!(CliRunRendererSetup, error = e.to_string()));
         return ExitCode::from(EXIT_NO_GL);
     }
     player.surface_changed(offscreen.width, offscreen.height);
@@ -840,10 +830,13 @@ fn run_screenshot(o: &RunOptions, out: &Path) -> ExitCode {
             // Drawn first, so every texture is on the GPU when the context is "lost".
             player.render();
             if let Err(e) = player.simulate_context_loss(offscreen.gl()) {
-                eprintln!("murka: cannot set up the renderer again: {e}");
+                eprintln!(
+                    "murka: {}",
+                    t!(CliRunRendererSetupAgain, error = e.to_string())
+                );
                 return ExitCode::FAILURE;
             }
-            eprintln!("murka: simulated a lost GL context after frame {frame}");
+            eprintln!("murka: {}", t!(CliRunContextLoss, frame = frame));
             print_player_log(&mut player);
         }
     }
@@ -854,7 +847,14 @@ fn run_screenshot(o: &RunOptions, out: &Path) -> ExitCode {
     player.shutdown();
     drop(offscreen);
     if let Err(e) = write_png(out, width, height, &pixels) {
-        eprintln!("murka: cannot write {}: {e}", out.display());
+        eprintln!(
+            "murka: {}",
+            t!(
+                CliRunCannotWrite,
+                path = out.display().to_string(),
+                error = e
+            )
+        );
         return ExitCode::FAILURE;
     }
     if let Err(message) = player.game_mut().flush_saves() {
@@ -870,7 +870,7 @@ fn run_screenshot(o: &RunOptions, out: &Path) -> ExitCode {
 /// Writes RGBA8 rows (from the top) as a PNG file.
 pub(crate) fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
     if pixels.len() != (width as usize) * (height as usize) * 4 {
-        return Err("no picture was rendered".to_owned());
+        return Err(t!(CliRunNoPicture));
     }
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
@@ -922,7 +922,7 @@ fn run_headless(o: &RunOptions) -> ExitCode {
         None => game.error_count() > 0,
     };
     if o.snapshot {
-        println!("--- DrawList after {frames} frames ---");
+        println!("{}", t!(CliRunSnapshotTitle, frames = frames));
         print!("{}", game.snapshot());
     }
     if failed {
@@ -953,18 +953,67 @@ pub(crate) fn check_game_ok(dir: &Path) -> bool {
     let report = check_project(Box::new(vfs));
     eprint!("{}", report.text);
     println!(
-        "{}: {} script(s), {} scene(s): {} error(s), {} warning(s)",
-        dir.display(),
-        report.scripts,
-        report.scenes,
-        report.errors,
-        report.warnings
+        "{}",
+        t!(
+            CliCheckSummary,
+            dir = dir.display().to_string(),
+            scripts = report.scripts,
+            scenes = report.scenes,
+            errors = report.errors,
+            warnings = report.warnings
+        )
     );
     report.errors == 0
 }
 
+/// Takes the global `--lang CODE` / `--lang=CODE` out of `args` (it may stand anywhere);
+/// without it the `MURKA_LANG` setting decides, else English (docs/m15.1.md §10.2, answer
+/// 100a).
+fn take_lang(args: &mut Vec<OsString>, env: Option<OsString>) -> Result<murka_i18n::Lang, String> {
+    let parse = |code: &OsString, from: &str| {
+        code.to_str()
+            .and_then(murka_i18n::Lang::from_code)
+            .ok_or_else(|| {
+                t!(
+                    CliArgUnknownLanguage,
+                    from = from,
+                    code = format!("{code:?}")
+                )
+            })
+    };
+    let mut chosen = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].to_str().unwrap_or("");
+        if arg == "--lang" {
+            let Some(code) = args.get(i + 1).cloned() else {
+                return Err(t!(CliArgLangNeedsCode));
+            };
+            chosen = Some(parse(&code, "--lang")?);
+            args.drain(i..i + 2);
+        } else if let Some(code) = arg.strip_prefix("--lang=") {
+            chosen = Some(parse(&OsString::from(code), "--lang")?);
+            args.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    match (chosen, env) {
+        (Some(lang), _) => Ok(lang),
+        (None, Some(code)) if !code.is_empty() => parse(&code, "MURKA_LANG"),
+        (None, _) => Ok(murka_i18n::Lang::En),
+    }
+}
+
 fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match take_lang(&mut args, std::env::var_os("MURKA_LANG")) {
+        Ok(lang) => murka_i18n::set_lang(lang),
+        Err(message) => {
+            eprintln!("murka: {message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    }
     match parse_args(&args) {
         Ok(Command::Help) => {
             println!("murka {VERSION}\n\n{USAGE}");
@@ -1002,6 +1051,26 @@ mod tests {
     fn parse(args: &[&str]) -> Result<Command, String> {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         parse_args(&args)
+    }
+
+    #[test]
+    fn the_language_option_is_taken_out_anywhere() {
+        use murka_i18n::Lang;
+        let os = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        let mut args = os(&["run", "--lang", "ru", "--headless", "game"]);
+        assert_eq!(take_lang(&mut args, None), Ok(Lang::Ru));
+        assert_eq!(args, os(&["run", "--headless", "game"]));
+        let mut args = os(&["check", "game", "--lang=uk"]);
+        assert_eq!(take_lang(&mut args, Some("ru".into())), Ok(Lang::Uk));
+        assert_eq!(args, os(&["check", "game"]));
+        // MURKA_LANG without the option; English without both.
+        let mut args = os(&["check", "game"]);
+        assert_eq!(take_lang(&mut args, Some("uk_UA".into())), Ok(Lang::Uk));
+        assert_eq!(take_lang(&mut args, Some("".into())), Ok(Lang::En));
+        assert_eq!(take_lang(&mut args, None), Ok(Lang::En));
+        assert!(take_lang(&mut os(&["check", "--lang", "de", "g"]), None).is_err());
+        assert!(take_lang(&mut os(&["check", "g", "--lang"]), None).is_err());
+        assert!(take_lang(&mut os(&["check", "g"]), Some("fr".into())).is_err());
     }
 
     #[test]

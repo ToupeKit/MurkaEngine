@@ -14,6 +14,7 @@
 //! Each entry point catches panics and turns them, like `Err` results, into a Java
 //! `RuntimeException` (release builds keep `panic = "unwind"` for this).
 
+use murka_i18n::t;
 use std::ffi::{CString, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -293,7 +294,7 @@ unsafe fn open_player(
         let default_font = match read_default_font(&assets) {
             Ok(font) => DefaultFont::Data(font),
             Err(e) => {
-                warn(format!("warning: {e}; texts are not drawn"));
+                warn(format!("warning: {}", t!(CliPlayerNoText, error = e)));
                 DefaultFont::None
             }
         };
@@ -312,6 +313,11 @@ unsafe fn open_player(
                     crate::VERSION,
                     vfs.index().len()
                 ));
+                // An exported game shows the engine's messages in the editor's language at
+                // export time (docs/m15.1.md §10.2, answer 99c), before any script compiles.
+                if let Some(lang) = vfs.index().lang() {
+                    murka_i18n::set_lang(lang);
+                }
                 Box::new(vfs) as Box<dyn Vfs>
             }),
             GameSource::Folder(dir) => DirVfs::new(&dir)
@@ -323,7 +329,13 @@ unsafe fn open_player(
                     ));
                     Box::new(vfs) as Box<dyn Vfs>
                 })
-                .map_err(|e| format!("cannot open the project folder {}: {e}", dir.display())),
+                .map_err(|e| {
+                    t!(
+                        CliPlayerCannotOpenProject,
+                        path = dir.display().to_string(),
+                        error = e.to_string()
+                    )
+                }),
         };
         let output = Box::new(GameOutput::new(run_log.clone()));
         let opened = vfs.and_then(|vfs| Host::open(vfs, config, output));
@@ -336,7 +348,7 @@ unsafe fn open_player(
                         Ok(output) => Some(output),
                         Err(failed) => {
                             let (e, mixer) = *failed;
-                            warn(format!("warning: no sound: {e}; the game runs without it"));
+                            warn(format!("warning: {}", t!(CliAudioNoSound, reason = e)));
                             if let Some(mixer) = mixer {
                                 host.return_mixer(mixer);
                             }
@@ -749,6 +761,28 @@ extern "system" fn export_cancel(env: *mut JNIEnv, _class: jclass, handle: jlong
     }
 }
 
+/// `setLanguage(code)`: the language of the engine's messages in this process (`en`, `ru`,
+/// `uk`; anything else is English), docs/m15.1.md §10.2. The editor calls it at start and
+/// after a language change; the player before the game loads (editor runs pass the editor's
+/// language). Any thread.
+extern "system" fn set_language(env: *mut JNIEnv, _class: jclass, code: jstring) {
+    // SAFETY: the JVM passes a valid env and live references for the duration of the call.
+    unsafe {
+        guard(env, "setLanguage", || {
+            let code = string(env, code);
+            murka_i18n::set_lang(murka_i18n::Lang::from_code(&code).unwrap_or_default());
+            Ok(())
+        })
+    }
+}
+
+/// `language(): String`: the code of the process language of the engine's messages (the one
+/// an exported game took from its `game.index`, for the player's error screen). Any thread.
+extern "system" fn language(env: *mut JNIEnv, _class: jclass) -> jstring {
+    // SAFETY: the JVM passes a valid env for the duration of the call.
+    unsafe { new_string(env, murka_i18n::lang().code()) }
+}
+
 /// `exportClose(h)`: frees the handle (after `exportRun` returned); invalid afterwards.
 extern "system" fn export_close(env: *mut JNIEnv, _class: jclass, handle: jlong) {
     // SAFETY: valid env; `handle` came from `exportCreate`, no call uses it any more and the
@@ -1055,7 +1089,8 @@ extern "system" fn preview_destroy(env: *mut JNIEnv, _class: jclass, handle: jlo
     }
 }
 
-/// `orientation(h): Int`: 0 portrait, 1 landscape.
+/// `orientation(h): Int`: the project's orientation the activity applies: 0 portrait,
+/// 1 landscape, 2 auto (follows the phone, `fullUser`).
 extern "system" fn orientation(env: *mut JNIEnv, _class: jclass, handle: jlong) -> jint {
     // SAFETY: valid env; handle contract of `player`.
     unsafe {
@@ -1063,6 +1098,7 @@ extern "system" fn orientation(env: *mut JNIEnv, _class: jclass, handle: jlong) 
             Ok(match player(handle)?.host.orientation() {
                 Orientation::Portrait => 0,
                 Orientation::Landscape => 1,
+                Orientation::Auto => 2,
             })
         })
     }
@@ -1396,6 +1432,12 @@ fn natives() -> Vec<JNINativeMethod> {
             c"(Ljava/lang/String;[C)Ljava/lang/String;",
             keystore_inspect as *mut c_void,
         ),
+        method(
+            c"setLanguage",
+            c"(Ljava/lang/String;)V",
+            set_language as *mut c_void,
+        ),
+        method(c"language", c"()Ljava/lang/String;", language as *mut c_void),
         method(
             c"keystoreCreate",
             c"(Ljava/lang/String;[CLjava/lang/String;Ljava/lang/String;I)Ljava/lang/String;",

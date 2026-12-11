@@ -1,6 +1,7 @@
 //! Walking the syntax tree: every expression of a block with where it is (top level or
 //! inside a function, class, `if`, ...).
 
+use murka_i18n::t;
 use murka_lang::ast::{
     Block, ClassMember, Expr, ExprKind, FStringPart, Function, MapKey, Stmt, StmtKind,
 };
@@ -200,7 +201,7 @@ fn walk_children<'a>(
             }
         }
         ExprKind::Func(func) => {
-            let what = inside.unwrap_or("a function").to_owned();
+            let what = inside.map_or_else(|| t!(SceneHiddenAFunction), str::to_owned);
             walk_function(func, &what, f);
         }
         ExprKind::Nil

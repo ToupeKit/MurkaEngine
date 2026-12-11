@@ -8,6 +8,8 @@
 //! lexer, with a stack of modes: brackets push "skip newlines", and a block (for example the
 //! body of a function literal passed as an argument) pushes "newlines matter" again.
 
+use murka_i18n::t;
+
 use crate::ast::*;
 use crate::diagnostic::{Diagnostic, MAX_ERRORS, cap_errors};
 use crate::lexer::tokenize_full;
@@ -18,9 +20,27 @@ use crate::token::{FStringPiece, Token, TokenKind, keyword_text};
 /// except that errors about the block structure (a missing or stray `end`) come after the
 /// others: they are usually caused by an earlier mistake (`docs/murkapl.md` §22.1).
 pub fn parse(source: SourceId, text: &str) -> Result<Module, Vec<Diagnostic>> {
+    parse_with_aliases(source, text, &[])
+}
+
+/// [`parse`] with module aliases (`HostInfo::module_aliases`): a bare name written in an
+/// expression (`Camera.zoom`) is read as the module it is another spelling of (`camera`).
+/// Types (`is Camera`, `extends Camera`, `var c: Camera`) are not expressions, so they keep
+/// their class meaning. A file that declares the alias name itself (`class Camera`,
+/// `var Camera`, `func Camera`) keeps its own meaning for it.
+pub fn parse_with_aliases(
+    source: SourceId,
+    text: &str,
+    aliases: &[(String, String)],
+) -> Result<Module, Vec<Diagnostic>> {
     let lexed = tokenize_full(source, text);
     let mut diagnostics = lexed.diagnostics;
     let mut parser = Parser::new(source, lexed.tokens);
+    parser.aliases = aliases
+        .iter()
+        .filter(|(alias, _)| !parser.declares(alias))
+        .cloned()
+        .collect();
     parser.aborted = lexed.aborted;
     let body = parser.parse_module_body();
     let lexer_errors: Vec<(u32, u32)> = diagnostics
@@ -58,17 +78,8 @@ const VARIABLE_WORDS: &[&str] = &[
     "char", "long",
 ];
 
-/// Words other languages use to declare a function (`def f():`, `function f()`).
-const FUNCTION_WORDS: &[&str] = &[
-    "def",
-    "function",
-    "fn",
-    "fun",
-    "sub",
-    "proc",
-    "procedure",
-    "void",
-];
+/// Words other languages use to declare a function (`def f():`, `fn f()`).
+const FUNCTION_WORDS: &[&str] = &["def", "fn", "fun", "sub", "proc", "procedure", "void"];
 
 /// Marker: the error was already recorded as a diagnostic.
 struct ParseError;
@@ -93,6 +104,8 @@ struct Parser {
     cascades: Vec<usize>,
     /// How many `if` statements we are in (`elseif` is then a misspelled `elif`).
     in_if: u32,
+    /// Names read as another name in expressions: (alias, target), see [`parse_with_aliases`].
+    aliases: Vec<(String, String)>,
 }
 
 /// Tokens that end a block.
@@ -129,7 +142,18 @@ impl Parser {
             diagnostics: Vec::new(),
             cascades: Vec::new(),
             in_if: 0,
+            aliases: Vec::new(),
         }
+    }
+
+    /// Does the file declare `name` itself (`class X`, `var X`, `global X`, `func X`)?
+    fn declares(&self, name: &str) -> bool {
+        self.tokens.windows(2).any(|w| {
+            matches!(
+                w[0].kind,
+                TokenKind::Class | TokenKind::Var | TokenKind::Global | TokenKind::Func
+            ) && matches!(&w[1].kind, TokenKind::Ident(n) if n == name)
+        })
     }
 
     // ---- token access -----------------------------------------------------------------------
@@ -235,9 +259,7 @@ impl Parser {
     /// the whole parse (the unwinding levels add no follow-up errors).
     fn enter(&mut self) -> PResult<()> {
         if self.depth >= MAX_NESTING {
-            let error = self.error_here(format!(
-                "expression or block is nested too deeply (limit {MAX_NESTING})"
-            ));
+            let error = self.error_here(t!(LangLexNestedTooDeeply, limit = MAX_NESTING));
             self.aborted = true;
             return Err(error);
         }
@@ -257,37 +279,76 @@ impl Parser {
         result
     }
 
+    /// How a token is named in "found ..." messages: `function` lexes as `func` (a
+    /// synonym), but the user wrote `function`, so say that.
+    fn found_text(kind: &TokenKind, span: Span) -> String {
+        if *kind == TokenKind::Func && span.line == span.end_line && span.end_col - span.col == 8 {
+            "'function'".to_owned()
+        } else {
+            kind.to_string()
+        }
+    }
+
     fn error_here(&mut self, message: impl Into<String>) -> ParseError {
         let span = self.peek_span();
         self.error(span, message)
     }
 
-    fn expect(&mut self, kind: &TokenKind, context: &str) -> PResult<Span> {
+    fn expect(&mut self, kind: &TokenKind, context: impl FnOnce() -> String) -> PResult<Span> {
         if self.check(kind) {
             Ok(self.advance().span)
         } else {
-            let found = self.peek().clone();
-            let message = format!("expected {kind} {context}, found {found}");
+            let span = self.peek_span();
+            let found = Self::found_text(self.peek(), span);
+            let message = t!(
+                LangParseExpectedCtx,
+                kind = kind.to_string(),
+                context = context(),
+                found = found
+            );
             Err(self.error_here(message))
         }
     }
 
-    fn expect_ident(&mut self, context: &str) -> PResult<Ident> {
+    fn expect_ident(&mut self, context: impl FnOnce() -> String) -> PResult<Ident> {
         if let TokenKind::Ident(name) = self.peek() {
             let name = name.clone();
             let span = self.advance().span;
             Ok(Ident { name, span })
         } else {
             let found = self.peek().clone();
-            let message = format!("expected a name {context}, found {found}");
+            let message = t!(
+                LangParseExpectedName,
+                context = context(),
+                found = Self::found_text(&found, self.peek_span())
+            );
+            // `function` lexes as `func` (a synonym); say so when it is used as a name.
+            let span = self.peek_span();
+            if found == TokenKind::Func
+                && span.line == span.end_line
+                && span.end_col - span.col == 8
+            {
+                return Err(self.error_hints(
+                    span,
+                    t!(LangParseFunctionKeyword),
+                    vec![format!("note: {}", t!(LangParseFunctionKeywordNote))],
+                ));
+            }
             Err(self.error_here(message))
         }
     }
 
     /// A member name after `.`: a name or any keyword (`create.class`, engine-api.md §20 L9).
-    fn expect_member_name(&mut self, context: &str) -> PResult<Ident> {
+    fn expect_member_name(&mut self, context: impl FnOnce() -> String) -> PResult<Ident> {
         if let Some(word) = keyword_text(self.peek()) {
             let span = self.advance().span;
+            // `function` lexes as `func` (a synonym), but as a member name it keeps its spelling.
+            let word =
+                if word == "func" && span.line == span.end_line && span.end_col - span.col == 8 {
+                    "function"
+                } else {
+                    word
+                };
             return Ok(Ident {
                 name: word.to_owned(),
                 span,
@@ -317,7 +378,7 @@ impl Parser {
             let token = self.advance();
             self.cascade_error(
                 token.span,
-                format!("unexpected {} (nothing to close here)", token.kind),
+                t!(LangParseNothingToClose, token = token.kind.to_string()),
                 hints,
             );
         }
@@ -346,9 +407,7 @@ impl Parser {
                         if !matches!(next, TokenKind::Newline | TokenKind::Semicolon)
                             && !is_block_end(&next)
                         {
-                            p.error_here(format!(
-                                "expected a new line or ';' after the statement, found {next}"
-                            ));
+                            p.error_here(t!(LangParseExpectedNewline, found = next.to_string()));
                             p.synchronize();
                         }
                     }
@@ -377,7 +436,7 @@ impl Parser {
         let span = self.peek_span();
         self.error_hints(
             span,
-            format!("use 'elif' instead of '{word}'"),
+            t!(LangParseUseElif, word = word.as_str()),
             vec!["example: elif score > 5 then".to_owned()],
         );
         self.tokens[self.pos].kind = TokenKind::Elif;
@@ -424,7 +483,12 @@ impl Parser {
             }
             let hints = self.stray_hints();
             let span = self.advance().span;
-            self.cascade_error(span, format!("unexpected {kind} inside '{opener}'"), hints);
+            let message = t!(
+                LangParseUnexpectedInside,
+                token = kind.to_string(),
+                opener = opener
+            );
+            self.cascade_error(span, message, hints);
         }
         self.nesting -= 1;
         body
@@ -439,9 +503,9 @@ impl Parser {
         }
         let mut hints = Vec::new();
         if kind == TokenKind::Else && self.peek_second() == &TokenKind::If {
-            hints.push("note: use 'elif' instead of 'else if'".to_owned());
+            hints.push(format!("note: {}", t!(LangParseElseIfNote)));
         }
-        hints.push("note: 'elif' and 'else' belong to an 'if' and come before its 'end'".into());
+        hints.push(format!("note: {}", t!(LangParseElifElseNote)));
         hints.extend(
             [
                 "example:",
@@ -459,9 +523,10 @@ impl Parser {
         if self.check(&TokenKind::End) {
             return Ok(self.advance().span);
         }
-        let message = format!(
-            "this '{opener}' has no matching 'end' (found {} instead)",
-            self.peek().clone()
+        let message = t!(
+            LangParseNoMatchingEnd,
+            opener = opener,
+            found = self.peek().to_string()
         );
         self.cascade_error(opener_span, message, end_example(opener));
         Err(ParseError)
@@ -519,7 +584,7 @@ impl Parser {
         })
     }
 
-    /// `def f()`, `function f()`, `let x = 1`, `int x = 1`: a declaration written the way
+    /// `def f()`, `fn f()`, `let x = 1`, `int x = 1`: a declaration written the way
     /// another language does it.
     fn at_declaration_habit(&mut self, word: &str) -> bool {
         let second_is_name = matches!(self.peek_second(), TokenKind::Ident(_));
@@ -546,7 +611,7 @@ impl Parser {
             };
             self.error_hints(
                 span,
-                format!("MurkaPL declares functions with 'func', not '{word}'"),
+                t!(LangParseHabitFunc, word = word),
                 vec![
                     "example:".to_owned(),
                     "  func jump(height)".to_owned(),
@@ -568,15 +633,12 @@ impl Parser {
                 _ => "int",
             };
             (
-                format!(
-                    "MurkaPL declares variables with 'var': write var name: {ty} = value \
-                     (or just var name = value)"
-                ),
+                t!(LangParseHabitVarTyped, ty = ty),
                 format!("example: var lives: {ty} = 3"),
             )
         } else {
             (
-                format!("MurkaPL declares variables with 'var', not '{word}'"),
+                t!(LangParseHabitVar, word = word),
                 "example: var lives = 3".to_owned(),
             )
         };
@@ -587,7 +649,7 @@ impl Parser {
     #[inline(never)]
     fn parse_var(&mut self) -> PResult<StmtKind> {
         self.advance();
-        let name = self.expect_ident("after 'var'")?;
+        let name = self.expect_ident(|| t!(LangCtxAfter, word = "var"))?;
         let ty = self.parse_optional_type()?;
         let value = if self.eat(&TokenKind::Assign) {
             Some(self.parse_packed_value()?)
@@ -617,19 +679,18 @@ impl Parser {
         self.advance();
         self.require_top_level("global", start)?;
         let is_const = self.eat(&TokenKind::Const);
-        let name = self.expect_ident(if is_const {
-            "after 'global const'"
-        } else {
-            "after 'global'"
+        let name = self.expect_ident(|| {
+            if is_const {
+                t!(LangCtxAfter, word = "global const")
+            } else {
+                t!(LangCtxAfter, word = "global")
+            }
         })?;
         let ty = self.parse_optional_type()?;
         let value = if self.eat(&TokenKind::Assign) {
             Some(self.parse_packed_value()?)
         } else if is_const {
-            return Err(self.error_here(format!(
-                "a global constant needs a value: global const {} = ...",
-                name.name
-            )));
+            return Err(self.error_here(t!(LangParseGlobalConstValue, name = name.name.as_str())));
         } else {
             None
         };
@@ -644,13 +705,10 @@ impl Parser {
     #[inline(never)]
     fn parse_const(&mut self) -> PResult<StmtKind> {
         self.advance();
-        let name = self.expect_ident("after 'const'")?;
+        let name = self.expect_ident(|| t!(LangCtxAfter, word = "const"))?;
         let ty = self.parse_optional_type()?;
         if !self.eat(&TokenKind::Assign) {
-            return Err(self.error_here(format!(
-                "a constant needs a value: const {} = ...",
-                name.name
-            )));
+            return Err(self.error_here(t!(LangParseConstValue, name = name.name.as_str())));
         }
         let value = self.parse_packed_value()?;
         Ok(StmtKind::Const { name, ty, value })
@@ -659,17 +717,14 @@ impl Parser {
     #[inline(never)]
     fn parse_func_declaration(&mut self, start: Span) -> PResult<StmtKind> {
         self.advance();
-        let name = self.expect_ident("after 'func'")?;
+        let name = self.expect_ident(|| t!(LangCtxAfter, word = "func"))?;
         if self.at_handler() {
             // Checked first but reported after the body is parsed, so the handler's `end`
             // is not mistaken for the end of the enclosing block.
             let misplaced = self.nesting > 0;
             let handler = self.parse_handler_rest(start, name)?;
             if misplaced {
-                return Err(self.error(
-                    start,
-                    "event handlers are only allowed at the top level of a file or in a class",
-                ));
+                return Err(self.error(start, t!(LangParseHandlerMisplaced)));
             }
             return Ok(StmtKind::Handler(handler));
         }
@@ -696,15 +751,12 @@ impl Parser {
         // confuse the enclosing block.
         let mut failed = false;
         let by_class = if self.eat(&TokenKind::Dot) {
-            match self.expect_member_name("after '.'") {
+            match self.expect_member_name(|| t!(LangCtxAfter, word = ".")) {
                 Ok(member) if member.name == "class" => {}
                 Ok(member) => {
                     self.error(
                         member.span,
-                        format!(
-                            "expected 'class' after '{}.' (write func {}.class(\"Name\"))",
-                            event.name, event.name
-                        ),
+                        t!(LangParseHandlerClass, event = event.name.as_str()),
                     );
                     failed = true;
                 }
@@ -744,7 +796,7 @@ impl Parser {
 
     /// `("A", "B")` of an event handler.
     fn parse_handler_filters(&mut self, event: &Ident) -> PResult<Vec<(String, Span)>> {
-        self.expect(&TokenKind::LParen, "after the event name")?;
+        self.expect(&TokenKind::LParen, || t!(LangCtxEventName))?;
         self.with_newline_mode(true, |p| {
             let mut filters = Vec::new();
             while !p.check(&TokenKind::RParen) {
@@ -754,16 +806,17 @@ impl Parser {
                     filters.push((text, span));
                 } else {
                     let found = p.peek().clone();
-                    return Err(p.error_here(format!(
-                        "an event handler takes names in quotes: func {}(\"Name\"), found {found}",
-                        event.name
+                    return Err(p.error_here(t!(
+                        LangParseHandlerNames,
+                        event = event.name.as_str(),
+                        found = found.to_string()
                     )));
                 }
                 if !p.eat(&TokenKind::Comma) {
                     break;
                 }
             }
-            p.expect(&TokenKind::RParen, "to close the event handler's names")?;
+            p.expect(&TokenKind::RParen, || t!(LangCtxCloseEventNames))?;
             Ok(filters)
         })
     }
@@ -814,7 +867,11 @@ impl Parser {
                 );
                 self.error_hints(
                     span,
-                    format!("use {keyword} instead of ':' after {what}; the block ends with 'end'"),
+                    t!(
+                        LangParseHeaderColon,
+                        keyword = keyword.to_string(),
+                        what = header_phrase(what)
+                    ),
                     hints,
                 );
                 return cond;
@@ -823,13 +880,18 @@ impl Parser {
                 // `if lives = 0 then`: `=` stores, `==` compares.
                 self.error_hints(
                     span,
-                    format!("'=' stores a value; use '==' to compare in {what}"),
+                    t!(LangParseHeaderAssign, what = header_phrase(what)),
                     vec![format!("example: {}", header_example(what, true))],
                 );
             } else {
                 self.error_hints(
                     span,
-                    format!("expected {keyword} after {what}, found {found}"),
+                    t!(
+                        LangParseHeaderExpected,
+                        keyword = keyword.to_string(),
+                        what = header_phrase(what),
+                        found = found.to_string()
+                    ),
                     vec![format!("example: {}", header_example(what, false))],
                 );
             }
@@ -869,7 +931,7 @@ impl Parser {
                 self.advance();
                 self.error_hints(
                     span,
-                    "use 'elif' instead of 'else if'",
+                    t!(LangParseUseElif, word = "else if"),
                     vec!["example: elif score > 5 then".to_owned()],
                 );
                 else_ifs += 1;
@@ -887,7 +949,7 @@ impl Parser {
                     // `else:` (Python).
                     let span = self.advance().span;
                     if !self.error_on_line(span.line) {
-                        self.error(span, "no ':' after 'else': the block ends with 'end'");
+                        self.error(span, t!(LangParseElseColon));
                     }
                 }
                 else_body = Some(self.parse_body("else", &[TokenKind::End]));
@@ -924,11 +986,11 @@ impl Parser {
     #[inline(never)]
     fn parse_for(&mut self, start: Span) -> PResult<StmtKind> {
         self.advance();
-        let mut vars = vec![self.expect_ident("after 'for'")?];
+        let mut vars = vec![self.expect_ident(|| t!(LangCtxAfter, word = "for"))?];
         if self.eat(&TokenKind::Comma) {
-            vars.push(self.expect_ident("after ','")?);
+            vars.push(self.expect_ident(|| t!(LangCtxAfter, word = ","))?);
         }
-        self.expect(&TokenKind::In, "after the loop variables")?;
+        self.expect(&TokenKind::In, || t!(LangCtxLoopVars))?;
         let iterable = self.parse_header_expr(&TokenKind::Do, "the 'for' header");
         let body = self.parse_body("for", &[TokenKind::End]);
         self.expect_end("for", start)?;
@@ -947,7 +1009,7 @@ impl Parser {
         let mut catch = None;
         if self.eat(&TokenKind::Catch) {
             let name = if let TokenKind::Ident(_) = self.peek() {
-                Some(self.expect_ident("after 'catch'")?)
+                Some(self.expect_ident(|| t!(LangCtxAfter, word = "catch"))?)
             } else {
                 None
             };
@@ -961,7 +1023,7 @@ impl Parser {
         };
         self.expect_end("try", start)?;
         if catch.is_none() && finally.is_none() {
-            return Err(self.error(start, "'try' needs a 'catch' or a 'finally' block"));
+            return Err(self.error(start, t!(LangParseTryNeeds)));
         }
         Ok(StmtKind::Try {
             body,
@@ -972,10 +1034,7 @@ impl Parser {
 
     fn require_top_level(&mut self, what: &str, span: Span) -> PResult<()> {
         if self.nesting > 0 {
-            return Err(self.error(
-                span,
-                format!("'{what}' is only allowed at the top level of a file"),
-            ));
+            return Err(self.error(span, t!(LangParseTopLevelOnly, what = what)));
         }
         Ok(())
     }
@@ -984,9 +1043,9 @@ impl Parser {
     fn parse_import(&mut self, start: Span) -> PResult<StmtKind> {
         self.advance();
         self.require_top_level("import", start)?;
-        let (path, path_span) = self.expect_string("after 'import'")?;
+        let (path, path_span) = self.expect_string(|| t!(LangCtxAfter, word = "import"))?;
         let alias = if self.eat(&TokenKind::As) {
-            Some(self.expect_ident("after 'as'")?)
+            Some(self.expect_ident(|| t!(LangCtxAfter, word = "as"))?)
         } else {
             None
         };
@@ -1001,13 +1060,13 @@ impl Parser {
     fn parse_from_import(&mut self, start: Span) -> PResult<StmtKind> {
         self.advance();
         self.require_top_level("from", start)?;
-        let (path, path_span) = self.expect_string("after 'from'")?;
-        self.expect(&TokenKind::Import, "after the module path")?;
+        let (path, path_span) = self.expect_string(|| t!(LangCtxAfter, word = "from"))?;
+        self.expect(&TokenKind::Import, || t!(LangCtxModulePath))?;
         let mut names = Vec::new();
         loop {
-            let name = self.expect_ident("to import")?;
+            let name = self.expect_ident(|| t!(LangCtxToImport))?;
             let alias = if self.eat(&TokenKind::As) {
-                Some(self.expect_ident("after 'as'")?)
+                Some(self.expect_ident(|| t!(LangCtxAfter, word = "as"))?)
             } else {
                 None
             };
@@ -1023,14 +1082,18 @@ impl Parser {
         })
     }
 
-    fn expect_string(&mut self, context: &str) -> PResult<(String, Span)> {
+    fn expect_string(&mut self, context: impl FnOnce() -> String) -> PResult<(String, Span)> {
         if let TokenKind::Str(s) = self.peek() {
             let s = s.clone();
             let span = self.advance().span;
             Ok((s, span))
         } else {
             let found = self.peek().clone();
-            Err(self.error_here(format!("expected a string {context}, found {found}")))
+            Err(self.error_here(t!(
+                LangParseExpectedString,
+                context = context(),
+                found = found.to_string()
+            )))
         }
     }
 
@@ -1040,7 +1103,7 @@ impl Parser {
         // Checked first but reported after the body is parsed, so the class's `end` is not
         // mistaken for the end of the enclosing block.
         let misplaced = self.nesting > 0;
-        let name = self.expect_ident("after 'class'")?;
+        let name = self.expect_ident(|| t!(LangCtxAfter, word = "class"))?;
         let extends = if self.eat(&TokenKind::Extends) {
             Some(self.parse_type()?)
         } else if matches!(
@@ -1060,9 +1123,10 @@ impl Parser {
                 .to_owned();
             self.error_hints(
                 span,
-                format!(
-                    "a parent class is written with 'extends': class {} extends {base}",
-                    name.name
+                t!(
+                    LangParseParentExtends,
+                    name = name.name.as_str(),
+                    base = base.as_str()
                 ),
                 vec![format!("example: class Boss extends {base}")],
             );
@@ -1109,7 +1173,7 @@ impl Parser {
         match self.peek().clone() {
             TokenKind::Var => {
                 self.advance();
-                let name = self.expect_ident("after 'var'")?;
+                let name = self.expect_ident(|| t!(LangCtxAfter, word = "var"))?;
                 let ty = self.parse_optional_type()?;
                 let value = if self.eat(&TokenKind::Assign) {
                     Some(self.parse_packed_value()?)
@@ -1126,9 +1190,9 @@ impl Parser {
             }
             TokenKind::Const => {
                 self.advance();
-                let name = self.expect_ident("after 'const'")?;
+                let name = self.expect_ident(|| t!(LangCtxAfter, word = "const"))?;
                 let ty = self.parse_optional_type()?;
-                self.expect(&TokenKind::Assign, "after the constant name")?;
+                self.expect(&TokenKind::Assign, || t!(LangCtxConstantName))?;
                 let value = self.parse_packed_value()?;
                 Ok(ClassMember::Const {
                     name,
@@ -1139,7 +1203,7 @@ impl Parser {
             }
             TokenKind::Func => {
                 self.advance();
-                let name = self.expect_ident("after 'func'")?;
+                let name = self.expect_ident(|| t!(LangCtxAfter, word = "func"))?;
                 if self.at_handler() {
                     let handler = self.parse_handler_rest(start, name)?;
                     return Ok(ClassMember::Handler(handler));
@@ -1148,7 +1212,7 @@ impl Parser {
                 Ok(ClassMember::Method { name, func })
             }
             TokenKind::Ident(_) if self.peek_second() == &TokenKind::Assign => {
-                let name = self.expect_ident("")?;
+                let name = self.expect_ident(String::new)?;
                 self.advance();
                 let value = self.parse_packed_value()?;
                 Ok(ClassMember::Field {
@@ -1208,8 +1272,7 @@ impl Parser {
                 }
                 Err(self.error_hints(
                     stmt.span,
-                    "only fields, constants, methods and property settings are allowed in a \
-                     class body: put this code into func ready()",
+                    t!(LangParseClassBody),
                     [
                         "example:",
                         "  func ready()",
@@ -1226,11 +1289,24 @@ impl Parser {
     /// Parses `(params) body end` after `func` (and the name, if any).
     #[inline(never)]
     fn parse_function_rest(&mut self, start: Span) -> PResult<Function> {
-        self.expect(&TokenKind::LParen, "to start the parameter list")?;
+        self.expect(&TokenKind::LParen, || t!(LangCtxParamsStart))?;
         let params = self.with_newline_mode(true, |p| {
             let mut params = Vec::new();
             while !p.check(&TokenKind::RParen) {
-                let name = p.expect_ident("for a parameter")?;
+                let name = p.expect_ident(|| t!(LangCtxForParam))?;
+                if p.check(&TokenKind::LBracket) {
+                    // `func pressed(Enemy[1])`: a numbered object where a handler takes a
+                    // name in quotes (`docs/m15.1.md` §3.2).
+                    let n = name.name.as_str();
+                    return Err(p.error_hints(
+                        name.span,
+                        t!(LangParseParamIndex, name = n),
+                        vec![crate::docs::note_line(&t!(
+                            LangParseParamIndexNote,
+                            name = n
+                        ))],
+                    ));
+                }
                 let ty = p.parse_optional_type()?;
                 let default = if p.eat(&TokenKind::Assign) {
                     Some(p.parse_expr()?)
@@ -1242,7 +1318,7 @@ impl Parser {
                     break;
                 }
             }
-            p.expect(&TokenKind::RParen, "to close the parameter list")?;
+            p.expect(&TokenKind::RParen, || t!(LangCtxParamsClose))?;
             Ok(params)
         });
         let params = match params {
@@ -1257,10 +1333,7 @@ impl Parser {
             // `def f():` (Python).
             let span = self.advance().span;
             if !self.error_on_line(span.line) {
-                self.error(
-                    span,
-                    "no ':' after the parameters: the function body ends with 'end'",
-                );
+                self.error(span, t!(LangParseParamsColon));
             }
         }
         let body = self.parse_body("func", &[TokenKind::End]);
@@ -1299,7 +1372,7 @@ impl Parser {
                     span,
                 }
             } else {
-                self.expect_ident("for a type")?
+                self.expect_ident(|| t!(LangCtxForType))?
             };
             path.push(ident);
             if !self.eat(&TokenKind::Dot) {
@@ -1342,10 +1415,10 @@ impl Parser {
                 let span = targets[0].span.to(self.prev_span);
                 return Err(self.error(
                     span,
-                    format!(
-                        "assignment has {} target(s) but {} value(s)",
-                        targets.len(),
-                        values.len()
+                    t!(
+                        LangParseAssignCount,
+                        targets = targets.len(),
+                        values = values.len()
                     ),
                 ));
             }
@@ -1354,41 +1427,33 @@ impl Parser {
         if let Some(op) = compound {
             let op_span = self.advance().span;
             if targets.len() != 1 {
-                return Err(self.error(
-                    op_span,
-                    format!("'{}=' takes exactly one target", op.symbol()),
-                ));
+                return Err(self.error(op_span, t!(LangParseCompoundOneTarget, op = op.symbol())));
             }
             let target = targets.remove(0);
             self.check_target(&target)?;
             match smooth_base(&target) {
                 Some(SmoothBase::Property) => {
-                    return Err(self.error(
-                        target.span,
-                        "a smooth change is written with '=': object.property.smooth = value, \
-                         seconds",
-                    ));
+                    return Err(self.error(target.span, t!(LangParseSmoothAssign)));
                 }
                 Some(SmoothBase::Other) => {
-                    return Err(self.error(target.span, "smooth works on object properties only"));
+                    return Err(self.error(target.span, t!(LangParseSmoothOther)));
                 }
                 Some(SmoothBase::Name) | None => {}
             }
             let value = self.parse_expr()?;
             if self.check(&TokenKind::Comma) {
-                return Err(self.error_here(format!(
-                    "'{}=' takes exactly one value (to {} a list, write [a, b])",
-                    op.symbol(),
-                    if op == BinaryOp::Add { "add" } else { "use" }
-                )));
+                let message = if op == BinaryOp::Add {
+                    t!(LangParseCompoundOneValueAdd, op = op.symbol())
+                } else {
+                    t!(LangParseCompoundOneValueUse, op = op.symbol())
+                };
+                return Err(self.error_here(message));
             }
             return Ok(StmtKind::CompoundAssign { target, op, value });
         }
         if targets.len() > 1 {
             let found = self.peek().clone();
-            return Err(self.error_here(format!(
-                "expected '=' after the assignment targets, found {found}"
-            )));
+            return Err(self.error_here(t!(LangParseExpectedAssign, found = found.to_string())));
         }
         let expr = targets.remove(0);
         self.expression_statement(expr)
@@ -1412,15 +1477,13 @@ impl Parser {
         match base {
             // `camera.smooth = 0.2`: `.smooth` right after a name is a normal property.
             SmoothBase::Name => Ok(StmtKind::Assign { targets, values }),
-            SmoothBase::Other => Err(self.error(span, "smooth works on object properties only")),
-            SmoothBase::Property if targets.len() > 1 => Err(self.error(
-                span,
-                "a smooth change must be the only target of the assignment",
-            )),
+            SmoothBase::Other => Err(self.error(span, t!(LangParseSmoothOther))),
+            SmoothBase::Property if targets.len() > 1 => {
+                Err(self.error(span, t!(LangParseSmoothOnlyTarget)))
+            }
             SmoothBase::Property if values.len() < 2 => Err(self.error_hints(
                 span.to(self.prev_span),
-                "a smooth change needs the new value and the time in seconds: \
-                 object.property.smooth = value, seconds",
+                t!(LangParseSmoothNeedsValues),
                 crate::docs::smooth_hints(),
             )),
             SmoothBase::Property => {
@@ -1467,14 +1530,8 @@ impl Parser {
             }
             ExprKind::Binary {
                 op: BinaryOp::Eq, ..
-            } => Err(self.error(
-                expr.span,
-                "this comparison does nothing (did you mean '=' instead of '=='?)",
-            )),
-            _ => Err(self.error(
-                expr.span,
-                "this expression does nothing: only a call can be used as a statement",
-            )),
+            } => Err(self.error(expr.span, t!(LangParseEqNothing))),
+            _ => Err(self.error(expr.span, t!(LangParseExprNothing))),
         }
     }
 
@@ -1488,8 +1545,10 @@ impl Parser {
             _ => return Ok(()),
         };
         let callee = short_text(expr);
-        Err(self.error_here(format!(
-            "missing parentheses: write {callee}({arg}) to call '{callee}' with a value"
+        Err(self.error_here(t!(
+            LangParseMissingParens,
+            callee = callee.as_str(),
+            arg = arg.as_str()
         )))
     }
 
@@ -1499,10 +1558,7 @@ impl Parser {
             | ExprKind::Field { .. }
             | ExprKind::Index { .. }
             | ExprKind::Global(_) => Ok(()),
-            _ => Err(self.error(
-                target.span,
-                "cannot assign to this (only to a name, a field or an index)",
-            )),
+            _ => Err(self.error(target.span, t!(LangParseCannotAssign))),
         }
     }
 
@@ -1622,9 +1678,7 @@ impl Parser {
             }
         };
         if self.at_comparison() {
-            return Err(self.error_here(
-                "comparisons cannot be chained (write 'a < b and b < c' instead of 'a < b < c')",
-            ));
+            return Err(self.error_here(t!(LangParseChainedComparison)));
         }
         Ok(expr)
     }
@@ -1712,7 +1766,8 @@ impl Parser {
             match self.peek() {
                 TokenKind::LParen => {
                     self.advance();
-                    let args = self.parse_comma_list(&TokenKind::RParen, "the arguments")?;
+                    let args =
+                        self.parse_comma_list(&TokenKind::RParen, || t!(LangCtxCloseArguments))?;
                     let span = expr.span.to(self.prev_span);
                     expr = Expr {
                         kind: ExprKind::Call {
@@ -1727,7 +1782,7 @@ impl Parser {
                     self.advance();
                     let index = self.with_newline_mode(true, |p| {
                         let index = p.parse_expr()?;
-                        p.expect(&TokenKind::RBracket, "to close the index")?;
+                        p.expect(&TokenKind::RBracket, || t!(LangCtxCloseIndex))?;
                         Ok(index)
                     })?;
                     let span = expr.span.to(self.prev_span);
@@ -1741,7 +1796,7 @@ impl Parser {
                 }
                 TokenKind::Dot => {
                     self.advance();
-                    let name = self.expect_member_name("after '.'")?;
+                    let name = self.expect_member_name(|| t!(LangCtxAfter, word = "."))?;
                     let span = expr.span.to(name.span);
                     expr = Expr {
                         kind: ExprKind::Field {
@@ -1758,7 +1813,11 @@ impl Parser {
 
     /// Parses `a, b, c` up to `close` (consumed); newlines are ignored, a trailing comma is
     /// allowed.
-    fn parse_comma_list(&mut self, close: &TokenKind, what: &str) -> PResult<Vec<Expr>> {
+    fn parse_comma_list(
+        &mut self,
+        close: &TokenKind,
+        what: impl FnOnce() -> String,
+    ) -> PResult<Vec<Expr>> {
         self.with_newline_mode(true, |p| {
             let mut items = Vec::new();
             while !p.check(close) {
@@ -1767,7 +1826,7 @@ impl Parser {
                     break;
                 }
             }
-            p.expect(close, &format!("to close {what}"))?;
+            p.expect(close, what)?;
             Ok(items)
         })
     }
@@ -1787,13 +1846,16 @@ impl Parser {
             TokenKind::Float(f) => ExprKind::Float(f),
             TokenKind::Str(s) => ExprKind::Str(s),
             TokenKind::FString(pieces) => ExprKind::FString(self.parse_fstring(pieces)?),
-            TokenKind::Ident(name) => ExprKind::Name(name),
+            TokenKind::Ident(name) => match self.aliases.iter().find(|(alias, _)| *alias == name) {
+                Some((_, target)) => ExprKind::Name(target.clone()),
+                None => ExprKind::Name(name),
+            },
             TokenKind::SelfKw => ExprKind::SelfRef,
             TokenKind::Super => return self.parse_super(span),
             TokenKind::Global => return self.parse_global_ref(span),
             TokenKind::LParen => return self.parse_paren(span),
             TokenKind::LBracket => {
-                let items = self.parse_comma_list(&TokenKind::RBracket, "the list")?;
+                let items = self.parse_comma_list(&TokenKind::RBracket, || t!(LangCtxCloseList))?;
                 ExprKind::List(items)
             }
             TokenKind::LBrace => ExprKind::Map(self.parse_map_entries()?),
@@ -1811,8 +1873,8 @@ impl Parser {
 
     #[inline(never)]
     fn parse_super(&mut self, span: Span) -> PResult<Expr> {
-        self.expect(&TokenKind::Dot, "after 'super' (write super.method(...))")?;
-        let name = self.expect_member_name("after 'super.'")?;
+        self.expect(&TokenKind::Dot, || t!(LangCtxSuper))?;
+        let name = self.expect_member_name(|| t!(LangCtxAfter, word = "super."))?;
         let span = span.to(name.span);
         Ok(Expr {
             kind: ExprKind::Super(name),
@@ -1823,8 +1885,8 @@ impl Parser {
     /// `global.name` (engine-api.md §15.4).
     #[inline(never)]
     fn parse_global_ref(&mut self, span: Span) -> PResult<Expr> {
-        self.expect(&TokenKind::Dot, "after 'global' (write global.name)")?;
-        let name = self.expect_ident("after 'global.'")?;
+        self.expect(&TokenKind::Dot, || t!(LangCtxGlobal))?;
+        let name = self.expect_ident(|| t!(LangCtxAfter, word = "global."))?;
         let span = span.to(name.span);
         Ok(Expr {
             kind: ExprKind::Global(name),
@@ -1835,7 +1897,7 @@ impl Parser {
     fn parse_paren(&mut self, span: Span) -> PResult<Expr> {
         let mut inner = self.with_newline_mode(true, |p| {
             let inner = p.parse_expr()?;
-            p.expect(&TokenKind::RParen, "to close '('")?;
+            p.expect(&TokenKind::RParen, || t!(LangCtxCloseParen))?;
             Ok(inner)
         })?;
         Ok(Expr {
@@ -1846,10 +1908,7 @@ impl Parser {
 
     #[inline(never)]
     fn int_literal_too_large(&mut self, span: Span) -> ParseError {
-        self.error(
-            span,
-            "integer literal is too large (the maximum is 9223372036854775807)",
-        )
+        self.error(span, t!(LangLexIntTooLarge))
     }
 
     #[inline(never)]
@@ -1858,7 +1917,8 @@ impl Parser {
         if matches!(found, TokenKind::Newline | TokenKind::Semicolon) || is_block_end(&found) {
             self.pos -= usize::from(found != TokenKind::Eof);
         }
-        self.error(span, format!("expected an expression, found {found}"))
+        let text = Self::found_text(&found, span);
+        self.error(span, t!(LangParseExpectedExpr, found = text))
     }
 
     fn parse_map_entries(&mut self) -> PResult<Vec<MapEntry>> {
@@ -1876,7 +1936,7 @@ impl Parser {
                             span,
                         }),
                         Err(_) => {
-                            return Err(p.error(span, "integer literal is too large"));
+                            return Err(p.error(span, t!(LangParseIntTooLarge)));
                         }
                     },
                     TokenKind::Float(f) => MapKey::Expr(Expr {
@@ -1889,26 +1949,22 @@ impl Parser {
                     }),
                     TokenKind::LBracket => {
                         let key = p.parse_expr()?;
-                        p.expect(&TokenKind::RBracket, "to close the computed key")?;
+                        p.expect(&TokenKind::RBracket, || t!(LangCtxCloseKey))?;
                         MapKey::Expr(key)
                     }
                     other => {
-                        return Err(p.error(
-                            span,
-                            format!(
-                                "expected a map key (a name, a literal or [expr]), found {other}"
-                            ),
-                        ));
+                        let found = Self::found_text(&other, span);
+                        return Err(p.error(span, t!(LangParseExpectedMapKey, found = found)));
                     }
                 };
-                p.expect(&TokenKind::Colon, "after the map key")?;
+                p.expect(&TokenKind::Colon, || t!(LangCtxMapKey))?;
                 let value = p.parse_expr()?;
                 entries.push(MapEntry { key, value });
                 if !p.eat(&TokenKind::Comma) {
                     break;
                 }
             }
-            p.expect(&TokenKind::RBrace, "to close the map")?;
+            p.expect(&TokenKind::RBrace, || t!(LangCtxCloseMap))?;
             Ok(entries)
         })
     }
@@ -1927,7 +1983,7 @@ impl Parser {
                     let result = sub.parse_expr();
                     if result.is_ok() && !sub.check(&TokenKind::Eof) {
                         let found = sub.peek().clone();
-                        sub.error_here(format!("unexpected {found} in f-string expression"));
+                        sub.error_here(t!(LangParseFstringUnexpected, found = found.to_string()));
                     }
                     let ok = sub.diagnostics.is_empty();
                     self.aborted |= sub.aborted;
@@ -2073,14 +2129,26 @@ fn end_example(opener: &str) -> Vec<String> {
             "end",
         ],
         _ => {
-            return vec![format!(
-                "note: every '{opener}' block ends with its own 'end'"
-            )];
+            return vec![format!("note: {}", t!(LangParseEndNote, opener = opener))];
         }
     };
     let mut out = vec!["example:".to_owned()];
     out.extend(lines.iter().map(|l| format!("  {l}")));
     out
+}
+
+/// A header description in the process language: `what` is one of the English identifiers
+/// below, which [`block_of`] and [`header_example`] also match on.
+fn header_phrase(what: &str) -> String {
+    if what.contains("while") {
+        t!(LangHeaderWhile)
+    } else if what.contains("elif") {
+        t!(LangHeaderElif)
+    } else if what.contains("for") {
+        t!(LangHeaderFor)
+    } else {
+        t!(LangHeaderIf)
+    }
 }
 
 /// The block keyword of a header description (`the 'while' condition` → `while`).
@@ -2415,7 +2483,7 @@ print(3
         // One error each, and the rest of the file parses (no follow-up errors).
         for (text, line, message) in [
             (
-                "function f()\n  a()\nend\nf()",
+                "fn f()\n  a()\nend\nf()",
                 1,
                 "MurkaPL declares functions with 'func'",
             ),

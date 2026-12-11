@@ -1,5 +1,7 @@
 package com.kbs.murkaengine.editor.collision
 
+import com.kbs.murkaengine.editor.util.AppStrings
+import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.editor.project.quote
 import com.kbs.murkaengine.editor.scene.Pt
 import com.kbs.murkaengine.editor.scene.roundHalfAway
@@ -211,7 +213,7 @@ object McolJson {
 
     /** `collisionRead`; a broken answer is a parse error at line 0 with the reason. */
     fun read(json: String): McolRead {
-        val m = map(json) ?: return McolRead.ParseError(0, 0, "the engine gave an unreadable answer", emptyList())
+        val m = map(json) ?: return McolRead.ParseError(0, 0, AppStrings.get(R.string.engine_answer_unreadable), emptyList())
         if (m["ok"] == false) return McolRead.ParseError(0, 0, m.str("message"), m.strings("hints"))
         if (m.str("status") != "ok") {
             @Suppress("UNCHECKED_CAST")
@@ -238,7 +240,7 @@ object McolJson {
 
     /** `collisionWrite` / `collisionAnalyze`. */
     fun write(json: String): McolWrite {
-        val m = map(json) ?: return McolWrite.Refused("the engine gave an unreadable answer", emptyList())
+        val m = map(json) ?: return McolWrite.Refused(AppStrings.get(R.string.engine_answer_unreadable), emptyList())
         if (m["ok"] != true) return McolWrite.Refused(m.str("message"), m.strings("hints"))
         return McolWrite.Ok(m.str("text"), analysis(m))
     }

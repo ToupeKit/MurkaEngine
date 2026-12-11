@@ -7,6 +7,7 @@
 //! 20-byte salt, the PKCS#8 key XORed with a SHA-1 keystream of the password, and a SHA-1
 //! check of password and key.
 
+use murka_i18n::t;
 use zeroize::Zeroizing;
 
 use super::pbe::Hash;
@@ -32,7 +33,7 @@ impl<'a> Input<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], ExportError> {
         let end = self.at.checked_add(n).filter(|&e| e <= self.data.len());
         let Some(end) = end else {
-            return Err(bad_file("the JKS file is cut short"));
+            return Err(bad_file(&t!(ExportKeyWhyJksShort)));
         };
         let s = &self.data[self.at..end];
         self.at = end;
@@ -59,7 +60,7 @@ impl<'a> Input<'a> {
         if version == 2 {
             let kind = self.utf()?;
             if kind != "X.509" {
-                return Err(bad_file(&format!("a certificate of type {kind}")));
+                return Err(bad_file(&t!(ExportKeyWhyCertType, kind = kind)));
             }
         }
         let len = self.u32()? as usize;
@@ -75,7 +76,7 @@ fn password_bytes(password: &str) -> Zeroizing<Vec<u8>> {
 /// Reads the keys of a JKS file and checks its integrity hash with `password`.
 pub(crate) fn read(file: &[u8], password: &str) -> Result<Vec<StoreEntry>, ExportError> {
     if file.len() < 32 {
-        return Err(bad_file("the JKS file is cut short"));
+        return Err(bad_file(&t!(ExportKeyWhyJksShort)));
     }
     let (body, digest) = file.split_at(file.len() - 20);
     let expected = Hash::Sha1.digest(&[&password_bytes(password), b"Mighty Aphrodite", body]);
@@ -84,15 +85,15 @@ pub(crate) fn read(file: &[u8], password: &str) -> Result<Vec<StoreEntry>, Expor
     }
     let mut input = Input { data: body, at: 0 };
     if input.u32()? != MAGIC {
-        return Err(bad_file("not a JKS file"));
+        return Err(bad_file(&t!(ExportKeyWhyNotJks)));
     }
     let version = input.u32()?;
     if version != 1 && version != 2 {
-        return Err(bad_file(&format!("JKS version {version}")));
+        return Err(bad_file(&t!(ExportKeyWhyJksVersion, version = version)));
     }
     let count = input.u32()?;
     if count > MAX_ENTRIES {
-        return Err(bad_file("too many entries"));
+        return Err(bad_file(&t!(ExportKeyWhyTooManyEntries)));
     }
     let mut entries = Vec::new();
     for _ in 0..count {
@@ -105,7 +106,7 @@ pub(crate) fn read(file: &[u8], password: &str) -> Result<Vec<StoreEntry>, Expor
                 let protected = input.take(len)?.to_vec();
                 let chain = input.u32()?;
                 if chain > MAX_ENTRIES {
-                    return Err(bad_file("too many certificates"));
+                    return Err(bad_file(&t!(ExportKeyWhyTooManyCerts)));
                 }
                 let mut certs = Vec::new();
                 for _ in 0..chain {
@@ -122,7 +123,7 @@ pub(crate) fn read(file: &[u8], password: &str) -> Result<Vec<StoreEntry>, Expor
             TRUSTED_CERT_TAG => {
                 input.cert(version)?;
             }
-            other => return Err(bad_file(&format!("an entry of type {other}"))),
+            other => return Err(bad_file(&t!(ExportKeyWhyEntryType, kind = other))),
         }
     }
     Ok(entries)
@@ -133,7 +134,7 @@ pub(crate) fn decrypt_key(
     protected: &[u8],
     password: &str,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, ExportError> {
-    let malformed = |e: der::DerError| bad_file(&format!("its key is damaged ({e})"));
+    let malformed = |e: der::DerError| bad_file(&t!(ExportKeyWhyKeyDamaged, error = e.to_string()));
     let info = Reader::new(protected)
         .expect(der::SEQUENCE, "EncryptedPrivateKeyInfo")
         .map_err(malformed)?;
@@ -143,16 +144,13 @@ pub(crate) fn decrypt_key(
     if oid != KEY_PROTECTOR {
         return Err(ExportError::new(
             ErrorKind::UnsupportedKey,
-            format!("this JKS key is protected with {oid}, which MurkaEngine cannot read"),
+            t!(ExportKeyJksProtection, oid = &oid),
         )
-        .hint(
-            "hint: convert it on a computer: keytool -importkeystore -srckeystore old.jks \
-             -destkeystore new.p12 -deststoretype pkcs12",
-        ));
+        .hint(t!(ExportKeyConvertHint, old = "old.jks")));
     }
     let data = r.octets("encrypted key").map_err(malformed)?;
     if data.len() < 40 {
-        return Err(bad_file("its key is too short"));
+        return Err(bad_file(&t!(ExportKeyWhyKeyShort)));
     }
     let (salt, rest) = data.split_at(20);
     let (encrypted, check) = rest.split_at(rest.len() - 20);

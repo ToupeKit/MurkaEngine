@@ -8,6 +8,8 @@
 //! follows a token which cannot end an expression (§2.6). Ignoring newlines inside brackets is
 //! the parser's job, because a function literal inside brackets has statements of its own.
 
+use murka_i18n::t;
+
 use crate::ast::MAX_NESTING;
 use crate::diagnostic::Diagnostic;
 use crate::source::{SourceId, Span};
@@ -320,7 +322,7 @@ impl Lexer {
                     let span = self.span_from(start);
                     self.error_hints(
                         span,
-                        "comments start with '#' in MurkaPL ('//' divides whole numbers)",
+                        t!(LangLexSlashComment),
                         &["example: # this is a comment"],
                     );
                     while self.peek().is_some_and(|c| c != '\n') {
@@ -341,11 +343,7 @@ impl Lexer {
             '~' if self.peek() == Some('=') => {
                 self.advance();
                 let span = self.span_from(start);
-                self.error_hints(
-                    span,
-                    "use '!=' for 'not equal' in MurkaPL ('~=' is Lua)",
-                    &["example: if lives != 0 then"],
-                );
+                self.error_hints(span, t!(LangLexTildeEq), &["example: if lives != 0 then"]);
                 NotEq
             }
             '~' => Tilde,
@@ -367,11 +365,7 @@ impl Lexer {
                 self.advance();
                 self.advance();
                 let span = self.span_from(start);
-                self.error_hints(
-                    span,
-                    "use '==' to compare in MurkaPL ('===' is JavaScript)",
-                    &["example: if lives == 0 then"],
-                );
+                self.error_hints(span, t!(LangLexTripleEq), &["example: if lives == 0 then"]);
                 EqEq
             }
             '=' => self.with_eq(Assign, EqEq),
@@ -381,14 +375,14 @@ impl Lexer {
                         let span = self.span_from(start);
                         self.error_hints(
                             span,
-                            "use '!=' for 'not equal' in MurkaPL ('!==' is JavaScript)",
+                            t!(LangLexBangEqEq),
                             &["example: if lives != 0 then"],
                         );
                     }
                     NotEq
                 } else {
                     let span = self.span_from(start);
-                    self.error(span, "unexpected character '!' (use 'not' for negation)");
+                    self.error(span, t!(LangLexBang));
                     return None;
                 }
             }
@@ -409,10 +403,7 @@ impl Lexer {
                         self.advance();
                     }
                     let span = self.span_from(start);
-                    self.error(
-                        span,
-                        "a float literal needs a digit before '.' (write 0.5, not .5)",
-                    );
+                    self.error(span, t!(LangLexLeadingDot));
                     return Some(Float(0.0));
                 }
                 if self.peek() == Some('.') && !self.data_mode {
@@ -421,12 +412,11 @@ impl Lexer {
                     let span = self.span_from(start);
                     self.error_hints(
                         span,
-                        "'..' is not an operator in MurkaPL: join texts with '+' or an \
-                         f-string",
+                        t!(LangLexDotDot),
                         &[
                             "example: var label = \"Score: \" + str(score)",
                             "example: var label = f\"Score: {score}\"",
-                            "note: numbers from a to b: range(a, b + 1)",
+                            &format!("note: {}", t!(LangLexDotDotNote)),
                         ],
                     );
                     return Some(Plus);
@@ -435,7 +425,7 @@ impl Lexer {
             }
             other => {
                 let span = self.span_from(start);
-                self.error(span, format!("unexpected character '{other}'"));
+                self.error(span, t!(LangLexUnexpectedChar, char = other.to_string()));
                 return None;
             }
         };
@@ -452,7 +442,7 @@ impl Lexer {
         let example = format!("example: {fix}");
         self.error_hints(
             span,
-            format!("MurkaPL has no '{op}': write {fix}"),
+            t!(LangLexNoIncrement, op = op, fix = fix),
             &[example.as_str()],
         );
         if self.at_statement_end() {
@@ -488,7 +478,7 @@ impl Lexer {
         }
         let span = self.span_from(start);
         if foreign {
-            self.error(span, "non-ASCII identifiers are not supported yet");
+            self.error(span, t!(LangLexNonAscii));
             // Still produce a name so the parser does not report follow-up errors.
             return TokenKind::Ident(word);
         }
@@ -496,10 +486,7 @@ impl Lexer {
             return kind;
         }
         if RESERVED_WORDS.contains(&word.as_str()) {
-            self.error(
-                span,
-                format!("'{word}' is reserved for future use and cannot be used as a name"),
-            );
+            self.error(span, t!(LangLexReservedWord, word = word));
         }
         TokenKind::Ident(word)
     }
@@ -577,17 +564,17 @@ impl Lexer {
         }
         let span = self.span_from(start);
         if trailing || digits.is_empty() {
-            self.error(span, "invalid number literal");
+            self.error(span, t!(LangLexBadNumber));
             return TokenKind::Int(0);
         }
         if !separators_ok {
-            self.error(span, "'_' in a number must be between two digits");
+            self.error(span, t!(LangLexNumberUnderscore));
         }
         if is_float {
             match digits.parse::<f64>() {
                 Ok(f) if f.is_finite() => TokenKind::Float(f),
                 _ => {
-                    self.error(span, "float literal is out of range");
+                    self.error(span, t!(LangLexFloatRange));
                     TokenKind::Float(0.0)
                 }
             }
@@ -595,10 +582,7 @@ impl Lexer {
             match u64::from_str_radix(&digits, radix) {
                 Ok(n) => TokenKind::Int(n),
                 Err(_) => {
-                    self.error(
-                        span,
-                        "integer literal is too large (the maximum is 9223372036854775807)",
-                    );
+                    self.error(span, t!(LangLexIntTooLarge));
                     TokenKind::Int(0)
                 }
             }
@@ -626,15 +610,12 @@ impl Lexer {
         loop {
             let Some(c) = self.peek() else {
                 let span = self.span_from(start);
-                self.fatal_error(span, "unterminated string");
+                self.fatal_error(span, t!(LangLexUnterminatedString));
                 break;
             };
             if c == '\n' && !triple {
                 let span = self.span_from(start);
-                self.fatal_error(
-                    span,
-                    "unterminated string (use \"\"\" for strings that span lines)",
-                );
+                self.fatal_error(span, t!(LangLexUnterminatedStringMultiline));
                 break;
             }
             if c == quote {
@@ -713,10 +694,7 @@ impl Lexer {
         let open = self.here();
         if self.fstring_depth >= MAX_NESTING {
             let span = self.span_from(open);
-            self.error(
-                span,
-                format!("expression or block is nested too deeply (limit {MAX_NESTING})"),
-            );
+            self.error(span, t!(LangLexNestedTooDeeply, limit = MAX_NESTING));
             // Skip the rest of the input so the enclosing f-strings do not report follow-up
             // errors about the text that is left.
             while self.peek().is_some() {
@@ -756,7 +734,7 @@ impl Lexer {
                 self.diagnostics.truncate(mark);
                 self.fatal = fatal_before;
                 let span = self.span_from(open);
-                self.fatal_error(span, "unterminated '{' in f-string: close it with '}'");
+                self.fatal_error(span, t!(LangLexUnterminatedFstringBrace));
                 return false;
             }
             if self.peek() == Some('\\') && self.peek_at(1) == Some(quote) {
@@ -785,7 +763,7 @@ impl Lexer {
                 TokenKind::RBrace if depth == 0 => {
                     let span = self.span_from(open);
                     if tokens.is_empty() {
-                        self.error(span, "empty expression in f-string");
+                        self.error(span, t!(LangLexEmptyFstringExpr));
                     }
                     tokens.push(Token {
                         kind: TokenKind::Eof,
@@ -857,7 +835,7 @@ impl Lexer {
         };
         if c == '\n' {
             let span = self.span_from(start);
-            self.error(span, "unknown escape sequence '\\' at the end of a line");
+            self.error(span, t!(LangLexEscapeAtLineEnd));
             return None;
         }
         self.advance();
@@ -893,7 +871,7 @@ impl Lexer {
                 };
                 if value.is_none() {
                     let span = self.span_from(start);
-                    self.error(span, "'\\x' must be followed by two hex digits");
+                    self.error(span, t!(LangLexEscapeHex));
                 }
                 value
             }
@@ -918,16 +896,13 @@ impl Lexer {
                 };
                 if value.is_none() {
                     let span = self.span_from(start);
-                    self.error(
-                        span,
-                        "invalid unicode escape (write \\u{HHHH} with a valid code point)",
-                    );
+                    self.error(span, t!(LangLexEscapeUnicode));
                 }
                 value
             }
             other => {
                 let span = self.span_from(start);
-                self.error(span, format!("unknown escape sequence '\\{other}'"));
+                self.error(span, t!(LangLexEscapeUnknown, char = other.to_string()));
                 None
             }
         }

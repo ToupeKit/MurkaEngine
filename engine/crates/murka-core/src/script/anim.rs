@@ -3,11 +3,14 @@
 //! `pause`, `resume`, `speed`, `loop`, `name`). The playback itself is in
 //! [`crate::animation`] and runs in the engine's ANIMATE phase.
 
+use murka_i18n::t;
 use murka_lang::{LockType, NativeClassDesc, NativeRef, RuntimeError, Value, Vm};
 
 use super::modules::project_file;
 use super::objects::{cancel_tweens, ids, node_of};
-use super::values::{arg_text, check_not_drawing, check_range, err, finite};
+use super::values::{
+    arg_text, check_not_drawing, check_not_drawing_changing, check_range, err, finite,
+};
 use crate::animation::{AnimPhase, AnimState};
 use crate::classdb::{Range, ResKind};
 use crate::engine::World;
@@ -19,14 +22,10 @@ const PLAY_FPS: &str = "the fps of animation.play";
 
 /// `Player.animation = "CatRun"`: the part is not set, its `play` is called.
 pub(crate) fn set_error(object: &str) -> RuntimeError {
-    err(format!(
-        "{object}.animation cannot be set: play an animation with \
-         {object}.animation.play(\"Name\", fps, loop)"
-    ))
-    .with_hints([
-        format!("usage: {object}.animation.play(name, fps = 12, loop = true)"),
-        format!("example: {object}.animation.play(\"CatRun\", 12, true)"),
-        "note: a still picture: obj.texture = load.texture(\"cat.png\")".to_owned(),
+    err(t!(CoreAnimCannotSet, object = object)).with_hints([
+        t!(CoreAnimUsagePlay, object = object),
+        t!(CoreAnimExamplePlay, object = object),
+        t!(CoreAnimNoteStill),
     ])
 }
 
@@ -40,7 +39,7 @@ pub(crate) fn create_animation(
     check_not_drawing(w, "create.Animation")?;
     let name = arg_text(vm, args, 1)?;
     if name.is_empty() {
-        return Err(err("an animation needs a name, got \"\"").with_usage());
+        return Err(err(t!(CoreAnimNeedsName)).with_usage());
     }
     let mut texts = Vec::new();
     for (i, &v) in args.iter().enumerate().skip(2) {
@@ -53,14 +52,14 @@ pub(crate) fn create_animation(
         }
     }
     if texts.is_empty() {
-        return Err(err(format!("the animation '{name}' needs at least one picture")).with_usage());
+        return Err(err(t!(CoreAnimNeedsPicture, name = name)).with_usage());
     }
     let mut frames = Vec::with_capacity(texts.len());
     for (i, v) in texts {
         let Some(text) = vm.as_str(v) else {
             return Err(RuntimeError::bad_argument(
                 i,
-                "a picture path in quotes",
+                &t!(CoreArgPicturePath),
                 vm.type_name(v),
             ));
         };
@@ -79,7 +78,7 @@ pub(crate) fn create_animation(
 fn receiver(vm: &Vm<World>, args: &[Value]) -> Result<NativeRef, RuntimeError> {
     args.first()
         .and_then(|&v| vm.native_ref(v))
-        .ok_or_else(|| err("internal error: no animation part"))
+        .ok_or_else(|| err(t!(CoreInternalNoAnimationPart)))
 }
 
 fn state(w: &World, id: NodeId) -> Result<&AnimState, RuntimeError> {
@@ -87,7 +86,7 @@ fn state(w: &World, id: NodeId) -> Result<&AnimState, RuntimeError> {
         .get(id)
         .and_then(|n| n.kind.object())
         .map(|o| &o.animation)
-        .ok_or_else(|| err("only objects have an animation"))
+        .ok_or_else(|| err(t!(CoreAnimOnlyObjects)))
 }
 
 fn state_mut(w: &mut World, id: NodeId) -> Result<&mut AnimState, RuntimeError> {
@@ -95,7 +94,7 @@ fn state_mut(w: &mut World, id: NodeId) -> Result<&mut AnimState, RuntimeError> 
         .get_mut(id)
         .and_then(|n| n.kind.object_mut())
         .map(|o| &mut o.animation)
-        .ok_or_else(|| err("only objects have an animation"))
+        .ok_or_else(|| err(t!(CoreAnimOnlyObjects)))
 }
 
 /// A frame rate set by a script: a finite number, 0 or more; out of range (also NaN and
@@ -111,13 +110,8 @@ fn fps_value(w: &World, what: &str, doc: &str, fps: f64) -> Result<f64, RuntimeE
     )?;
     if fps == f64::INFINITY && w.script.strict_ranges {
         let mut lines = super::docs::doc_hints(doc);
-        lines.push(
-            "note: an exported game does not stop here: it uses the largest speed".to_owned(),
-        );
-        return Err(err(format!(
-            "{what} must be a finite number of frames per second (0 or more), got inf"
-        ))
-        .with_hints(lines));
+        lines.push(t!(CoreAnimNoteLargestSpeed));
+        return Err(err(t!(CoreAnimFpsNotFinite, what = what)).with_hints(lines));
     }
     Ok(clamp_fps(fps))
 }
@@ -136,12 +130,14 @@ fn no_animation(w: &World, name: &str) -> RuntimeError {
     let names = w.animations.names();
     let close = murka_lang::docs::close_matches(name, names.iter().copied(), |_| false);
     match close.first() {
-        Some(c) => err(format!(
-            "there is no animation named '{name}' (did you mean '{c}'?)"
+        Some(c) => err(t!(
+            CoreAnimNoAnimationDidYouMean,
+            name = name,
+            suggestion = c
         ))
         .with_usage(),
         // The usage's note says how to make one.
-        None => err(format!("there is no animation named '{name}'")).with_usage(),
+        None => err(t!(CoreAnimNoAnimation, name = name)).with_usage(),
     }
 }
 
@@ -158,7 +154,7 @@ fn play(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, Runt
         None => {
             return Err(RuntimeError::bad_argument(
                 1,
-                "an animation name in quotes",
+                &t!(CoreArgAnimationName),
                 vm.type_name(v),
             ));
         }
@@ -168,12 +164,10 @@ fn play(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, Runt
         Some(Value::Int(n)) => Some(fps_value(w, PLAY_FPS, "Animation.play", n as f64)?),
         Some(Value::Float(f)) => Some(fps_value(w, PLAY_FPS, "Animation.play", f)?),
         Some(other) => {
-            return Err(RuntimeError::bad_argument(
-                2,
-                "a number of frames per second",
-                vm.type_name(other),
-            )
-            .with_hints(["note: write the number without quotes: 12, not \"12\"".to_owned()]));
+            return Err(
+                RuntimeError::bad_argument(2, &t!(CoreArgFps), vm.type_name(other))
+                    .with_hints([t!(CoreAnimNoteWriteNumber)]),
+            );
         }
     };
     let looped = match args.get(3).copied() {
@@ -182,7 +176,7 @@ fn play(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, Runt
         Some(other) => {
             return Err(RuntimeError::bad_argument(
                 3,
-                "true (repeat) or false (play once)",
+                &t!(CoreArgLoopPlay),
                 vm.type_name(other),
             ));
         }
@@ -276,7 +270,7 @@ fn set(
     name: &str,
     v: Value,
 ) -> Result<(), RuntimeError> {
-    check_not_drawing(w, &format!("changing 'animation.{name}'"))?;
+    check_not_drawing_changing(w, &format!("'animation.{name}'"))?;
     let id = node_of(w, r)?;
     match name {
         "speed" => {
@@ -284,11 +278,8 @@ fn set(
                 Value::Int(n) => n as f64,
                 Value::Float(f) => f,
                 other => {
-                    return Err(err(format!(
-                        "animation.speed must be a number of frames per second, got {}",
-                        vm.type_name(other)
-                    ))
-                    .with_hints(super::docs::doc_hints("Animation.speed")));
+                    return Err(err(t!(CoreAnimSpeedNumber, found = vm.type_name(other)))
+                        .with_hints(super::docs::doc_hints("Animation.speed")));
                 }
             };
             let fps = fps_value(w, "animation.speed", "Animation.speed", fps)?;
@@ -297,15 +288,12 @@ fn set(
         }
         "loop" => {
             let Value::Bool(b) = v else {
-                return Err(err(format!(
-                    "animation.loop must be true or false, got {}",
-                    vm.type_name(v)
-                ))
-                .with_hints(super::docs::doc_hints("Animation.loop")));
+                return Err(err(t!(CoreAnimLoopBool, found = vm.type_name(v)))
+                    .with_hints(super::docs::doc_hints("Animation.loop")));
             };
             state_mut(w, id)?.looped = b;
         }
-        _ => return Err(err(format!("'animation.{name}' cannot be changed"))),
+        _ => return Err(err(t!(CoreAnimCannotChange, name = name))),
     }
     Ok(())
 }
@@ -330,10 +318,8 @@ pub(crate) fn animation_class() -> NativeClassDesc<World> {
             LockType::Any,
             |vm, w, r| get(vm, w, r, "name"),
             Some(|_, _, _, _| {
-                Err(
-                    err("animation.name cannot be set: it tells which animation plays")
-                        .with_hints(super::docs::doc_hints("Animation.play")),
-                )
+                Err(err(t!(CoreAnimNameReadOnly))
+                    .with_hints(super::docs::doc_hints("Animation.play")))
             }),
         )
         .method("play", 1, Some(3), play)

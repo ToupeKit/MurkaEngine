@@ -376,8 +376,9 @@ impl InputState {
 /// Is `finger` on object `id` (its shape, in its own rotated and scaled frame)? `fixed`
 /// objects are tested in screen coordinates, the others in world coordinates. Objects
 /// count by their geometry, not their `alpha` (an invisible button still works), but a
-/// hidden object (`visible = false`, also through a hidden parent) takes no touches. Not in
-/// the tree or not an object: `false`.
+/// hidden object (`visible = false`, also through a hidden parent) takes no touches. A
+/// member of a scroll counts only inside the scroll's area and lives in the scroll's space.
+/// Not in the tree or not an object: `false`.
 pub fn object_contains(tree: &SceneTree, id: NodeId, finger: &Finger) -> bool {
     let Some(node) = tree.get(id).filter(|n| n.is_in_tree()) else {
         return false;
@@ -388,39 +389,76 @@ pub fn object_contains(tree: &SceneTree, id: NodeId, finger: &Finger) -> bool {
     let Some(xf) = crate::draw::global_xform(tree, id) else {
         return false;
     };
-    contains(&node.kind, xf, finger)
+    let Some(o) = node.kind.object() else {
+        return false;
+    };
+    let mut fixed = o.fixed;
+    if let Some(scroll) = crate::scroll::enclosing_scroll(tree, id) {
+        let (Some(s), Some(sxf)) = (
+            tree.get(scroll).and_then(|n| n.kind.object()),
+            crate::draw::global_xform(tree, scroll),
+        ) else {
+            return false;
+        };
+        fixed = s.fixed;
+        let area = crate::scroll::area(s, sxf);
+        if !crate::scroll::area_contains(area, point(finger, fixed)) {
+            return false;
+        }
+    }
+    contains(&node.kind, xf, fixed, finger)
+}
+
+/// Where a finger is in the space of an object: screen coordinates for `fixed` ones.
+fn point(finger: &Finger, fixed: bool) -> [f64; 2] {
+    if fixed { finger.screen } else { finger.world() }
 }
 
 /// Objects under the finger, topmost first: the reverse of the drawing order (`fixed`
-/// objects above all others, newer above older).
+/// objects above all others, newer above older). Members of a scroll count only inside
+/// its area.
 pub fn objects_under(tree: &SceneTree, finger: &Finger) -> Vec<NodeId> {
     let Some(root) = tree.root() else {
         return Vec::new();
     };
     let mut world = Vec::new();
-    let mut fixed = Vec::new();
-    // The same walk as `draw::build_draw_list`, so the order is the drawing order.
-    let mut stack: Vec<(NodeId, Xform)> = vec![(root, Xform::IDENTITY)];
-    while let Some((id, parent_xf)) = stack.pop() {
+    let mut fixed_list = Vec::new();
+    // The same walk as `draw::build_draw_list`, so the order is the drawing order. Inside a
+    // scroll: its `fixed` and its area.
+    type Scope = Option<(bool, [f64; 4])>;
+    let mut stack: Vec<(NodeId, Xform, Scope)> = vec![(root, Xform::IDENTITY, None)];
+    while let Some((id, parent_xf, scope)) = stack.pop() {
         let Some(node) = tree.get(id) else { continue };
         let mut xf = parent_xf;
+        let mut child_scope = scope;
         if let Some(o) = node.kind.object() {
             if !o.visible {
                 // Neither it nor its children take touches.
                 continue;
             }
             xf = parent_xf.then(Xform::of(o));
-            if contains(&node.kind, xf, finger) {
-                if o.fixed { &mut fixed } else { &mut world }.push(id);
+            let fixed = scope.map_or(o.fixed, |(f, _)| f);
+            let inside = scope
+                .is_none_or(|(_, area)| crate::scroll::area_contains(area, point(finger, fixed)));
+            if inside && contains(&node.kind, xf, fixed, finger) {
+                if fixed { &mut fixed_list } else { &mut world }.push(id);
+            }
+            if let NodeKind::Scroll(_, s) = &node.kind {
+                let mut area = crate::scroll::area(o, xf);
+                if let Some((_, outer)) = scope {
+                    area = crate::scroll::intersect(area, outer);
+                }
+                child_scope = Some((fixed, area));
+                xf = crate::scroll::child_space(xf, s);
             }
         }
         let children: Vec<NodeId> = tree.children(id).collect();
-        stack.extend(children.into_iter().rev().map(|c| (c, xf)));
+        stack.extend(children.into_iter().rev().map(|c| (c, xf, child_scope)));
     }
-    fixed.reverse();
+    fixed_list.reverse();
     world.reverse();
-    fixed.extend(world);
-    fixed
+    fixed_list.extend(world);
+    fixed_list
 }
 
 /// `visible = false` on the object or on an object it is a child of.
@@ -435,15 +473,15 @@ pub fn is_hidden(tree: &SceneTree, id: NodeId) -> bool {
     false
 }
 
-fn contains(kind: &NodeKind, xf: Xform, finger: &Finger) -> bool {
+fn contains(kind: &NodeKind, xf: Xform, fixed: bool, finger: &Finger) -> bool {
     let Some(o) = kind.object() else {
         return false;
     };
-    let p = if o.fixed {
-        finger.screen
-    } else {
-        finger.world()
-    };
+    let p = point(finger, fixed);
+    if matches!(kind, NodeKind::Scroll(..) | NodeKind::Joystick(..)) {
+        // The area, upright (like a scroll's clipping; a joystick's touch area).
+        return xf.scale.abs() > 0.0 && crate::scroll::area_contains(crate::scroll::area(o, xf), p);
+    }
     let k = xf.scale.abs();
     if !(k > 0.0 && k.is_finite()) {
         return false;
@@ -661,45 +699,105 @@ mod tests {
     fn shapes_contain_points_in_their_own_frame() {
         let xf = |k: &NodeKind| Xform::of(k.object().unwrap());
         let s = square(0.0, 0.0, 100.0, 20.0);
-        assert!(contains(&s, xf(&s), &finger_at(50.0, 10.0)));
-        assert!(!contains(&s, xf(&s), &finger_at(51.0, 0.0)));
-        assert!(!contains(&s, xf(&s), &finger_at(0.0, 11.0)));
+        assert!(contains(
+            &s,
+            xf(&s),
+            s.object().unwrap().fixed,
+            &finger_at(50.0, 10.0)
+        ));
+        assert!(!contains(
+            &s,
+            xf(&s),
+            s.object().unwrap().fixed,
+            &finger_at(51.0, 0.0)
+        ));
+        assert!(!contains(
+            &s,
+            xf(&s),
+            s.object().unwrap().fixed,
+            &finger_at(0.0, 11.0)
+        ));
         // Turned 90° clockwise: now 20 wide and 100 high.
         let mut r = square(0.0, 0.0, 100.0, 20.0);
         if let NodeKind::GameObject(o) = &mut r {
             o.rotation = 90.0;
         }
-        assert!(contains(&r, xf(&r), &finger_at(0.0, 45.0)));
-        assert!(!contains(&r, xf(&r), &finger_at(45.0, 0.0)));
+        assert!(contains(
+            &r,
+            xf(&r),
+            r.object().unwrap().fixed,
+            &finger_at(0.0, 45.0)
+        ));
+        assert!(!contains(
+            &r,
+            xf(&r),
+            r.object().unwrap().fixed,
+            &finger_at(45.0, 0.0)
+        ));
         // 45°: the corner direction is outside, the long axis inside.
         if let NodeKind::GameObject(o) = &mut r {
             o.rotation = 45.0;
             o.scale = 2.0;
         }
         // Clockwise with y up: the long axis points to (+x, -y).
-        assert!(contains(&r, xf(&r), &finger_at(60.0, -60.0)));
-        assert!(!contains(&r, xf(&r), &finger_at(60.0, 60.0)));
+        assert!(contains(
+            &r,
+            xf(&r),
+            r.object().unwrap().fixed,
+            &finger_at(60.0, -60.0)
+        ));
+        assert!(!contains(
+            &r,
+            xf(&r),
+            r.object().unwrap().fixed,
+            &finger_at(60.0, 60.0)
+        ));
         // A circle.
         let c = NodeKind::GameObject(ObjectData {
             size: Some([100.0, 100.0]),
             shape: Some(Shape::Circle),
             ..ObjectData::default()
         });
-        assert!(contains(&c, xf(&c), &finger_at(35.0, 35.0)));
-        assert!(!contains(&c, xf(&c), &finger_at(40.0, 40.0)));
+        assert!(contains(
+            &c,
+            xf(&c),
+            c.object().unwrap().fixed,
+            &finger_at(35.0, 35.0)
+        ));
+        assert!(!contains(
+            &c,
+            xf(&c),
+            c.object().unwrap().fixed,
+            &finger_at(40.0, 40.0)
+        ));
         // Rounded corners: the corner itself is out, the edge middle is in.
         let mut round = square(0.0, 0.0, 100.0, 100.0);
         if let NodeKind::GameObject(o) = &mut round {
             o.rounding = 50.0;
         }
-        assert!(!contains(&round, xf(&round), &finger_at(48.0, 48.0)));
-        assert!(contains(&round, xf(&round), &finger_at(49.0, 0.0)));
+        assert!(!contains(
+            &round,
+            xf(&round),
+            round.object().unwrap().fixed,
+            &finger_at(48.0, 48.0)
+        ));
+        assert!(contains(
+            &round,
+            xf(&round),
+            round.object().unwrap().fixed,
+            &finger_at(49.0, 0.0)
+        ));
         // Scale 0 contains nothing.
         let mut zero = square(0.0, 0.0, 100.0, 100.0);
         if let NodeKind::GameObject(o) = &mut zero {
             o.scale = 0.0;
         }
-        assert!(!contains(&zero, xf(&zero), &finger_at(0.0, 0.0)));
+        assert!(!contains(
+            &zero,
+            xf(&zero),
+            zero.object().unwrap().fixed,
+            &finger_at(0.0, 0.0)
+        ));
     }
 
     #[test]
@@ -714,9 +812,19 @@ mod tests {
             y: 500.0,
             screen: [1.0, 1.0],
         };
-        assert!(contains(&b, Xform::of(b.object().unwrap()), &f));
+        assert!(contains(
+            &b,
+            Xform::of(b.object().unwrap()),
+            b.object().unwrap().fixed,
+            &f
+        ));
         let w = square(0.0, 0.0, 10.0, 10.0);
-        assert!(!contains(&w, Xform::of(w.object().unwrap()), &f));
+        assert!(!contains(
+            &w,
+            Xform::of(w.object().unwrap()),
+            w.object().unwrap().fixed,
+            &f
+        ));
     }
 
     #[test]

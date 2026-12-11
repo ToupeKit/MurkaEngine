@@ -8,6 +8,7 @@
 //! into a scratch buffer each frame (a null output), so sounds start, end and free their
 //! memory as they would with a device.
 
+use murka_i18n::t;
 use std::collections::HashMap;
 
 use murka_audio::{AudioController, Bus, Mixer, PlayOptions, Sound};
@@ -127,11 +128,21 @@ impl AudioState {
 
     /// Loads a sound file (decoded now if short, otherwise kept compressed to be streamed).
     fn decode(vfs: &dyn Vfs, path: &ResPath) -> Result<Sound, String> {
-        let bytes = vfs
-            .read(path)
-            .map_err(|e| format!("cannot read '{path}': {e}"))?;
+        let bytes = vfs.read(path).map_err(|e| {
+            t!(
+                CoreAudioCannotRead,
+                path = path.as_str(),
+                error = e.to_string()
+            )
+        })?;
         let ext = path.extension().map(str::to_ascii_lowercase);
-        murka_audio::load(bytes, ext.as_deref()).map_err(|e| format!("'{path}': {e}"))
+        murka_audio::load(bytes, ext.as_deref()).map_err(|e| {
+            t!(
+                CoreAudioFileError,
+                path = path.as_str(),
+                error = e.to_string()
+            )
+        })
     }
 
     /// `load.audio(name, path)`: the sound's index. Loading the same name again replaces
@@ -345,14 +356,17 @@ impl AudioState {
                 continue;
             };
             let what = entry.name.as_deref().unwrap_or(entry.path.as_str());
-            let times = if count == 1 {
-                String::new()
+            let message = if count == 1 {
+                t!(CoreAudioDidNotStart, what = what, why = why)
             } else {
-                format!(" {count} times")
+                t!(
+                    CoreAudioDidNotStartTimes,
+                    what = what,
+                    count = count,
+                    why = why
+                )
             };
-            self.warnings.push(format!(
-                "warning: sound '{what}' did not start{times} this frame: {why}\n"
-            ));
+            self.warnings.push(format!("warning: {message}\n"));
         }
     }
 

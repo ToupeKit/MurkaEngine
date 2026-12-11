@@ -1,0 +1,422 @@
+# Сообщения компилятора и VM MurkaPL (крейт murka-lang). Исходный текст: en/lang.txt.
+# Glued phrases: lang.token.* and lang.ctx.* follow "ожидается"/"найдено:" (nominative);
+# lang.header.* follow "после"/"внутри" (genitive); lang.member_what.* follow "нет"
+# (genitive); lang.class.owner_* follow "в" (prepositional); lang.member.* stand in
+# parentheses (nominative).
+
+# Parser
+lang.parse.nothing_to_close = не ожидалось: {token} (здесь нечего закрывать)
+lang.parse.unexpected_inside = не ожидалось: {token} внутри '{opener}'
+
+# Names
+lang.name.undefined = имя '{name}' не определено
+lang.name.undefined_summary = имя '{name}' не определено ({summary})
+lang.name.undefined_did_you_mean = имя '{name}' не определено (возможно, вы имели в виду '{suggestion}'?)
+lang.name.undefined_did_you_mean_member = имя '{name}' не определено (возможно, вы имели в виду {suggestion}?)
+
+# Calls
+lang.call.wrong_count = {name}() принимает {expected}, а {given|передан|передано|передано} {given}
+lang.call.args_none = 0 аргументов
+lang.call.args_exact = {count} {count|аргумент|аргумента|аргументов}
+lang.call.args_range = от {min} до {max} аргументов
+lang.call.args_at_least = не меньше {min} {min|аргумента|аргументов|аргументов}
+lang.call.args_one_of = {list} или {last} {last|аргумент|аргумента|аргументов}
+lang.call.too_many_args = при вызове можно передать не больше {max} {max|аргумента|аргументов|аргументов}
+
+# Operators
+lang.op.cannot_add = нельзя сложить {left} и {right}
+lang.op.cannot_apply = нельзя применить '{op}' к {left} и {right}
+
+# Diagnostics
+lang.diag.too_many_errors = слишком много ошибок; проверка остановлена
+
+# Token names
+lang.token.name = имя '{name}'
+lang.token.integer = целое число
+lang.token.float = дробное число
+lang.token.string = текст в кавычках
+lang.token.fstring = f-строка
+lang.token.end_of_line = конец строки
+lang.token.end_of_file = конец файла
+
+# Lexer
+lang.lex.slash_comment = в MurkaPL комментарии начинаются с '#' ('//' — это деление нацело)
+lang.lex.tilde_eq = «не равно» в MurkaPL пишется как '!=' ('~=' — это из Lua)
+lang.lex.triple_eq = для сравнения в MurkaPL пишите '==' ('===' — это из JavaScript)
+lang.lex.bang_eq_eq = «не равно» в MurkaPL пишется как '!=' ('!==' — это из JavaScript)
+lang.lex.bang = неожиданный символ '!' (для отрицания пишите 'not')
+lang.lex.leading_dot = в дробном числе перед '.' нужна цифра (пишите 0.5, а не .5)
+lang.lex.dot_dot = в MurkaPL нет оператора '..': соединяйте тексты через '+' или f-строку
+lang.lex.dot_dot_note = числа от a до b: range(a, b + 1)
+lang.lex.unexpected_char = неожиданный символ '{char}'
+lang.lex.no_increment = в MurkaPL нет '{op}': пишите {fix}
+lang.lex.non_ascii = в именах пока можно использовать только латинские буквы, цифры и '_'
+lang.lex.reserved_word = слово '{word}' зарезервировано на будущее, его нельзя использовать как имя
+lang.lex.bad_number = неверная запись числа
+lang.lex.number_underscore = '_' в числе должен стоять между двумя цифрами
+lang.lex.float_range = дробное число вне допустимого диапазона
+lang.lex.int_too_large = целое число слишком большое (максимум 9223372036854775807)
+lang.lex.unterminated_string = текст в кавычках не закрыт
+lang.lex.unterminated_string_multiline = текст в кавычках не закрыт (для текста на несколько строк используйте """)
+lang.lex.nested_too_deeply = выражение или блок вложены слишком глубоко (предел {limit})
+lang.lex.unterminated_fstring_brace = незакрытая '{{' в f-строке: закройте её '}}'
+lang.lex.empty_fstring_expr = пустое выражение в f-строке
+lang.lex.escape_at_line_end = неизвестная escape-последовательность '\\' в конце строки
+lang.lex.escape_hex = после '\\x' должны идти две шестнадцатеричные цифры
+lang.lex.escape_unicode = неверная escape-последовательность Unicode (пишите \\u{{HHHH}} с допустимым кодом символа)
+lang.lex.escape_unknown = неизвестная escape-последовательность '\\{char}'
+
+# Operators (run time)
+lang.op.list_too_long = список слишком длинный
+lang.op.int_overflow = переполнение целого числа: {a} {op} {b} не помещается в int
+lang.op.div_by_zero = целочисленное деление на ноль
+lang.op.mod_by_zero = остаток от целочисленного деления на ноль
+lang.op.negative_shift = отрицательная величина сдвига: {count}
+lang.op.string_too_long = текст слишком длинный
+lang.op.repeat_negative = нельзя повторить текст {count} раз
+lang.op.join_note = + соединяет только два текста: вставьте число в f-строку или превратите его в текст через str(...)
+lang.op.func_value_note = здесь функция используется как значение: может быть, вы забыли () для вызова, например random.float() или str(score)?
+lang.op.negate_overflow = переполнение целого числа: -({value}) не помещается в int
+lang.op.cannot_negate = нельзя поменять знак у {ty}
+lang.op.cannot_bit_not = нельзя применить '~' к {ty}
+lang.op.cannot_use_in = нельзя использовать 'in' с {ty} (нужен список, словарь, текст или диапазон)
+lang.op.in_needs_string = для 'in' с текстом слева тоже нужен текст, а получено: {ty}
+lang.op.cannot_compare = нельзя сравнить {left} и {right} с помощью '{op}'
+
+# Argument checks and built-in functions (stdlib)
+lang.expect.int = {func}() ожидает целое число, а получено: {ty}
+lang.expect.number = {func}() ожидает число, а получено: {ty}
+lang.expect.string = {func}() ожидает текст, а получено: {ty}
+lang.expect.list = {func}() ожидает список, а получено: {ty}
+lang.convert.to_int = нельзя преобразовать {value} в int
+lang.convert.string_to_int = нельзя преобразовать текст "{text}" в int
+lang.convert.to_float = нельзя преобразовать {value} в float
+lang.convert.string_to_float = нельзя преобразовать текст "{text}" в float
+lang.range.too_long = диапазон слишком длинный
+lang.len.expects = len() ожидает текст, список, словарь или диапазон, а получено: {ty}
+lang.range.expects_int = range() ожидает целые числа, а получено: {ty}
+lang.range.step_zero = шаг range() не может быть 0
+lang.assert.failed = условие assert не выполнено
+lang.assert.failed_with = условие assert не выполнено: {message}
+lang.wait.expects_number = wait() ожидает число секунд, а получено: {ty}
+lang.wait.nan = wait() ожидает число секунд, а получено: nan
+lang.wait.negative = wait() не может ждать отрицательное время ({seconds} с)
+lang.wait.infinite = wait() нужно конечное число секунд
+
+# Methods of lists, maps and strings
+lang.list.pop_empty = list.pop() у пустого списка
+lang.list.insert_range = list.insert(): индекс {index} вне диапазона (длина {len})
+lang.list.sort_kind = list.sort() умеет сортировать только числа или тексты, а найдено: {ty}
+lang.list.sort_mixed = list.sort() не может сравнивать числа с текстами
+lang.string.split_empty = разделитель в string.split() не может быть пустым
+lang.string.replace_empty = string.replace() не может заменить пустой текст
+
+# math and random
+lang.math.abs_overflow = переполнение целого числа: math.abs({value}) не помещается в int
+lang.math.cannot_convert = {name}() не может преобразовать {value} в int
+lang.math.empty_list = {name}() от пустого списка: в списке нет элементов
+lang.math.clamp_nan = границы clamp не могут быть nan
+lang.math.clamp_bounds = math.clamp() требует lo <= hi, а получено lo = {lo} и hi = {hi}
+lang.random.int_bounds = random.int() требует min <= max, а получено min = {min} и max = {max}
+lang.random.choice_empty = random.choice() у пустого списка
+
+# Map keys
+lang.map.key_nil = ключом словаря не может быть nil
+lang.map.key_nan = ключом словаря не может быть nan
+
+# Globals, fibers, events (VM)
+lang.global.no_value = у глобальной переменной '{name}' ещё нет значения (её объявление 'global' ещё не выполнилось)
+lang.global.const_assign = нельзя присвоить значение константе '{name}'
+lang.global.missing = глобальной переменной '{name}' нет
+lang.field.cannot_set = нельзя задать поле '{name}' у {ty}
+lang.fiber.no_wait_here = здесь нельзя использовать wait: этот код запущен не в файбере
+lang.fiber.no_wait_native = wait нельзя использовать в функции, которую вызывает встроенная функция (например, функция-ключ сортировки или toString)
+lang.fiber.no_wait_import = wait не работает, пока файл импортируется
+lang.fiber.resume_from_script = возобновить файбер может только движок, и не во время работы скрипта
+lang.fiber.nested_overflow = переполнение стека (больше {limit} вложенных вызовов через встроенные функции)
+lang.fiber.gone = этого файбера больше нет (он завершился или был отменён)
+lang.fiber.running = этот файбер уже выполняется
+lang.smooth.no_engine = '{name}.smooth' здесь не работает: плавным изменениям нужен игровой движок
+lang.action.nothing_class = эта строка ничего не делает: '{name}' — это класс, а не действие
+lang.action.nothing_value = эта строка ничего не делает: '{name}' — это значение, а не действие
+
+# Engine objects (VM)
+lang.describe.module = модуль '{name}'
+lang.object.freed = объект {name} уже удалён
+lang.property.read_only = нельзя изменить свойство '{name}' ({target}): оно только для чтения
+lang.index.cannot = {target} не поддерживает индексы
+lang.index.cannot_assign = {target} не поддерживает запись по индексу
+lang.class.cannot_create = нельзя создать {class}: класс движка {name} нельзя создавать из скриптов
+lang.class.not_creatable = класс движка {name} нельзя создавать из скриптов
+
+# Imports and modules
+lang.import.ambiguous = import "{spec}" неоднозначен: есть и '{murka}', и '{mpl}' (укажите расширение)
+lang.import.leaves_project = import "{spec}" выходит за пределы папки проекта
+lang.import.not_found = модуль "{spec}" не найден (искали: {tried})
+lang.import.path_leaves = путь выходит за пределы папки проекта
+lang.import.no_loader = загрузчик исходного кода не настроен
+lang.import.file_not_found = файл не найден
+lang.import.too_large = файл с кодом слишком большой ({size} {size|байт|байта|байт}; предел {limit})
+lang.import.cannot_no_loader = нельзя импортировать "{spec}": загрузчик исходного кода не настроен
+lang.import.cannot_read = не удаётся прочитать модуль '{path}': {message}
+lang.import.imported_here = '{path}' импортируется здесь
+lang.module.failed = модуль '{path}' не загрузился (его код верхнего уровня вызвал ошибку)
+lang.module.no_member = в модуле '{path}' нет '{name}'
+lang.module.no_member_did_you_mean = в модуле '{path}' нет '{name}' (возможно, вы имели в виду '{suggestion}'?)
+lang.module.private = '{name}' — приватное имя модуля '{path}'
+lang.module.loading = '{name}' ещё не определено: модуль '{path}' ещё загружается (цикл импорта: {cycle})
+lang.module.read_only = нельзя присвоить значение '{name}' из модуля '{path}': модули только для чтения
+
+# Declarations, assignment targets and module paths (resolver)
+lang.value_range.between = от {min} до {max}
+lang.value_range.at_least = {min} или больше
+lang.value_range.at_most = не больше {max}
+lang.value_range.any = любое число
+lang.decl.already_in_module = '{name}' уже объявлено в этом модуле
+lang.decl.first_here = впервые объявлено здесь
+lang.decl.already_in_function = '{name}' уже объявлено в этой функции
+lang.path.empty = путь модуля пуст
+lang.path.control_char = неверный путь модуля: в нём есть управляющий символ
+lang.path.backslash = неверный путь модуля "{path}": разделяйте папки знаком '/'
+lang.path.leading_slash = неверный путь модуля "{path}": пути считаются от файла или от папки проекта (уберите '/' в начале)
+lang.path.invalid = неверный путь модуля "{path}"
+lang.assign.const = нельзя присвоить значение константе '{name}'
+lang.assign.functions_const = нельзя присвоить значение '{name}': функции верхнего уровня — константы
+lang.assign.classes_const = нельзя присвоить значение '{name}': классы — константы
+lang.assign.imports_const = нельзя присвоить значение '{name}': импортированные имена — константы
+
+# Compiler limits
+lang.limit.locals = слишком много локальных переменных в одной функции (предел {limit})
+lang.limit.upvalues = слишком много захваченных переменных в одной функции (предел {limit})
+
+# Maps
+lang.map.too_large = словарь слишком большой
+
+# Parser: expected-X contexts ("ожидается {kind} {context}")
+lang.ctx.after = после '{word}'
+lang.ctx.to_import = для импорта
+lang.ctx.event_name = после имени события
+lang.ctx.close_event_names = в конце списка имён обработчика события
+lang.ctx.loop_vars = после переменных цикла
+lang.ctx.module_path = после пути модуля
+lang.ctx.constant_name = после имени константы
+lang.ctx.params_start = в начале списка параметров
+lang.ctx.for_param = для параметра
+lang.ctx.params_close = в конце списка параметров
+lang.ctx.for_type = для типа
+lang.ctx.close_index = в конце индекса
+lang.ctx.super = после 'super' (пишите super.method(...))
+lang.ctx.global = после 'global' (пишите global.name)
+lang.ctx.close_paren = для закрытия '('
+lang.ctx.close_key = в конце вычисляемого ключа
+lang.ctx.map_key = после ключа словаря
+lang.ctx.close_map = в конце словаря
+lang.ctx.close_arguments = в конце аргументов
+lang.ctx.close_list = в конце списка
+
+# Parser: block headers (genitive: "после условия 'if'")
+lang.header.while = условия 'while'
+lang.header.if = условия 'if'
+lang.header.elif = условия 'elif'
+lang.header.for = заголовка 'for'
+
+# Parser
+lang.parse.expected_ctx = ожидается {kind} {context}, а найдено: {found}
+lang.parse.expected_name = ожидается имя {context}, а найдено: {found}
+lang.parse.expected_string = ожидается текст в кавычках {context}, а найдено: {found}
+lang.parse.function_keyword = 'function' — ключевое слово (то же, что 'func')
+lang.parse.function_keyword_note = его нельзя использовать как имя; выберите другое, например 'callback' или 'action'
+lang.parse.expected_newline = после команды ожидается новая строка или ';', а найдено: {found}
+lang.parse.use_elif = пишите 'elif' вместо '{word}'
+lang.parse.else_if_note = пишите 'elif' вместо 'else if'
+lang.parse.elif_else_note = 'elif' и 'else' относятся к 'if' и пишутся до его 'end'
+lang.parse.no_matching_end = у этого '{opener}' нет своего 'end' (вместо него найдено: {found})
+lang.parse.end_note = каждый блок '{opener}' заканчивается своим 'end'
+lang.parse.habit_func = в MurkaPL функции объявляются через 'func', а не '{word}'
+lang.parse.habit_var_typed = в MurkaPL переменные объявляются через 'var': пишите var name: {ty} = value (или просто var name = value)
+lang.parse.habit_var = в MurkaPL переменные объявляются через 'var', а не '{word}'
+lang.parse.global_const_value = глобальной константе нужно значение: global const {name} = ...
+lang.parse.const_value = константе нужно значение: const {name} = ...
+lang.parse.handler_misplaced = обработчики событий можно писать только на верхнем уровне файла или в классе
+lang.parse.handler_class = после '{event}.' ожидается 'class' (пишите func {event}.class("Name"))
+lang.parse.handler_names = обработчик события принимает имена в кавычках: func {event}("Name"), а найдено: {found}
+lang.parse.param_index = {name}[...] не может быть параметром: параметр — это простое имя, а обработчик события принимает имя в кавычках: func pressed("{name}")
+lang.parse.param_index_note = чтобы реагировать только на один объект, проверьте его внутри: if event.object == {name}[1] then ... end
+lang.parse.header_colon = после {what} пишите {keyword}, а не ':'; блок заканчивается словом 'end'
+lang.parse.header_assign = '=' записывает значение; для сравнения внутри {what} используйте '=='
+lang.parse.header_expected = после {what} ожидается {keyword}, а найдено: {found}
+lang.parse.else_colon = после 'else' не нужно ':': блок заканчивается словом 'end'
+lang.parse.try_needs = после 'try' нужен блок 'catch' или 'finally'
+lang.parse.top_level_only = '{what}' можно писать только на верхнем уровне файла
+lang.parse.parent_extends = родительский класс указывается через 'extends': class {name} extends {base}
+lang.parse.class_body = в теле класса можно писать только поля, константы, методы и настройки свойств: перенесите этот код в func ready()
+lang.parse.params_colon = после параметров не нужно ':': тело функции заканчивается словом 'end'
+lang.parse.assign_count = в присваивании {targets} {targets|цель|цели|целей}, но {values} {values|значение|значения|значений}
+lang.parse.compound_one_target = у '{op}=' должна быть ровно одна цель
+lang.parse.compound_one_value_add = у '{op}=' должно быть ровно одно значение (чтобы добавить список, пишите [a, b])
+lang.parse.compound_one_value_use = у '{op}=' должно быть ровно одно значение (чтобы использовать список, пишите [a, b])
+lang.parse.smooth_assign = плавное изменение пишется через '=': object.property.smooth = value, seconds
+lang.parse.smooth_other = smooth работает только со свойствами объектов
+lang.parse.smooth_only_target = плавное изменение должно быть единственной целью присваивания
+lang.parse.smooth_needs_values = плавному изменению нужны новое значение и время в секундах: object.property.smooth = value, seconds
+lang.parse.expected_assign = после целей присваивания ожидается '=', а найдено: {found}
+lang.parse.eq_nothing = это сравнение ничего не делает (возможно, вы имели в виду '=' вместо '=='?)
+lang.parse.expr_nothing = это выражение ничего не делает: отдельной командой может быть только вызов
+lang.parse.missing_parens = не хватает скобок: пишите {callee}({arg}), чтобы вызвать '{callee}' со значением
+lang.parse.cannot_assign = сюда нельзя присвоить значение (только имени, полю или элементу по индексу)
+lang.parse.chained_comparison = сравнения нельзя писать цепочкой (пишите 'a < b and b < c' вместо 'a < b < c')
+lang.parse.int_too_large = целое число слишком большое
+lang.parse.expected_expr = ожидается выражение, а найдено: {found}
+lang.parse.expected_map_key = ожидается ключ словаря (имя, литерал или [expr]), а найдено: {found}
+lang.parse.fstring_unexpected = не ожидалось: {found} в выражении f-строки
+
+# Compiler: names, declarations, locks
+lang.name_meaning.local = локальная переменная или параметр
+lang.name_meaning.member = член класса
+lang.name_meaning.module = переменная, функция или класс файла
+lang.name_meaning.global = глобальная переменная
+lang.name_meaning.builtin = встроенное имя
+lang.name_meaning.object = объект
+lang.name_meaning.sound = звук
+lang.name_meaning.undefined = не определено
+lang.decl.global_already_in_file = глобальная переменная '{name}' уже объявлена в этом файле
+lang.decl.global_builtin = '{name}' — встроенное имя, его нельзя сделать глобальной переменной
+lang.decl.global_mismatch = '{this}' не совпадает с объявлением той же глобальной переменной в другом файле ('{other}'): объявления одной глобальной переменной должны совпадать
+lang.decl.other_here = другое объявление здесь
+lang.member.field = поле
+lang.member.constant = константа
+lang.member.method = метод
+lang.member.property = свойство
+lang.class.native_clash = имя '{name}' в классе {class} ({kind}) уже занято в классе движка {native_class} ({native_kind})
+lang.lock.cannot_assign = нельзя записать {found} в '{name}' (тип закреплён: {lock})
+lang.limit.function_too_large = функция слишком большая для компиляции
+lang.limit.literal_too_many = в литерале слишком много элементов
+lang.lock.nil = тип переменной нельзя закрепить как nil
+lang.lock.qualified_unsupported = тип '{text}' не поддерживается: составной тип пишется как module.Class
+lang.lock.not_imported = '{name}' — не импортированный модуль
+lang.lock.unknown_module = неизвестный модуль '{name}' в типе '{text}'
+
+# Compiler: statements, imports, ranges
+lang.flow.return_outside = 'return' вне функции
+lang.flow.break_outside = 'break' вне цикла
+lang.flow.continue_outside = 'continue' вне цикла
+lang.flow.duplicate_loop_var = переменная цикла '{name}' повторяется
+lang.callback.takes_none = {name} не принимает параметров: {header}
+lang.callback.takes_one = {name} принимает один параметр: {header}
+lang.callback.takes_many = {name} принимает {count} {count|параметр|параметра|параметров}: {header}
+lang.callback.note = движок сам вызывает {name}({params})
+lang.warn.function_value = {name} — это функция; возможно, вы имели в виду {call}?
+lang.warn.value_list_continues = список значений продолжается на следующей строке, потому что эта строка заканчивается на ','; уберите лишнюю ',', если это новая команда
+lang.import.bad_name = '{name}' нельзя использовать как имя этого модуля; пишите: import "{path}" as <name>
+lang.import.private_name = нельзя импортировать '{name}': имена, начинающиеся с '_', приватны для своего модуля
+lang.range.out_of_range = {value} не подходит для {what} (допустимо: {range})
+
+# Compiler: classes, members, parameters
+lang.module.no_member_summary = в модуле '{path}' нет '{name}' ({summary})
+lang.assign.builtin_member = '{name}' — встроенное имя, поэтому здесь оно не означает self.{name}: пишите self.{name} = ..., чтобы задать свойство, или var {name} = ... для новой переменной
+lang.assign.builtin = внутри метода нельзя присвоить значение встроенному имени '{name}': пишите var {name} = ... для новой переменной
+lang.assign.method = нельзя присвоить значение '{name}': это метод класса {owner}
+lang.assign.read_only_property = нельзя присвоить значение '{name}': это свойство класса {class} только для чтения
+lang.limit.params = у функции может быть не больше {max} {max|параметра|параметров|параметров}
+lang.decl.duplicate_param = параметр '{name}' повторяется
+lang.decl.param_needs_default = параметру '{name}' нужно значение по умолчанию, потому что оно есть у одного из предыдущих параметров
+lang.decl.field_in_parent = поле '{name}' уже объявлено в классе {owner}
+lang.decl.already_in_class = '{name}' уже объявлено в классе {class}
+lang.class_body.not_property = в теле класса нельзя задать '{name}': '{head}' — не свойство класса {class}
+lang.class_body.is_method = в теле класса нельзя задать '{name}': это метод класса
+lang.class_body.is_constant = в теле класса нельзя задать '{name}': это константа класса
+lang.class_body.is_read_only = в теле класса нельзя задать '{name}': это свойство класса только для чтения
+lang.class.extend_itself = класс {name} не может наследовать сам себя
+lang.class.parent_later = класс {parent} нужно объявить раньше класса {name}, который его наследует
+lang.class.parent_module = '{name}' — модуль, а не класс
+lang.class.parent_not_class = '{name}' — не класс
+lang.warn.hidden_method = '{name}' здесь — встроенное {name}, а не метод {class}.{name}: пишите self.{name}, чтобы использовать метод
+lang.warn.hidden_field = '{name}' здесь — встроенное {name}, а не поле {class}.{name}: пишите self.{name}, чтобы использовать поле
+
+# Compiler: self, super, globals, events, warnings
+lang.warn.no_field = у {class} нет поля '{name}'
+lang.warn.no_field_did_you_mean = у {class} нет поля '{name}' (возможно, вы имели в виду '{suggestion}'?)
+lang.callback.takes_no_args = {name}() не принимает аргументов: пишите func {name}()
+lang.self.outside_method = 'self' можно использовать только внутри метода
+lang.super.outside_method = 'super' можно использовать только внутри метода
+lang.super.no_parent = 'super' используется в классе {name}, который не наследует другой класс
+lang.warn.object_and_sound = '{name}' — это и объект, и звук; здесь имеется в виду объект — пишите {module}.{name} для звука
+lang.limit.globals = слишком много глобальных переменных в одном модуле
+lang.global.undeclared = глобальной переменной '{name}' нет: ни один файл не объявляет её через 'global {name}'
+lang.global.undeclared_did_you_mean = глобальной переменной '{name}' нет: ни один файл не объявляет её через 'global {name}' (возможно, вы имели в виду '{suggestion}'?)
+lang.event.unknown = неизвестное событие '{name}'
+lang.event.unknown_need_engine = неизвестное событие '{name}' (обработчикам событий нужен игровой движок)
+lang.event.unknown_did_you_mean = неизвестное событие '{name}' (возможно, вы имели в виду '{suggestion}'?)
+lang.event.unknown_summary = неизвестное событие '{name}' ({summary})
+lang.event.no_class_form = у события '{name}' нет формы '.class'
+lang.event.takes_no_name = {name}() не принимает имя: пишите func {name}()
+lang.event.takes_names = событие '{name}' принимает {count} {count|имя|имени|имён} в кавычках, а найдено: {found}
+lang.event.takes_names_range = событие '{name}' принимает от {min} до {max} {max|имени|имён|имён} в кавычках, а найдено: {found}
+lang.warn.no_object = объект с именем '{name}' неизвестен; проверьте имя (большие и маленькие буквы различаются)
+lang.warn.no_object_did_you_mean = объект с именем '{name}' неизвестен; проверьте имя (большие и маленькие буквы различаются); возможно, вы имели в виду '{suggestion}'?
+lang.warn.renamed_method = '{name}' переименован в '{new}': этот метод не вызывается автоматически
+lang.action.nothing_class_create = эта строка ничего не делает: '{name}' — это класс, а не действие (пишите create.class.{name}(...), чтобы создать объект)
+
+# Compiler: types and misc
+lang.lock.not_type = '{name}' — не класс и не тип, который можно закрепить
+lang.lock.unknown_type = неизвестный тип '{name}'
+lang.lock.unknown_type_did_you_mean = неизвестный тип '{name}' (возможно, вы имели в виду '{suggestion}'?)
+lang.call.module_not_function = '{name}' — модуль, а не функция
+lang.assign.object_index = '{name}[...]' — это объект, а не место для присваивания
+lang.assign.object_index_note1 = вместо этого измените его свойство: {name}[0].x = 5
+lang.assign.object_index_note2 = {name}[i] — то же самое, что find.objects("{name}")[i]
+
+# VM: calls, classes, indexes, limits
+# expected: an engine phrase in the nominative ("цвет", "целое число").
+lang.arg.must_be = аргумент {n}: ожидается {expected}, а получено: {got}
+lang.arg.of_func_param = аргумент {n} ({param}) функции {name}(): ожидается {expected}, а получено: {got}
+lang.arg.of_func = аргумент {n} функции {name}(): ожидается {expected}, а получено: {got}
+lang.fiber.cannot_wait_here = здесь нельзя ждать: ждать может только вызов функции
+lang.to_string.not_string = toString() должна вернуть текст, а получено: {ty}
+lang.call.cannot_call = нельзя вызвать {ty}
+lang.call.cannot_call_note = вызывать через (...) можно только функции, методы и классы
+lang.stack_overflow = переполнение стека (больше {limit} вложенных вызовов)
+lang.script_timeout = скрипт работал слишком долго (один вызов скрипта длился дольше {limit})
+lang.duration.seconds = {value} с
+lang.duration.millis = {value} мс
+lang.is.needs_class = справа от 'is' нужен класс или имя типа, а получено: {ty}
+lang.class.cannot_extend = класс {name} не может наследовать {ty} (нужен класс)
+# Prepositional: used as "в {owner}" ("уже объявлено в классе Player").
+lang.class.owner_script = классе {name}
+lang.class.owner_engine = классе движка {name}
+lang.decl.field_in_owner = поле '{name}' уже объявлено в {owner}
+lang.class.clash = имя '{name}' в классе {class} ({kind}) уже занято в {owner} ({other_kind})
+lang.limit.fields = в классе {name} слишком много полей
+lang.index.not_int = индекс для {what} должен быть целым числом (int), а получено: {ty}
+lang.index.out_of_range = индекс {index} для {what} вне диапазона (длина {len})
+
+# VM: members, assignment, iteration
+# Genitive: used as "нет {what}" ("у Player нет поля или метода 'jump'").
+lang.member_what.field_or_method = поля или метода
+lang.member_what.property_or_method = свойства или метода
+lang.member_what.property = свойства
+lang.member_what.method = метода
+lang.member_what.field = поля
+lang.member.missing = у {class} нет {what} '{name}'
+lang.member.missing_did_you_mean = у {class} нет {what} '{name}' (возможно, вы имели в виду '{suggestion}'?)
+lang.member.missing_summary = у {class} нет {what} '{name}' ({summary})
+lang.member.missing_bare = нет {what} '{name}'
+lang.map.no_field = у словаря нет поля '{name}'; пишите {map}["{name}"]
+lang.class.no_constant = в классе {class} нет константы '{name}'
+lang.class.no_constant_did_you_mean = в классе {class} нет константы '{name}' (возможно, вы имели в виду '{suggestion}'?)
+lang.super.class_no_parent = у класса {name} нет родительского класса
+lang.assign.member = нельзя присвоить значение '{name}': это {kind} ({target})
+lang.assign.module_read_only = нельзя присвоить значение '{module}.{name}': модули только для чтения
+lang.assign.class_read_only = нельзя присвоить значение '{class}.{name}': классы только для чтения
+lang.field.cannot_set_did_you_mean = нельзя задать поле '{name}' у {ty} (возможно, вы имели в виду 'smooth'?)
+lang.smooth.plain_note = smooth работает только со свойствами объектов, а не с обычной переменной
+lang.smooth.class_note = для переменной класса укажите объект: Player.score.smooth = 5, 1
+lang.unknown_name = неизвестное имя '{name}'
+lang.index.cannot_assign_type = у {ty} нельзя менять элементы по индексу
+lang.index.string_immutable = текст нельзя менять по индексу (тексты неизменяемы)
+lang.iter.cannot = нельзя перебрать {ty} (нужен список, словарь, диапазон или текст)
+lang.iter.function_note = это функция: может быть, вы забыли скобки?
+lang.iter.map_changed = словарь изменился во время перебора (ключ был добавлен или удалён)
+
+# Diagnostics
+lang.diag.more_frames = ... ещё {hidden} {hidden|вызов|вызова|вызовов} ...

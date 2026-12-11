@@ -1,6 +1,7 @@
 //! Checks of a built APK or of a player template (`murka apk-check`, `docs/export.md` §5.1,
 //! §12): manifest values, ABIs, alignment of every entry, signatures.
 
+use murka_i18n::t;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
@@ -28,7 +29,7 @@ pub fn check_apk(path: &Path, template: bool) -> Result<ApkCheck, ExportError> {
     let file = File::open(path).map_err(|e| ExportError::io(&path.display().to_string(), &e))?;
     let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| {
         ExportError::new(ErrorKind::Io, format!("{}: {e}", path.display()))
-            .hint("hint: give an .apk file made by murka export or Gradle")
+            .hint(t!(ExportCheckGiveApkHint))
     })?;
     let mut c = ApkCheck {
         entries: zip.entries().len(),
@@ -182,7 +183,7 @@ pub fn check_apk(path: &Path, template: bool) -> Result<ApkCheck, ExportError> {
                 Ok(index) => {
                     let text = String::from_utf8_lossy(&index);
                     let mut lines = text.lines();
-                    if lines.next() != Some(INDEX_HEADER) {
+                    if !lines.next().is_some_and(crate::pack::is_index_header) {
                         c.problems.push(format!(
                             "{INDEX_ENTRY} does not start with '{INDEX_HEADER}'"
                         ));

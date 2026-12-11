@@ -59,7 +59,7 @@ impl SourceLoader for MemoryLoader {
         self.files
             .get(path)
             .cloned()
-            .ok_or_else(|| "file not found".to_owned())
+            .ok_or_else(|| murka_i18n::t!(LangImportFileNotFound))
     }
 
     fn exists(&mut self, path: &str) -> bool {

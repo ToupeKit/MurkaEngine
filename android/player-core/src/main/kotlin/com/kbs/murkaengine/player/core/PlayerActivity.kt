@@ -50,9 +50,12 @@ class PlayerOptions(
  *
  * - Fullscreen and immersive, edge to edge and into display cutouts; the screen stays on.
  * - Rotation, resizing and multi-window do not recreate the activity (the manifest lists
- *   them in `configChanges`); the surface just changes size. The orientation is locked to
- *   the project's (`display.orientation` in project.mproj) at run time as well, for hosts
- *   whose manifest cannot know it (the editor's game process).
+ *   them in `configChanges`); the surface just changes size and the GL context stays. The
+ *   orientation is locked to the project's (`display.orientation` in project.mproj) at run
+ *   time as well, for hosts whose manifest cannot know it (the editor's game process).
+ *   "auto" games use `fullUser`: they follow the phone on all four sides but respect the
+ *   rotation lock (docs/m15.1.md §7); the engine reads the current orientation from the
+ *   surface size (`screen.orientation`).
  * - Back: a running game gets it (`input(event)` key "back" and `func back()`) and never closes
  *   by itself, only through `game.exit`; without a running game the activity finishes at once.
  *   Editor runs ([EXTRA_EDITOR_RUN], set only by the editor's Run) are the one exception: when
@@ -85,10 +88,15 @@ open class PlayerActivity : Activity() {
         drawIntoCutouts()
         val options = options()
         editorRun = options.editorRun
+        // The :game process loads its own libmurka.so: the engine's errors of an editor run
+        // must be in the editor's language before the game compiles. Exported games have no
+        // extra; their language comes from game.index (set by the engine on create).
+        intent?.getStringExtra(EXTRA_LANGUAGE)?.takeIf { it.isNotEmpty() }?.let { NativeBridge.setLanguage(it) }
         // The editor knows the project's orientation: lock it before the first frame.
         when (intent?.getStringExtra(EXTRA_ORIENTATION)) {
             "landscape" -> applyOrientation(NativeBridge.ORIENTATION_LANDSCAPE)
             "portrait" -> applyOrientation(NativeBridge.ORIENTATION_PORTRAIT)
+            "auto" -> applyOrientation(NativeBridge.ORIENTATION_AUTO)
         }
         val view = GameView(this, options)
         gameView = view
@@ -138,13 +146,12 @@ open class PlayerActivity : Activity() {
         if (view != null && !errorShown) view.backPressed() else finish()
     }
 
-    /** Locks the screen to the game's orientation (180° turns stay allowed). */
+    /**
+     * Locks the screen to the game's orientation (180° turns stay allowed), or for auto games
+     * lets it follow the phone (`fullUser`: the user's rotation lock is respected).
+     */
     fun applyOrientation(orientation: Int) {
-        val wanted = if (orientation == NativeBridge.ORIENTATION_LANDSCAPE) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-        }
+        val wanted = screenOrientationFor(orientation)
         if (requestedOrientation != wanted) requestedOrientation = wanted
     }
 
@@ -197,13 +204,13 @@ open class PlayerActivity : Activity() {
                 cornerRadius = px(28).toFloat()
             }
         }
-        column.addView(text(getString(R.string.murka_error_title), 22f, onSurface, bold = true))
+        column.addView(text(uiString(R.string.murka_error_title), 22f, onSurface, bold = true))
         val report = reportJson?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
         if (report != null) {
             val file = report.optString("file")
             val line = report.optInt("line")
             if (file.isNotEmpty() && line > 0) {
-                column.addView(text(getString(R.string.murka_error_location, file, line), 15f, muted))
+                column.addView(text(uiString(R.string.murka_error_location, file, line), 15f, muted))
             }
             column.addView(text(report.optString("message"), 18f, errorColor, bold = true))
             val hints = report.optJSONArray("hints")
@@ -213,7 +220,7 @@ open class PlayerActivity : Activity() {
             }
             val trace = report.optJSONArray("trace")
             if (trace != null && trace.length() > 1) {
-                column.addView(text(getString(R.string.murka_error_trace), 14f, muted, bold = true))
+                column.addView(text(uiString(R.string.murka_error_trace), 14f, muted, bold = true))
                 val lines = (0 until trace.length()).joinToString("\n") { i ->
                     val t = trace.getJSONObject(i)
                     "${t.optString("file")}:${t.optInt("line")}  ${t.optString("function")}"
@@ -221,12 +228,12 @@ open class PlayerActivity : Activity() {
                 column.addView(text(lines, 13f, muted, mono = true))
             }
             val more = report.optInt("errors") - 1
-            if (more > 0) column.addView(text(getString(R.string.murka_error_more, more), 14f, muted))
+            if (more > 0) column.addView(text(uiString(R.string.murka_error_more, more), 14f, muted))
         } else {
             column.addView(text(rawMessage ?: "", 15f, errorColor, mono = true))
         }
         val back = Button(this).apply {
-            text = getString(R.string.murka_error_back)
+            text = uiString(R.string.murka_error_back)
             isAllCaps = false
             setTextColor(Color.rgb(0x38, 0x1E, 0x72))
             background = GradientDrawable().apply {
@@ -353,7 +360,31 @@ open class PlayerActivity : Activity() {
         }
     }
 
+    /**
+     * A text of the error screen in the editor's language ([EXTRA_LANGUAGE]). The :game
+     * process is not an AppCompat one, so before Android 13 it would otherwise show the
+     * system's language. An exported game uses the language of the engine's messages, the
+     * editor's at export time (docs/m15.1.md §10.2, answer 99c), so the screen and the error
+     * in it match.
+     */
+    private fun uiString(id: Int, vararg args: Any): String {
+        val tag = intent?.getStringExtra(EXTRA_LANGUAGE)?.takeIf { it.isNotEmpty() }
+            // The library may have failed to load (the error being shown): system language.
+            ?: runCatching { NativeBridge.language() }.getOrNull()
+        if (tag.isNullOrEmpty()) return getString(id, *args)
+        val config = android.content.res.Configuration(resources.configuration)
+        config.setLocale(java.util.Locale.forLanguageTag(tag))
+        return createConfigurationContext(config).getString(id, *args)
+    }
+
     companion object {
+        /**
+         * String extra: the editor's language code (`en`, `ru`, `uk`) for the engine's
+         * messages and the error screen of editor runs (passed to [NativeBridge.setLanguage]).
+         * Absent (exported games): the language stored in the game at export.
+         */
+        const val EXTRA_LANGUAGE = "com.kbs.murkaengine.LANGUAGE"
+
         /** Boolean extra: run with editor-run error handling (stop at the first error). */
         const val EXTRA_EDITOR_RUN = "com.kbs.murkaengine.EDITOR_RUN"
 
@@ -366,7 +397,7 @@ open class PlayerActivity : Activity() {
         /** String extra: the run log file the editor reads (editor runs). */
         const val EXTRA_LOG_FILE = "com.kbs.murkaengine.LOG_FILE"
 
-        /** String extra: "landscape" or "portrait", locked before the game opens. */
+        /** String extra: "landscape", "portrait" or "auto", applied before the game opens. */
         const val EXTRA_ORIENTATION = "com.kbs.murkaengine.ORIENTATION"
 
         /**
@@ -375,4 +406,11 @@ open class PlayerActivity : Activity() {
          */
         const val EXTRA_PHYSICS_DEBUG = "com.kbs.murkaengine.PHYSICS_DEBUG"
     }
+}
+
+/** `ActivityInfo.SCREEN_ORIENTATION_*` for a [NativeBridge.orientation] result. */
+fun screenOrientationFor(orientation: Int): Int = when (orientation) {
+    NativeBridge.ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    NativeBridge.ORIENTATION_AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+    else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
 }

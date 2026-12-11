@@ -43,10 +43,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use murka_i18n::t;
+
 use crate::bytecode::{
     ClassBinding, ClassLock, FunctionProto, Instr, LockType, ModuleProto, TypeTag,
 };
-use crate::compiler::{compile, lock_error};
+use crate::compiler::{compile, lock_error, member_word};
 use crate::diagnostic::{Diagnostic, MurkaError, ScriptError, TraceEntry};
 use crate::docs::{Doc, DocIndex};
 use crate::heap::{
@@ -112,7 +114,7 @@ impl RuntimeError {
     /// the function takes. The VM names the parameter from the function's docs and adds its
     /// usage: "argument 5 (color) of create.Text() must be a color, got int".
     pub fn bad_argument(n: usize, expected: &str, got: &str) -> Self {
-        let mut e = RuntimeError::new(format!("argument {n} must be {expected}, got {got}"));
+        let mut e = RuntimeError::new(t!(LangArgMustBe, n = n, expected = expected, got = got));
         let extra = e.extra_mut();
         extra.argument = Some((n, expected.to_owned(), got.to_owned()));
         extra.usage = true;
@@ -177,7 +179,7 @@ pub(crate) fn join_hints(message: String, hints: &[String]) -> String {
     let mut out = message.replace('\n', " ");
     for h in hints {
         out.push('\n');
-        out.push_str(h);
+        out.push_str(&crate::diagnostic::localize_hint(h));
     }
     out
 }
@@ -217,7 +219,7 @@ impl From<RuntimeError> for Raise {
         if e.suspend.is_some() {
             // Only a native called by a call instruction may suspend (`call_native`); an
             // engine hook (a getter, an operator, ...) returning the request gets an error.
-            Raise::Message("cannot wait here: only a function call can wait".to_owned())
+            Raise::Message(cannot_wait_here())
         } else if !e.catchable {
             Raise::Uncatchable(Box::new(e.joined_message()))
         } else if let Some(v) = e.error_value {
@@ -972,7 +974,7 @@ impl<H> Vm<H> {
     /// A string value, or an error if it is longer than the string limit (§25).
     pub fn new_string(&mut self, text: String) -> Result<Value, RuntimeError> {
         if text.len() > MAX_STRING_BYTES {
-            return Err(RuntimeError::new("string is too long"));
+            return Err(RuntimeError::new(t!(LangOpStringTooLong)));
         }
         if text.len() == 1 {
             let b = text.as_bytes()[0];
@@ -1055,9 +1057,9 @@ impl<H> Vm<H> {
         let r = self.reenter(host, Target::Bound(v, method), &[])?;
         match self.as_str(r) {
             Some(s) => Ok(s.to_owned()),
-            None => Err(RuntimeError::new(format!(
-                "toString() must return a string, got {}",
-                self.type_name(r)
+            None => Err(RuntimeError::new(t!(
+                LangToStringNotString,
+                ty = self.type_name(r)
             ))),
         }
     }
@@ -1268,10 +1270,10 @@ impl<H> Vm<H> {
         if text.len() > self.config.max_source_bytes {
             return Err(MurkaError::Load {
                 path: name.to_owned(),
-                message: format!(
-                    "source file is too large ({} bytes; the limit is {})",
-                    text.len(),
-                    self.config.max_source_bytes
+                message: t!(
+                    LangImportTooLarge,
+                    size = text.len(),
+                    limit = self.config.max_source_bytes
                 ),
             });
         }
@@ -1306,16 +1308,7 @@ impl<H> Vm<H> {
         args: &[Value],
     ) -> Result<Value, ScriptError> {
         if self.native_depth >= self.config.max_native_depth {
-            return Err(ScriptError {
-                error_value: Value::Nil,
-                message: format!(
-                    "stack overflow (more than {} nested calls through native functions)",
-                    self.config.max_native_depth
-                ),
-                trace: Vec::new(),
-                catchable: true,
-                hints: Vec::new(),
-            });
+            return Err(self.nested_overflow_error());
         }
         // The deadline covers one top-level call, including the natives it calls (§21.6).
         let top = self.native_depth == 0;
@@ -1477,11 +1470,11 @@ impl<H> Vm<H> {
         match module {
             Some(name) => {
                 let hints = self.module_hints(&name);
-                join_hints(format!("'{name}' is a module, not a function"), &hints)
+                join_hints(t!(LangCallModuleNotFunction, name = name.as_str()), &hints)
             }
             None => join_hints(
-                format!("cannot call {}", self.type_name(callee)),
-                &["note: only functions, methods and classes can be called with (...)".to_owned()],
+                t!(LangCallCannotCall, ty = self.type_name(callee)),
+                &[format!("note: {}", t!(LangCallCannotCallNote))],
             ),
         }
     }
@@ -1537,11 +1530,10 @@ impl<H> Vm<H> {
         Ok(())
     }
 
+    #[cold]
+    #[inline(never)]
     fn stack_overflow(&self) -> Raise {
-        Raise::Message(format!(
-            "stack overflow (more than {} nested calls)",
-            self.config.max_call_depth
-        ))
+        Raise::Message(t!(LangStackOverflow, limit = self.config.max_call_depth))
     }
 
     /// `ClassName(args)` (§9.2): allocates the instance with lock defaults (for a class with
@@ -1766,8 +1758,21 @@ impl<H> Vm<H> {
             let param = doc.and_then(|d| d.param(n));
             bad_param = param;
             e.message = match param {
-                Some(p) => format!("argument {n} ({p}) of {name}() must be {expected}, got {got}"),
-                None => format!("argument {n} of {name}() must be {expected}, got {got}"),
+                Some(p) => t!(
+                    LangArgOfFuncParam,
+                    n = n,
+                    param = p,
+                    name = name,
+                    expected = expected.as_str(),
+                    got = got.as_str()
+                ),
+                None => t!(
+                    LangArgOfFunc,
+                    n = n,
+                    name = name,
+                    expected = expected.as_str(),
+                    got = got.as_str()
+                ),
             };
         }
         let mut hints = match doc {
@@ -2054,10 +2059,7 @@ impl<H> Vm<H> {
         match self.deadline {
             Some(deadline) if Instant::now() >= deadline => {
                 let limit = self.config.script_timeout.unwrap_or_default();
-                let message = format!(
-                    "script timeout (a script call ran longer than {})",
-                    describe_duration(limit)
-                );
+                let message = t!(LangScriptTimeout, limit = describe_duration(limit));
                 Err(Raise::Uncatchable(Box::new((message, Vec::new()))))
             }
             _ => Ok(()),
@@ -2387,11 +2389,7 @@ impl<H> Vm<H> {
                 let class = self.pop();
                 let v = self.pop();
                 let Some(class) = class.as_obj().filter(|&r| self.heap.class(r).is_some()) else {
-                    return Err(format!(
-                        "'is' needs a class or a type name, got {}",
-                        self.type_name(class)
-                    )
-                    .into());
+                    return Err(self.is_needs_class(class));
                 };
                 let r = self.heap.is_instance_of(v, class);
                 self.push(Value::Bool(r));
@@ -2634,10 +2632,10 @@ impl<H> Vm<H> {
             }) {
                 Some(r) => Some(r),
                 None => {
-                    return Err(format!(
-                        "class {} cannot extend {} (expected a class)",
-                        cp.name,
-                        self.type_name(v)
+                    return Err(t!(
+                        LangClassCannotExtend,
+                        name = cp.name.as_str(),
+                        ty = self.type_name(v)
                     ));
                 }
             },
@@ -2676,9 +2674,11 @@ impl<H> Vm<H> {
         // "class Player", or "engine class Sprite" for members of an engine class.
         let owner = |vm: &Self, owner: GcRef| -> String {
             match vm.heap.class(owner) {
-                Some(c) if c.kind == ClassKind::Script => format!("class {}", c.name),
-                Some(c) => format!("engine class {}", c.name),
-                None => "class ?".to_owned(),
+                Some(c) if c.kind == ClassKind::Script => {
+                    t!(LangClassOwnerScript, name = c.name.as_str())
+                }
+                Some(c) => t!(LangClassOwnerEngine, name = c.name.as_str()),
+                None => t!(LangClassOwnerScript, name = "?"),
             }
         };
         let class_name = &cp.name;
@@ -2691,7 +2691,7 @@ impl<H> Vm<H> {
             let sym = self.heap.intern(&f.name);
             if let Some(&slot) = field_index.get(&sym) {
                 let o = owner(self, fields[usize::from(slot)].owner);
-                return Err(format!("field '{}' is already declared in {o}", f.name));
+                return Err(t!(LangDeclFieldInOwner, name = f.name.as_str(), owner = o));
             }
             if let Some(m) = methods.get(&sym).or_else(|| consts.get(&sym)) {
                 let kind = if methods.contains_key(&sym) {
@@ -2699,18 +2699,20 @@ impl<H> Vm<H> {
                 } else {
                     "constant"
                 };
-                return Err(format!(
-                    "field '{}' in class {class_name} clashes with {kind} '{}' of {}",
-                    f.name,
-                    f.name,
-                    owner(self, m.owner)
+                return Err(t!(
+                    LangClassClash,
+                    kind = member_word("field"),
+                    name = f.name.as_str(),
+                    class = class_name.as_str(),
+                    other_kind = member_word(kind),
+                    owner = owner(self, m.owner)
                 ));
             }
             if let Some(message) = property_clash(self, "field", sym, &f.name) {
                 return Err(message);
             }
             let slot = u16::try_from(fields.len())
-                .map_err(|_| format!("class {class_name} has too many fields"))?;
+                .map_err(|_| t!(LangLimitFields, name = class_name.as_str()))?;
             field_index.insert(sym, slot);
             fields.push(FieldDesc {
                 name: sym,
@@ -2722,14 +2724,23 @@ impl<H> Vm<H> {
             let sym = self.heap.intern(name);
             if let Some(&slot) = field_index.get(&sym) {
                 let o = owner(self, fields[usize::from(slot)].owner);
-                return Err(format!(
-                    "method '{name}' in class {class_name} clashes with field '{name}' of {o}"
+                return Err(t!(
+                    LangClassClash,
+                    kind = member_word("method"),
+                    name = name.as_str(),
+                    class = class_name.as_str(),
+                    other_kind = member_word("field"),
+                    owner = o
                 ));
             }
             if let Some(k) = consts.get(&sym) {
-                return Err(format!(
-                    "method '{name}' in class {class_name} clashes with constant '{name}' of {}",
-                    owner(self, k.owner)
+                return Err(t!(
+                    LangClassClash,
+                    kind = member_word("method"),
+                    name = name.as_str(),
+                    class = class_name.as_str(),
+                    other_kind = member_word("constant"),
+                    owner = owner(self, k.owner)
                 ));
             }
             // A method may override a script or engine method (§9.3). An event method
@@ -2753,14 +2764,23 @@ impl<H> Vm<H> {
             let sym = self.heap.intern(name);
             if let Some(&slot) = field_index.get(&sym) {
                 let o = owner(self, fields[usize::from(slot)].owner);
-                return Err(format!(
-                    "constant '{name}' in class {class_name} clashes with field '{name}' of {o}"
+                return Err(t!(
+                    LangClassClash,
+                    kind = member_word("constant"),
+                    name = name.as_str(),
+                    class = class_name.as_str(),
+                    other_kind = member_word("field"),
+                    owner = o
                 ));
             }
             if let Some(m) = methods.get(&sym) {
-                return Err(format!(
-                    "constant '{name}' in class {class_name} clashes with method '{name}' of {}",
-                    owner(self, m.owner)
+                return Err(t!(
+                    LangClassClash,
+                    kind = member_word("constant"),
+                    name = name.as_str(),
+                    class = class_name.as_str(),
+                    other_kind = member_word("method"),
+                    owner = owner(self, m.owner)
                 ));
             }
             if let Some(message) = property_clash(self, "constant", sym, name) {
@@ -2846,8 +2866,9 @@ impl<H> Vm<H> {
     #[inline(never)]
     fn missing_member(&self, class: GcRef, name: Value, what: &str, fields_only: bool) -> String {
         let name = self.as_str(name).unwrap_or("?");
+        let what = member_what(what);
         let Some(c) = self.heap.class(class) else {
-            return format!("no {what} '{name}'");
+            return t!(LangMemberMissingBare, what = what, name = name);
         };
         let mut candidates: Vec<&str> = c
             .fields
@@ -2868,11 +2889,46 @@ impl<H> Vm<H> {
         candidates.sort_unstable();
         candidates.dedup();
         let native = c.native_base.and_then(|n| self.native_class_name(n));
-        let (hint, hints) = self.member_suggestions(native, name, candidates);
+        let (suggest, hints) = self.member_suggestions(native, name, candidates);
         let message = if c.kind == ClassKind::Module {
-            format!("module '{}' has no member '{name}'{hint}", c.name)
+            match suggest {
+                Suggest::Nothing => t!(LangModuleNoMember, path = c.name.as_str(), name = name),
+                Suggest::DidYouMean(s) => t!(
+                    LangModuleNoMemberDidYouMean,
+                    path = c.name.as_str(),
+                    name = name,
+                    suggestion = s
+                ),
+                Suggest::Summary(s) => t!(
+                    LangModuleNoMemberSummary,
+                    path = c.name.as_str(),
+                    name = name,
+                    summary = s
+                ),
+            }
         } else {
-            format!("{} has no {what} '{name}'{hint}", c.name)
+            match suggest {
+                Suggest::Nothing => t!(
+                    LangMemberMissing,
+                    class = c.name.as_str(),
+                    what = what,
+                    name = name
+                ),
+                Suggest::DidYouMean(s) => t!(
+                    LangMemberMissingDidYouMean,
+                    class = c.name.as_str(),
+                    what = what,
+                    name = name,
+                    suggestion = s
+                ),
+                Suggest::Summary(s) => t!(
+                    LangMemberMissingSummary,
+                    class = c.name.as_str(),
+                    what = what,
+                    name = name,
+                    summary = s
+                ),
+            }
         };
         join_hints(message, &hints)
     }
@@ -2885,11 +2941,11 @@ impl<H> Vm<H> {
         native: Option<&str>,
         name: &str,
         candidates: Vec<&str>,
-    ) -> (String, Vec<String>) {
+    ) -> (Suggest, Vec<String>) {
         if let Some(doc) = native.and_then(|n| self.mistake_doc(n, name)) {
             // `A.destroy()` → `destroy.object("A")`.
             return (
-                format!(" ({})", doc.summary),
+                Suggest::Summary(doc.summary_text()),
                 crate::docs::mistake_hints(doc),
             );
         }
@@ -2897,10 +2953,7 @@ impl<H> Vm<H> {
         let close = crate::docs::close_matches(name, candidates.iter().copied(), |c| {
             doc_of(c).is_some_and(|d| d.aliases.contains(&name))
         });
-        let hint = close
-            .first()
-            .map(|s| format!(" (did you mean '{s}'?)"))
-            .unwrap_or_default();
+        let hint = Suggest::from_close(&close);
         let mut docs: Vec<&Doc> = close.iter().filter_map(|c| doc_of(c)).collect();
         if docs.is_empty() {
             // A class with only a few members of its own (`create.shape`, `Text`): show
@@ -2934,10 +2987,15 @@ impl<H> Vm<H> {
             .constants
             .keys()
             .filter_map(|&k| self.as_str(Value::Obj(k)));
-        let hint = crate::resolver::suggest(text, candidates)
-            .map(|s| format!(" (did you mean '{s}'?)"))
-            .unwrap_or_default();
-        Err(format!("class {} has no constant '{text}'{hint}", c.name))
+        Err(match crate::resolver::suggest(text, candidates) {
+            Some(s) => t!(
+                LangClassNoConstantDidYouMean,
+                class = c.name.as_str(),
+                name = text,
+                suggestion = s
+            ),
+            None => t!(LangClassNoConstant, class = c.name.as_str(), name = text),
+        })
     }
 
     /// The parent's method `name` for `super.name` in a method of `class`.
@@ -2947,7 +3005,7 @@ impl<H> Vm<H> {
             .and_then(|r| self.heap.class(r))
             .ok_or_else(|| "internal error: 'super' outside a class".to_owned())?;
         let Some(parent) = c.superclass.and_then(|p| self.heap.class(p)) else {
-            return Err(format!("class {} has no parent class", c.name));
+            return Err(t!(LangSuperClassNoParent, name = c.name.as_str()));
         };
         let method = name
             .as_obj()
@@ -2961,10 +3019,11 @@ impl<H> Vm<H> {
                 .and_then(|id| self.native_empty_init(id))
         });
         method.ok_or_else(|| {
-            format!(
-                "{} has no method '{}'",
-                parent.name,
-                self.as_str(name).unwrap_or("?")
+            t!(
+                LangMemberMissing,
+                class = parent.name.as_str(),
+                what = member_what("method"),
+                name = self.as_str(name).unwrap_or("?")
             )
         })
     }
@@ -3068,6 +3127,30 @@ impl<H> Vm<H> {
         v.as_obj().filter(|&r| self.heap.class(r).is_some())
     }
 
+    /// The error of too many nested native calls. Out of line so that `reenter`, which is on
+    /// the Rust stack once per level, keeps a small frame.
+    #[cold]
+    #[inline(never)]
+    fn nested_overflow_error(&self) -> ScriptError {
+        ScriptError {
+            error_value: Value::Nil,
+            message: t!(
+                LangFiberNestedOverflow,
+                limit = self.config.max_native_depth
+            ),
+            trace: Vec::new(),
+            catchable: true,
+            hints: Vec::new(),
+        }
+    }
+
+    /// Out of line: this error text must not grow the frame of the dispatch loop (§25).
+    #[cold]
+    #[inline(never)]
+    fn is_needs_class(&self, class: Value) -> Raise {
+        t!(LangIsNeedsClass, ty = self.type_name(class)).into()
+    }
+
     /// `v is <built-in type>`.
     fn type_matches(&self, v: Value, tag: TypeTag) -> bool {
         let object = v.as_obj().map(|r| self.heap.get(r));
@@ -3110,12 +3193,12 @@ impl<H> Vm<H> {
         &self,
         module: &str,
         name: &str,
-    ) -> (String, Vec<String>) {
+    ) -> (Suggest, Vec<String>) {
         let docs = &self.host_info.docs;
         if let Some(doc) = docs.mistake(module, name) {
             // `x.length` → `len(x)`, `math.pow` → `a ** b`.
             return (
-                format!(" ({})", doc.summary),
+                Suggest::Summary(doc.summary_text()),
                 crate::docs::mistake_hints(doc),
             );
         }
@@ -3135,10 +3218,7 @@ impl<H> Vm<H> {
             docs.get(&format!("{module}.{c}"))
                 .is_some_and(|d| d.aliases.contains(&name))
         });
-        let hint = close
-            .first()
-            .map(|s| format!(" (did you mean '{s}'?)"))
-            .unwrap_or_default();
+        let hint = Suggest::from_close(&close);
         let found: Vec<&Doc> = close
             .iter()
             .filter_map(|c| docs.get(&format!("{module}.{c}")))
@@ -3164,12 +3244,40 @@ impl<H> Vm<H> {
         {
             let hints = self.host_info.docs.hints(&format!("{owner_name}.{new}"));
             return join_hints(
-                format!("{owner_name} has no method '{name}' (did you mean '{new}'?)"),
+                t!(
+                    LangMemberMissingDidYouMean,
+                    class = owner_name,
+                    what = member_what("method"),
+                    name = name,
+                    suggestion = new
+                ),
                 &hints,
             );
         }
-        let (hint, hints) = self.builtin_member_suggestions(owner_name, name);
-        join_hints(format!("{owner_name} has no method '{name}'{hint}"), &hints)
+        let (suggest, hints) = self.builtin_member_suggestions(owner_name, name);
+        let message = match suggest {
+            Suggest::Nothing => t!(
+                LangMemberMissing,
+                class = owner_name,
+                what = member_what("method"),
+                name = name
+            ),
+            Suggest::DidYouMean(s) => t!(
+                LangMemberMissingDidYouMean,
+                class = owner_name,
+                what = member_what("method"),
+                name = name,
+                suggestion = s
+            ),
+            Suggest::Summary(s) => t!(
+                LangMemberMissingSummary,
+                class = owner_name,
+                what = member_what("method"),
+                name = name,
+                summary = s
+            ),
+        };
+        join_hints(message, &hints)
     }
 
     /// The name of the variable read just before the current instruction, for hints such as
@@ -3195,9 +3303,10 @@ impl<H> Vm<H> {
     }
 
     fn map_field_error(&self, module: GcRef, name: &str) -> String {
-        format!(
-            "map has no field '{name}'; use {}[\"{name}\"]",
-            self.receiver_name(module)
+        t!(
+            LangMapNoField,
+            name = name,
+            map = self.receiver_name(module)
         )
     }
 
@@ -3342,15 +3451,34 @@ impl<H> Vm<H> {
             return match m.members.get(name) {
                 Some(&v) => Ok(v),
                 None => {
-                    let (hint, hints) = self.builtin_member_suggestions(&m.name, name);
-                    Err(join_hints(
-                        format!("module '{}' has no member '{name}'{hint}", m.name),
-                        &hints,
-                    ))
+                    let (suggest, hints) = self.builtin_member_suggestions(&m.name, name);
+                    let message = match suggest {
+                        Suggest::Nothing => {
+                            t!(LangModuleNoMember, path = m.name.as_str(), name = name)
+                        }
+                        Suggest::DidYouMean(s) => t!(
+                            LangModuleNoMemberDidYouMean,
+                            path = m.name.as_str(),
+                            name = name,
+                            suggestion = s
+                        ),
+                        Suggest::Summary(s) => t!(
+                            LangModuleNoMemberSummary,
+                            path = m.name.as_str(),
+                            name = name,
+                            summary = s
+                        ),
+                    };
+                    Err(join_hints(message, &hints))
                 }
             };
         }
-        Err(format!("{} has no field '{name}'", self.type_name(object)))
+        Err(t!(
+            LangMemberMissing,
+            class = self.type_name(object),
+            what = member_what("field"),
+            name = name
+        ))
     }
 
     /// `SetField(k)`: `object.name = value` with the object on top and the value below it;
@@ -3411,9 +3539,11 @@ impl<H> Vm<H> {
                     Lookup::Missing => None,
                 };
                 if let Some(kind) = kind {
-                    return Err(format!(
-                        "cannot assign to {kind} '{name_text}' of {}",
-                        self.describe(object)
+                    return Err(t!(
+                        LangAssignMember,
+                        kind = member_word(kind),
+                        name = name_text.as_str(),
+                        target = self.describe(object)
                     )
                     .into());
                 }
@@ -3425,15 +3555,17 @@ impl<H> Vm<H> {
                 Err(self.missing_member(class, name, "property", true).into())
             }
             Object::Map(_) => Err(self.map_field_error(module, &name_text).into()),
-            Object::BuiltinModule(m) => Err(format!(
-                "cannot assign to '{}.{name_text}': modules are read-only",
-                m.name
+            Object::BuiltinModule(m) => Err(t!(
+                LangAssignModuleReadOnly,
+                module = m.name.as_str(),
+                name = name_text.as_str()
             )
             .into()),
             Object::Module(_) => Err(self.module_assign_error(r, &name_text).into()),
-            Object::Class(c) => Err(format!(
-                "cannot assign to '{}.{name_text}': classes are read-only",
-                c.name
+            Object::Class(c) => Err(t!(
+                LangAssignClassReadOnly,
+                class = c.name.as_str(),
+                name = name_text.as_str()
             )
             .into()),
             _ => Err(self.plain_field_error(object, &name_text).into()),
@@ -3444,16 +3576,11 @@ impl<H> Vm<H> {
     /// there gets the smooth-change hints: `score.smooth = 5, 1` on a plain variable and
     /// `o.x.smoth = 5, 1` (`docs/engine-api.md` §8).
     fn plain_field_error(&self, object: Value, name: &str) -> String {
-        let message = format!("cannot set field '{name}' on {}", self.type_name(object));
+        let message = t!(LangFieldCannotSet, name = name, ty = self.type_name(object));
         if name == "smooth" {
-            let mut hints = vec![
-                "note: smooth works on object properties only, not on a plain variable".to_owned(),
-            ];
+            let mut hints = vec![format!("note: {}", t!(LangSmoothPlainNote))];
             hints.extend(crate::docs::smooth_hints());
-            hints.push(
-                "note: for a variable of a class, name the object: Player.score.smooth = 5, 1"
-                    .to_owned(),
-            );
+            hints.push(format!("note: {}", t!(LangSmoothClassNote)));
             hints.truncate(crate::docs::MAX_HINT_LINES);
             return join_hints(message, &hints);
         }
@@ -3461,7 +3588,11 @@ impl<H> Vm<H> {
             <= crate::resolver::max_suggestion_distance(name);
         if close {
             return join_hints(
-                format!("{message} (did you mean 'smooth'?)"),
+                t!(
+                    LangFieldCannotSetDidYouMean,
+                    name = name,
+                    ty = self.type_name(object)
+                ),
                 &crate::docs::smooth_hints(),
             );
         }
@@ -3491,9 +3622,11 @@ impl<H> Vm<H> {
             } else {
                 return Err(self.missing_member(class, name, "field", true));
             };
-            return Err(format!(
-                "cannot assign to {kind} '{name_text}' of {}",
-                c.name
+            return Err(t!(
+                LangAssignMember,
+                kind = member_word(kind),
+                name = name_text,
+                target = c.name.as_str()
             ));
         };
         let value = match &c.fields[usize::from(slot)].lock {
@@ -3595,19 +3728,32 @@ impl<H> Vm<H> {
             Some(Object::BuiltinModule(_))
         );
         if !is_module {
-            let e = format!("{} has no method '{name_text}'", self.type_name(receiver));
-            if receiver.is_nil() {
-                // `find.object("Nope").move(1, 2)`: why is it nil?
-                let noted = self.nil_member.take();
-                if let Some(why) = self.nil_hint(host, noted) {
-                    return Err(why.into());
-                }
-            }
-            return Err(e.into());
+            return Err(self.method_not_found(host, receiver, &name_text));
         }
         let member = self.module_member(receiver, &name_text)?;
         self.fiber.stack[base] = member;
         self.call_value(host, argc)
+    }
+
+    /// The error for a method call on a value that has no such method. Out of line: the
+    /// call path is on the Rust stack once per native re-entry level (§25).
+    #[cold]
+    #[inline(never)]
+    fn method_not_found(&mut self, host: &mut H, receiver: Value, name_text: &str) -> Raise {
+        let e = t!(
+            LangMemberMissing,
+            class = self.type_name(receiver),
+            what = member_what("method"),
+            name = name_text
+        );
+        if receiver.is_nil() {
+            // `find.object("Nope").move(1, 2)`: why is it nil?
+            let noted = self.nil_member.take();
+            if let Some(why) = self.nil_hint(host, noted) {
+                return why.into();
+            }
+        }
+        e.into()
     }
 
     /// `GetHostName(k)`: the value of a known host name, from the host (engine-api.md §2).
@@ -3616,7 +3762,7 @@ impl<H> Vm<H> {
         let name = self.constant(module, k)?;
         let Some(hook) = self.host_name_hook else {
             let text = self.as_str(name).unwrap_or("?");
-            return Err(format!("unknown name '{text}'").into());
+            return Err(t!(LangUnknownName, name = text).into());
         };
         let v = hook(self, host, name)?;
         self.push(v);
@@ -3694,10 +3840,7 @@ impl<H> Vm<H> {
     #[inline(never)]
     fn set_index(&mut self, object: Value, index: Value, value: Value) -> Result<(), String> {
         let Some(r) = object.as_obj() else {
-            return Err(format!(
-                "cannot assign to an index of {}",
-                self.type_name(object)
-            ));
+            return Err(t!(LangIndexCannotAssignType, ty = self.type_name(object)));
         };
         match self.heap.get(r) {
             Object::List(items) => {
@@ -3714,13 +3857,8 @@ impl<H> Vm<H> {
                     None => Ok(()),
                 }
             }
-            Object::String(_) => {
-                Err("cannot assign to an index of a string (strings are immutable)".to_owned())
-            }
-            _ => Err(format!(
-                "cannot assign to an index of {}",
-                self.type_name(object)
-            )),
+            Object::String(_) => Err(t!(LangIndexStringImmutable)),
+            _ => Err(t!(LangIndexCannotAssignType, ty = self.type_name(object))),
         }
     }
 
@@ -3770,7 +3908,7 @@ impl<H> Vm<H> {
                 self.write_value(&mut text, v, false, &mut Vec::new());
             }
             if text.len() > MAX_STRING_BYTES {
-                return Err("string is too long".to_owned().into());
+                return Err(t!(LangOpStringTooLong).into());
             }
         }
         self.fiber.stack.truncate(start);
@@ -3801,10 +3939,7 @@ impl<H> Vm<H> {
                 index: 0,
             },
             _ => {
-                let message = format!(
-                    "cannot iterate over {} (expected a list, map, range or string)",
-                    self.type_name(iterable)
-                );
+                let message = t!(LangIterCannot, ty = self.type_name(iterable));
                 if self.type_name(iterable) != "func" {
                     return Err(message);
                 }
@@ -3812,7 +3947,7 @@ impl<H> Vm<H> {
                 return Err(join_hints(
                     message,
                     &[
-                        "note: this is a function: did you forget the parentheses?".to_owned(),
+                        format!("note: {}", t!(LangIterFunctionNote)),
                         "example: for i in range(10) do print(i) end".to_owned(),
                     ],
                 ));
@@ -3853,9 +3988,7 @@ impl<H> Vm<H> {
                     .map(*map)
                     .ok_or_else(|| "internal error: no map".to_owned())?;
                 if m.version() != *version {
-                    return Err(
-                        "map changed during iteration (a key was added or removed)".to_owned()
-                    );
+                    return Err(t!(LangIterMapChanged));
                 }
                 loop {
                     match m.entry_at(*pos) {
@@ -3944,9 +4077,12 @@ fn mark_fiber(heap: &mut Heap, fiber: &Fiber) {
 
 fn describe_duration(d: Duration) -> String {
     if d.subsec_nanos() == 0 {
-        format!("{} s", d.as_secs())
+        t!(LangDurationSeconds, value = d.as_secs())
     } else {
-        format!("{} ms", d.as_millis())
+        t!(
+            LangDurationMillis,
+            value = d.as_millis().min(u128::from(u64::MAX)) as u64
+        )
     }
 }
 
@@ -3959,9 +4095,10 @@ pub(crate) fn sequence_index(
     len: usize,
 ) -> Result<usize, String> {
     let Value::Int(i) = index else {
-        return Err(format!(
-            "{what} index must be an int, got {}",
-            ops::type_name(heap, index)
+        return Err(t!(
+            LangIndexNotInt,
+            what = what,
+            ty = ops::type_name(heap, index)
         ));
     };
     // Lengths are below 2^32, so they fit in an i64 on every target.
@@ -3969,7 +4106,42 @@ pub(crate) fn sequence_index(
     let pos = if i < 0 { i.checked_add(n) } else { Some(i) };
     match pos {
         Some(p) if (0..n).contains(&p) => Ok(p as usize),
-        _ => Err(format!("{what} index {i} is out of range (length {len})")),
+        _ => Err(t!(LangIndexOutOfRange, what = what, index = i, len = len)),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn cannot_wait_here() -> String {
+    t!(LangFiberCannotWaitHere)
+}
+
+/// How a missing member is suggested in the error: nothing, the closest name, or the advice
+/// of a documented mistake.
+pub(crate) enum Suggest {
+    Nothing,
+    DidYouMean(String),
+    Summary(String),
+}
+
+impl Suggest {
+    fn from_close(close: &[&str]) -> Self {
+        close
+            .first()
+            .map_or(Suggest::Nothing, |s| Suggest::DidYouMean((*s).to_owned()))
+    }
+}
+
+/// The kind of a missing member in the process language (`what` is one of the English
+/// identifiers used by the callers).
+fn member_what(what: &str) -> String {
+    match what {
+        "field or method" => t!(LangMemberWhatFieldOrMethod),
+        "property or method" => t!(LangMemberWhatPropertyOrMethod),
+        "property" => t!(LangMemberWhatProperty),
+        "method" => t!(LangMemberWhatMethod),
+        "field" => t!(LangMemberWhatField),
+        other => other.to_owned(),
     }
 }
 
@@ -4031,18 +4203,17 @@ pub(crate) fn check_arity(
     if ok {
         return Ok(());
     }
-    let plural = |n: usize| if n == 1 { "argument" } else { "arguments" };
     let expected = match max {
-        Some(max) if max == min => format!("{min} {}", plural(min)),
-        Some(max) => format!("{min} to {max} arguments"),
-        None => format!("at least {min} {}", plural(min)),
+        Some(max) if max == min => t!(LangCallArgsExact, count = min),
+        Some(max) => t!(LangCallArgsRange, min = min, max = max),
+        None => t!(LangCallArgsAtLeast, min = min),
     };
-    let given = if argc == 1 {
-        "1 was given".to_owned()
-    } else {
-        format!("{argc} were given")
-    };
-    Err(format!("{name}() takes {expected} but {given}"))
+    Err(t!(
+        LangCallWrongCount,
+        name = name,
+        expected = expected,
+        given = argc
+    ))
 }
 
 #[cfg(test)]

@@ -24,6 +24,8 @@ mod walk;
 
 use std::rc::Rc;
 
+use murka_i18n::t;
+
 pub use edit::{EditError, EditResult, Op};
 pub use json::{ObjectBox, scene_doc_json, scene_doc_json_full, scene_doc_json_with};
 pub use lit::{ColorForm, Lit};
@@ -46,16 +48,25 @@ impl Project {
     /// Reads `project.mproj` and every `.murka`/`.mpl` file of the project.
     pub fn open(vfs: Rc<dyn Vfs>) -> Result<Project, String> {
         let path = ResPath::new(MANIFEST_FILE).map_err(|e| e.to_string())?;
-        let text = vfs
-            .read_to_string(&path)
-            .map_err(|e| format!("cannot read {MANIFEST_FILE}: {e}"))?;
+        let text = vfs.read_to_string(&path).map_err(|e| {
+            t!(
+                SceneProjectCannotRead,
+                file = MANIFEST_FILE,
+                error = e.to_string()
+            )
+        })?;
         let manifest = match Manifest::parse(murka_lang::SourceId(0), &text) {
             Ok((m, _)) => m,
             Err(d) => {
-                let first = d.first().map_or_else(String::new, |d| {
-                    format!(" (line {}: {})", d.loc.line, d.message)
+                return Err(match d.first() {
+                    Some(d) => t!(
+                        SceneProjectHasErrorsAt,
+                        file = MANIFEST_FILE,
+                        line = d.loc.line,
+                        message = &d.message
+                    ),
+                    None => t!(SceneProjectHasErrors, file = MANIFEST_FILE),
                 });
-                return Err(format!("{MANIFEST_FILE} has errors{first}"));
             }
         };
         let mut sources = Sources::default();
@@ -88,7 +99,7 @@ impl Project {
     pub fn read(&self, scene: &str) -> Result<SceneCode, String> {
         let name = self
             .scene_name(scene)
-            .ok_or_else(|| format!("there is no scene named '{scene}' in {MANIFEST_FILE}"))?;
+            .ok_or_else(|| t!(SceneReadNoScene, scene = scene, file = MANIFEST_FILE))?;
         read::read_scene(self.vfs.as_ref(), &self.manifest, &self.sources, &name)
     }
 

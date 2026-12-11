@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,9 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
@@ -63,7 +62,10 @@ import com.kbs.murkaengine.editor.scene.ObjKind
 import com.kbs.murkaengine.editor.scene.SceneColor
 import com.kbs.murkaengine.editor.scene.SceneObject
 import com.kbs.murkaengine.editor.scene.SceneOps
+import com.kbs.murkaengine.editor.scene.ScrollMembers
 import com.kbs.murkaengine.editor.scene.Snap
+import com.kbs.murkaengine.editor.ui.components.Choice
+import com.kbs.murkaengine.editor.ui.components.ChoiceGroup
 import com.kbs.murkaengine.editor.ui.components.TooltipIconButton
 import com.kbs.murkaengine.editor.ui.components.icon
 import kotlin.math.round
@@ -73,7 +75,9 @@ interface PropertyActions {
     /** Writes [values] of the selected object (one undo step). */
     fun set(values: List<Pair<String, DataValue>>)
     fun rename()
-    fun pickColor(current: SceneColor)
+
+    /** The color dialog for [key] (`color`, or a joystick's `knob.color`). */
+    fun pickColor(current: SceneColor, key: String = "color")
     fun pictureMenu(): List<String>
     fun importPicture()
     fun openCode(line: Int)
@@ -83,6 +87,12 @@ interface PropertyActions {
     fun newCollision()
     /** "Edit collision…": the collision editor for [path]. */
     fun editCollision(path: String)
+
+    /** A scroll's "Objects inside" dialog (docs/m15.1.md §11). */
+    fun chooseMembers()
+
+    /** The name of the scroll with object index [index], for the member note. */
+    fun objectName(index: Int): String?
 }
 
 /** A number as the panel shows it: whole numbers without a fraction, else up to 2 decimals. */
@@ -137,6 +147,9 @@ fun PropertiesPanel(o: SceneObject, actions: PropertyActions, modifier: Modifier
         if (o.fixed) {
             Text(stringResource(R.string.scene_fixed_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        o.memberOf?.let(actions::objectName)?.let { scroll ->
+            Text(stringResource(R.string.scene_member_note, scroll), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             NumberProp(o, "x", stringResource(R.string.scene_prop_x), actions, Modifier.weight(1f))
@@ -157,6 +170,16 @@ fun PropertiesPanel(o: SceneObject, actions: PropertyActions, modifier: Modifier
                 }
             }
         }
+        if (o.kind == ObjKind.Scroll) {
+            ScrollProps(o, actions)
+            Spacer(Modifier.padding(8.dp))
+            return@Column
+        }
+        if (o.kind == ObjKind.Joystick) {
+            JoystickProps(o, actions)
+            Spacer(Modifier.padding(8.dp))
+            return@Column
+        }
         if (o.kind == ObjKind.Class && o.base == "Text") {
             NumberProp(o, "scale", stringResource(R.string.scene_prop_size), actions, min = 0.01, decimals = true)
         }
@@ -167,6 +190,11 @@ fun PropertiesPanel(o: SceneObject, actions: PropertyActions, modifier: Modifier
         AlphaProp(o, actions)
         SwitchProp(o, "visible", stringResource(R.string.scene_prop_visible), true, actions)
         if (o.kind != ObjKind.Text) SwitchProp(o, "flipX", stringResource(R.string.scene_prop_flip), false, actions)
+        // A class that extends Scroll or Joystick has no physics body.
+        if (o.isScroll || o.isJoystick) {
+            Spacer(Modifier.padding(8.dp))
+            return@Column
+        }
         PhysicsProp(o, actions)
         if (o.text("type") != null || o.isLocked("type")) {
             CollisionProp(o, actions)
@@ -287,43 +315,48 @@ private fun TextProp(o: SceneObject, actions: PropertyActions) {
 }
 
 @Composable
-private fun ColorProp(o: SceneObject, actions: PropertyActions) {
-    val label = stringResource(R.string.scene_prop_color)
-    if (o.isLocked("color")) {
-        LockedProp(o, "color", label, actions)
+private fun ColorProp(o: SceneObject, actions: PropertyActions, key: String = "color", label: String = stringResource(R.string.scene_prop_color)) {
+    if (o.isLocked(key)) {
+        LockedProp(o, key, label, actions)
         return
     }
-    val c = o.color() ?: SceneColor.White
+    val c = o.color(key) ?: SceneColor.White
+    val transparent = o.colorIsTransparent(key)
     Row(
         Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
-            .clickable { actions.pickColor(c) }
+            .clickable { actions.pickColor(c, key) }
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        Text(c.hex, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            if (transparent) stringResource(R.string.scene_color_transparent) else c.hex,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Spacer(Modifier.width(10.dp))
         Box(
             Modifier
                 .size(28.dp)
                 .clip(CircleShape)
-                .background(Color(SceneColor.channel(c.r), SceneColor.channel(c.g), SceneColor.channel(c.b)))
+                .then(
+                    if (transparent) Modifier else Modifier.background(Color(SceneColor.channel(c.r), SceneColor.channel(c.g), SceneColor.channel(c.b))),
+                )
                 .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
         )
     }
 }
 
 @Composable
-private fun PictureProp(o: SceneObject, actions: PropertyActions) {
-    val label = stringResource(R.string.scene_prop_picture)
-    if (o.isLocked("picture")) {
-        LockedProp(o, "picture", label, actions)
+private fun PictureProp(o: SceneObject, actions: PropertyActions, key: String = "picture", label: String = stringResource(R.string.scene_prop_picture)) {
+    if (o.isLocked(key)) {
+        LockedProp(o, key, label, actions)
         return
     }
     var open by remember { mutableStateOf(false) }
-    val current = o.text("picture")
+    val current = o.text(key)
     Box {
         Row(
             Modifier
@@ -346,10 +379,10 @@ private fun PictureProp(o: SceneObject, actions: PropertyActions) {
             Icon(Icons.Filled.ArrowDropDown, null)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            if (o.kind != ObjKind.Picture) {
+            if (o.kind != ObjKind.Picture || key != "picture") {
                 DropdownMenuItem(text = { Text(stringResource(R.string.scene_picture_none)) }, onClick = {
                     open = false
-                    if (current != null) actions.set(listOf("picture" to DataValue.Nil))
+                    if (current != null) actions.set(listOf(key to DataValue.Nil))
                 })
             }
             for (p in actions.pictureMenu()) {
@@ -358,19 +391,22 @@ private fun PictureProp(o: SceneObject, actions: PropertyActions) {
                     leadingIcon = { Icon(icon(R.drawable.ic_image), null) },
                     onClick = {
                         open = false
-                        if (p != current) actions.set(listOf("picture" to DataValue.Str(p)))
+                        if (p != current) actions.set(listOf(key to DataValue.Str(p)))
                     },
                 )
             }
-            HorizontalDivider()
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.scene_picture_import)) },
-                leadingIcon = { Icon(icon(R.drawable.ic_download), null) },
-                onClick = {
-                    open = false
-                    actions.importPicture()
-                },
-            )
+            // Import sets the object's own picture; a knob picture is chosen after importing.
+            if (key == "picture") {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.scene_picture_import)) },
+                    leadingIcon = { Icon(icon(R.drawable.ic_download), null) },
+                    onClick = {
+                        open = false
+                        actions.importPicture()
+                    },
+                )
+            }
         }
     }
 }
@@ -464,17 +500,12 @@ private fun PhysicsProp(o: SceneObject, actions: PropertyActions) {
     Column {
         Text(label, style = MaterialTheme.typography.bodyLarge)
         Spacer(Modifier.padding(2.dp))
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            options.forEachIndexed { i, (value, text) ->
-                SegmentedButton(
-                    selected = current == value,
-                    onClick = { if (current != value) actions.set(listOf("type" to (value?.let(DataValue::Str) ?: DataValue.Nil))) },
-                    shape = SegmentedButtonDefaults.itemShape(i, options.size),
-                    icon = {},
-                    label = { Text(text, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                )
-            }
-        }
+        // ChoiceGroup stacks the buttons when a word does not fit (Ukrainian «Кінематичне»).
+        ChoiceGroup(
+            choices = options.map { (value, text) -> Choice(value, text) },
+            selected = current,
+            onSelect = { value -> if (current != value) actions.set(listOf("type" to (value?.let(DataValue::Str) ?: DataValue.Nil))) },
+        )
     }
 }
 
@@ -572,6 +603,124 @@ private fun CollisionProp(o: SceneObject, actions: PropertyActions) {
                 Text(stringResource(R.string.scene_collision_edit))
             }
         }
+    }
+}
+
+/**
+ * A Scroll's fields (docs/m15.1.md §11): background color and picture, alpha, visible,
+ * fixed, direction, deadzone, fling and the objects inside.
+ */
+@Composable
+private fun ScrollProps(o: SceneObject, actions: PropertyActions) {
+    ColorProp(o, actions)
+    PictureProp(o, actions)
+    AlphaProp(o, actions)
+    SwitchProp(o, "visible", stringResource(R.string.scene_prop_visible), true, actions)
+    SwitchProp(o, "fixed", stringResource(R.string.scene_prop_fixed), false, actions, supporting = stringResource(R.string.scene_prop_fixed_hint))
+    ChoiceProp(
+        o, "direction", stringResource(R.string.scene_prop_direction), "vertical",
+        listOf(
+            "vertical" to stringResource(R.string.scene_direction_vertical),
+            "horizontal" to stringResource(R.string.scene_direction_horizontal),
+            "both" to stringResource(R.string.scene_direction_both),
+        ),
+        actions,
+    )
+    NumberProp(o, "deadzone", stringResource(R.string.scene_prop_deadzone), actions, min = 0.0)
+    SwitchProp(o, "momentum", stringResource(R.string.scene_prop_fling), true, actions, supporting = stringResource(R.string.scene_prop_fling_hint))
+    MembersProp(o, actions)
+}
+
+/**
+ * A Joystick's fields (docs/m15.1.md §11): radius, type, deadzone, fixed, the base's and the
+ * knob's look, alpha and visible. Width and height are the touch area.
+ */
+@Composable
+private fun JoystickProps(o: SceneObject, actions: PropertyActions) {
+    NumberProp(o, "radius", stringResource(R.string.scene_prop_radius), actions, min = 1.0)
+    ChoiceProp(
+        o, "type", stringResource(R.string.scene_prop_joystick_type), "fixed",
+        listOf(
+            "fixed" to stringResource(R.string.scene_joystick_fixed),
+            "dynamic" to stringResource(R.string.scene_joystick_dynamic),
+            "following" to stringResource(R.string.scene_joystick_following),
+        ),
+        actions,
+        supporting = stringResource(R.string.scene_joystick_type_hint),
+    )
+    NumberProp(o, "deadzone", stringResource(R.string.scene_prop_deadzone), actions, min = 0.0)
+    SwitchProp(o, "fixed", stringResource(R.string.scene_prop_fixed), false, actions, supporting = stringResource(R.string.scene_prop_fixed_hint))
+    ColorProp(o, actions, "color", stringResource(R.string.scene_prop_base_color))
+    PictureProp(o, actions, "picture", stringResource(R.string.scene_prop_base_picture))
+    ColorProp(o, actions, "knob.color", stringResource(R.string.scene_prop_knob_color))
+    PictureProp(o, actions, "knob.picture", stringResource(R.string.scene_prop_knob_picture))
+    // Not set: the knob's diameter is the radius.
+    NumberProp(o, "knob.size", stringResource(R.string.scene_prop_knob_size), actions, min = 1.0, fallback = o.num("radius"))
+    AlphaProp(o, actions)
+    SwitchProp(o, "visible", stringResource(R.string.scene_prop_visible), true, actions)
+}
+
+/** A choice of words written bare (`direction`, a joystick's `type`), as segmented buttons. */
+@Composable
+private fun ChoiceProp(
+    o: SceneObject,
+    key: String,
+    label: String,
+    default: String,
+    options: List<Pair<String, String>>,
+    actions: PropertyActions,
+    supporting: String? = null,
+) {
+    if (o.isLocked(key)) {
+        LockedProp(o, key, label, actions)
+        return
+    }
+    val current = o.text(key) ?: default
+    Column {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.padding(2.dp))
+        ChoiceGroup(
+            choices = options.map { (value, text) -> Choice(value, text) },
+            selected = current,
+            onSelect = { value -> if (current != value) actions.set(listOf(key to DataValue.Str(value))) },
+        )
+        supporting?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+        }
+    }
+}
+
+/** "Objects inside" of a scroll: the names as chips and "Choose…" (docs/m15.1.md §11). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MembersProp(o: SceneObject, actions: PropertyActions) {
+    val label = stringResource(R.string.scene_prop_objects)
+    if (o.isLocked("objects")) {
+        LockedProp(o, "objects", label, actions)
+        return
+    }
+    val names = ScrollMembers.current(o)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        if (names.isEmpty()) {
+            Text(stringResource(R.string.scene_objects_none), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (n in names) {
+                    Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Text(
+                            n,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+        OutlinedButton(onClick = actions::chooseMembers) { Text(stringResource(R.string.scene_objects_choose)) }
     }
 }
 

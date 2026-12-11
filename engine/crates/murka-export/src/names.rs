@@ -1,6 +1,8 @@
 //! Package names, key names and file names of exports (moved from `murka-cli`, texts
 //! unchanged): every error shows how to write it.
 
+use murka_i18n::t;
+
 use crate::{Warning, WarningKind};
 
 /// The package names of MurkaEngine itself: a game must not take them.
@@ -74,9 +76,7 @@ pub fn check_alias(alias: &str) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err(format!(
-            "key name {alias:?}: use Latin letters, digits, '_', '-' or '.' (example: --alias game)"
-        ))
+        Err(t!(ExportAliasBad, alias = format!("{alias:?}")))
     }
 }
 
@@ -93,64 +93,56 @@ pub fn check_package(id: &str) -> Result<Vec<Warning>, String> {
         id.to_owned()
     };
     let shown = shortened.as_str();
+    let shown = format!("{shown:?}");
     let fail = |problem: String| {
-        Err(format!(
-            "{problem}\n  example: package = \"{PACKAGE_EXAMPLE}\" in project.mproj, or \
-             --package {PACKAGE_EXAMPLE}\n  note: the package name is the game's id on the \
-             phone and in Google Play: two or more parts with dots between them, each \
-             starting with a Latin letter; only a-z, A-Z, 0-9 and _"
+        Err(t!(
+            ExportPackageFail,
+            problem = problem,
+            example = PACKAGE_EXAMPLE
         ))
     };
     if id.trim().is_empty() {
-        return fail("the game has no package name".to_owned());
+        return fail(t!(ExportPackageEmpty));
     }
     if id.chars().any(char::is_whitespace) {
-        return fail(format!("package name {shown:?} has a space in it"));
+        return fail(t!(ExportPackageSpace, shown = &shown));
     }
     if RESERVED_PACKAGES.contains(&id) || id.starts_with("com.kbs.murkaengine.") {
-        return fail(format!(
-            "package name {shown:?} belongs to MurkaEngine itself; choose your own"
-        ));
+        return fail(t!(ExportPackageReserved, shown = &shown));
     }
     let parts: Vec<&str> = id.split('.').collect();
     if parts.len() < 2 {
-        return fail(format!(
-            "package name {shown:?} needs at least two parts with a dot between them"
-        ));
+        return fail(t!(ExportPackageOnePart, shown = &shown));
     }
     for part in &parts {
         let Some(first) = part.chars().next() else {
-            return fail(format!(
-                "package name {shown:?} has an empty part (two dots together, or a dot at the start or end)"
-            ));
+            return fail(t!(ExportPackageEmptyPart, shown = &shown));
         };
         if let Some(bad) = part
             .chars()
             .find(|c| !(c.is_ascii_alphanumeric() || *c == '_'))
         {
-            return fail(format!(
-                "package name {shown:?}: '{bad}' is not allowed, only Latin letters, digits and _"
+            return fail(t!(
+                ExportPackageBadChar,
+                shown = &shown,
+                bad = bad.to_string()
             ));
         }
         if !first.is_ascii_alphabetic() {
-            return fail(format!(
-                "package name {shown:?}: the part '{part}' must start with a Latin letter"
-            ));
+            return fail(t!(ExportPackageBadStart, shown = &shown, part = *part));
         }
     }
     if id.len() > 150 {
-        return fail(format!(
-            "package name {shown:?} is too long ({} characters, at most 150)",
-            id.len()
-        ));
+        return fail(t!(ExportPackageTooLong, shown = &shown, length = id.len()));
     }
     let mut warnings = Vec::new();
     if parts[0] == "com" && parts[1] == "example" {
         warnings.push(Warning::new(
             WarningKind::ExamplePackage,
-            format!(
-                "package name {shown:?} is fine for testing, but Google Play does not accept \
-                 com.example: choose your own before publishing (like {PACKAGE_EXAMPLE})"
+            t!(
+                ExportPackageWarnExample,
+                shown = &shown,
+                example = PACKAGE_EXAMPLE
             ),
         ));
     }
@@ -160,18 +152,18 @@ pub fn check_package(id: &str) -> Result<Vec<Warning>, String> {
     {
         warnings.push(Warning::new(
             WarningKind::JavaKeywordPackage,
-            format!(
-                "package name {shown:?} has the part '{word}', a reserved word of Java; it may \
-                 break some Android tools: choose a different word (like {PACKAGE_EXAMPLE})"
+            t!(
+                ExportPackageWarnJavaKeyword,
+                shown = &shown,
+                word = *word,
+                example = PACKAGE_EXAMPLE
             ),
         ));
     }
     if id.chars().any(|c| c.is_ascii_uppercase()) {
         warnings.push(Warning::new(
             WarningKind::UppercasePackage,
-            format!(
-                "package name {shown:?} has capital letters; package names are usually all lowercase"
-            ),
+            t!(ExportPackageWarnUppercase, shown = &shown),
         ));
     }
     Ok(warnings)

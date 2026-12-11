@@ -8,13 +8,15 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
+use murka_i18n::t;
+
 use super::{NoWait, Raise, RuntimeError, Vm};
 use crate::ast::StmtKind;
 use crate::bytecode::ModuleProto;
 use crate::compiler::compile;
 use crate::diagnostic::{Diagnostic, MurkaError, ScriptError};
 use crate::heap::{Closure, ModuleObj, ModuleState, Object};
-use crate::parser::parse;
+use crate::parser::parse_with_aliases;
 use crate::project::{CORE_PATH, FileIndex, ProjectIndex};
 use crate::resolver::{CompileEnv, GlobalInfo, check_path_syntax};
 use crate::source::{SourceId, Span};
@@ -84,9 +86,11 @@ fn find_file(
     }
     let [murka, mpl] = EXTENSIONS.map(|ext| format!("{base}{ext}"));
     match (exists(&murka), exists(&mpl)) {
-        (true, true) => Err(format!(
-            "import \"{spec}\" is ambiguous: both '{murka}' and '{mpl}' exist (write the \
-             extension)"
+        (true, true) => Err(t!(
+            LangImportAmbiguous,
+            spec = spec,
+            murka = murka,
+            mpl = mpl
         )),
         (true, false) => Ok(Some(murka)),
         (false, true) => Ok(Some(mpl)),
@@ -132,12 +136,13 @@ pub(crate) fn resolve_import(
         }
     }
     if tried.is_empty() && escapes {
-        return Err(format!("import \"{spec}\" leaves the project folder"));
+        return Err(t!(LangImportLeavesProject, spec = spec));
     }
     let tried: Vec<String> = tried.iter().map(|t| format!("'{t}'")).collect();
-    Err(format!(
-        "cannot find module \"{spec}\" (looked for {})",
-        tried.join(", ")
+    Err(t!(
+        LangImportNotFound,
+        spec = spec,
+        tried = tried.join(", ")
     ))
 }
 
@@ -150,31 +155,31 @@ impl<H> Vm<H> {
             message,
         };
         check_path_syntax(path).map_err(load_error)?;
-        let normalized = normalize_path(path)
-            .ok_or_else(|| load_error("the path leaves the project folder".to_owned()))?;
+        let normalized =
+            normalize_path(path).ok_or_else(|| load_error(t!(LangImportPathLeaves)))?;
         if has_extension(&normalized) {
             return Ok(normalized);
         }
         let Some(loader) = self.loader.as_mut() else {
-            return Err(load_error("no source loader is configured".to_owned()));
+            return Err(load_error(t!(LangImportNoLoader)));
         };
         let mut tried = Vec::new();
         let found = find_file(path, &normalized, &mut |p| loader.exists(p), &mut tried)
             .map_err(load_error)?;
-        found.ok_or_else(|| load_error("file not found".to_owned()))
+        found.ok_or_else(|| load_error(t!(LangImportFileNotFound)))
     }
 
     /// Reads a module source through the loader, with the size limit (§25).
     fn read_source(&mut self, path: &str) -> Result<String, String> {
         let Some(loader) = self.loader.as_mut() else {
-            return Err("no source loader is configured".to_owned());
+            return Err(t!(LangImportNoLoader));
         };
         let text = loader.load(path)?;
         if text.len() > self.config.max_source_bytes {
-            return Err(format!(
-                "source file is too large ({} bytes; the limit is {})",
-                text.len(),
-                self.config.max_source_bytes
+            return Err(t!(
+                LangImportTooLarge,
+                size = text.len(),
+                limit = self.config.max_source_bytes
             ));
         }
         Ok(text)
@@ -213,7 +218,7 @@ impl<H> Vm<H> {
                 .as_ref()
                 .map_or_else(|| path.clone(), |l| l.display_name(&path));
             let source = self.sources.add(display, text.as_str());
-            let Ok(ast) = parse(source, &text) else {
+            let Ok(ast) = parse_with_aliases(source, &text, &host.module_aliases) else {
                 continue;
             };
             let file = match self.loader.as_mut() {
@@ -261,7 +266,7 @@ impl<H> Vm<H> {
     /// errors are reported too.
     fn parse_module(&mut self, path: &str, display: String, text: &str) -> ParsedModule {
         let source = self.source_for(path, display, text);
-        let ast = match parse(source, text) {
+        let ast = match parse_with_aliases(source, text, &self.host_info.module_aliases) {
             Ok(ast) => ast,
             Err(diagnostics) => {
                 return ParsedModule {
@@ -352,9 +357,7 @@ impl<H> Vm<H> {
 
     fn resolve(&mut self, importer: &str, spec: &str) -> Result<String, String> {
         let Some(loader) = self.loader.as_mut() else {
-            return Err(format!(
-                "cannot import \"{spec}\": no source loader is configured"
-            ));
+            return Err(t!(LangImportCannotNoLoader, spec = spec));
         };
         resolve_import(importer, spec, &mut |p| loader.exists(p))
     }
@@ -413,7 +416,11 @@ impl<H> Vm<H> {
                                     errors.push(Diagnostic::error(
                                         source,
                                         span,
-                                        format!("cannot read module '{path}': {message}"),
+                                        t!(
+                                            LangImportCannotRead,
+                                            path = path.as_str(),
+                                            message = message
+                                        ),
                                     ));
                                     continue;
                                 }
@@ -481,9 +488,10 @@ impl<H> Vm<H> {
                 Err(mut diagnostics) => {
                     if let (Some((source, span)), Some(first)) = (importer, diagnostics.first_mut())
                     {
-                        first
-                            .notes
-                            .push((span.loc(source), format!("'{path}' is imported here")));
+                        first.notes.push((
+                            span.loc(source),
+                            t!(LangImportImportedHere, path = path.as_str()),
+                        ));
                     }
                     errors.extend(diagnostics);
                 }
@@ -624,10 +632,7 @@ impl<H> Vm<H> {
             .ok_or_else(|| "internal error: not a module".to_owned())?;
         let text = self.as_str(name).unwrap_or("?");
         if m.state == ModuleState::Failed {
-            return Err(format!(
-                "module '{}' failed to load (its top-level code raised an error)",
-                m.path
-            ));
+            return Err(t!(LangModuleFailed, path = m.path.as_str()));
         }
         let Some(&i) = m.proto.var_index.get(text) else {
             let candidates = m
@@ -636,20 +641,26 @@ impl<H> Vm<H> {
                 .iter()
                 .filter(|n| !n.starts_with('_'))
                 .map(String::as_str);
-            let hint = crate::resolver::suggest(text, candidates)
-                .map(|s| format!(" (did you mean '{s}'?)"))
-                .unwrap_or_default();
-            return Err(format!("module '{}' has no member '{text}'{hint}", m.path));
+            return Err(match crate::resolver::suggest(text, candidates) {
+                Some(s) => t!(
+                    LangModuleNoMemberDidYouMean,
+                    path = m.path.as_str(),
+                    name = text,
+                    suggestion = s
+                ),
+                None => t!(LangModuleNoMember, path = m.path.as_str(), name = text),
+            });
         };
         if text.starts_with('_') {
-            return Err(format!("'{text}' is private to module '{}'", m.path));
+            return Err(t!(LangModulePrivate, name = text, path = m.path.as_str()));
         }
         let i = i as usize;
         if m.state == ModuleState::Loading && !m.defined.get(i).copied().unwrap_or(false) {
-            return Err(format!(
-                "'{text}' is not defined yet: module '{}' is still loading (import cycle: {})",
-                m.path,
-                self.import_cycle(module)
+            return Err(t!(
+                LangModuleLoading,
+                name = text,
+                path = m.path.as_str(),
+                cycle = self.import_cycle(module)
             ));
         }
         Ok(m.vars.get(i).copied().unwrap_or(Value::Nil))
@@ -670,7 +681,7 @@ impl<H> Vm<H> {
     /// The error for `module.name = value` (§13.3).
     pub(super) fn module_assign_error(&self, module: GcRef, name: &str) -> String {
         let path = self.heap.module(module).map_or("?", |m| m.path.as_str());
-        format!("cannot assign to '{name}' of module '{path}': modules are read-only")
+        t!(LangModuleReadOnly, name = name, path = path)
     }
 }
 

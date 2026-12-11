@@ -12,6 +12,8 @@ publish.workspace = true
 
 [dependencies]
 murka-core.workspace = true
+# The language of the game's messages, stored in game.index (docs/m15.1.md §10.2, answer 99c).
+murka-i18n.workspace = true
 # SourceMap and diagnostics rendering for project.mproj errors.
 murka-lang.workspace = true
 png.workspace = true

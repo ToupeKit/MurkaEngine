@@ -25,7 +25,7 @@
 //   -Pmurka.applicationId=com.my.game   package name (default: the template's placeholder)
 //   -Pmurka.label=...                   app name on the phone (default: `name` of project.mproj)
 //   -Pmurka.versionName=1.0.0 -Pmurka.versionCode=1
-//   -Pmurka.orientation=portrait|landscape   (default: display.orientation of project.mproj)
+//   -Pmurka.orientation=portrait|landscape|auto   (default: display.orientation of project.mproj)
 // Values may use \uXXXX escapes (so non-ASCII text arrives intact whatever the locale of the
 // Gradle JVM).
 
@@ -74,10 +74,10 @@ fun aaptText(text: String): String {
 
 val gameName = murkaProperty("label") ?: mprojString("name") ?: "Murka game"
 val gameOrientation = murkaProperty("orientation")
-    ?: Regex("""orientation\s*:\s*"(portrait|landscape)"""").find(gameManifest)?.groupValues?.get(1)
+    ?: Regex("""orientation\s*:\s*"(portrait|landscape|auto)"""").find(gameManifest)?.groupValues?.get(1)
     ?: "portrait"
-require(gameOrientation == "portrait" || gameOrientation == "landscape") {
-    "murka.orientation must be portrait or landscape, got $gameOrientation"
+require(gameOrientation in listOf("portrait", "landscape", "auto")) {
+    "murka.orientation must be portrait, landscape or auto, got $gameOrientation"
 }
 /** The template's placeholders, patched by export (docs/export.md §5.1, §7). */
 val templateApplicationId = "com.kbs.murkaengine.player"
@@ -110,8 +110,12 @@ android {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
         manifestPlaceholders["gameName"] = aaptText(gameName)
-        manifestPlaceholders["gameOrientation"] =
-            if (gameOrientation == "landscape") "sensorLandscape" else "sensorPortrait"
+        // auto: fullUser (any of the four sides, but the phone's rotation lock is respected).
+        manifestPlaceholders["gameOrientation"] = when (gameOrientation) {
+            "landscape" -> "sensorLandscape"
+            "auto" -> "fullUser"
+            else -> "sensorPortrait"
+        }
     }
 
     buildTypes {

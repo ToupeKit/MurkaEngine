@@ -153,6 +153,36 @@ wherever it stands in the block (the loader applies `body.shape` last). A missin
 collision file stops the scene like a missing picture; the collision file is read and split
 into pieces once per run.
 
+**Implemented (M15.1 part D, `engine-api.md` §22.16):** a `Scroll` node (a `GameObject` with a
+see-through default `color`) has `objects = ["Skin1", "Skin2"]` (member names; objects that
+have these names when the scene starts, or get them later, are inside the scroll),
+`deadzone = 15.0`, `direction = "horizontal"` (`vertical` is the default), `momentum = false`,
+`scroll.x`, `scroll.y` (the start position); `scroll.maxX`/`maxY` are read only and never
+written. Nodes written as children of a `Scroll` block are members too (members keep the
+coordinates they would have with the scroll at its start). Another `Scroll` or a node with a
+physics `type` cannot be a member: it stays outside and the scene loads with a warning; so
+does a `Joystick`.
+
+**Implemented (M15.1 part E, `engine-api.md` §22.17):** a `Joystick` node (a `GameObject`
+whose default `color` is white with alpha 30, the base) has `size = [400.0, 400.0]` (the touch
+area), `type = "dynamic"` (`"fixed"` is the default; here `type` is the joystick's mode, not a
+body type: `"static"` is an error), `radius = 80.0` (default 100), `deadzone = 5.0` (default
+10), `knob.color = "#ff0000b3"` (default white, alpha 70), `knob.texture = res("knob.png")`,
+`knob.size = 60.0` (the knob's diameter; not written when it is the radius). `strength`,
+`direction.x`, `direction.y`, `angle` and `active` are read only and never written. Like every
+object it is not `fixed` unless `fixed = true` is written.
+
+```
+node Move: Joystick
+    x = -400.0
+    y = -250.0
+    size = [500.0, 500.0]
+    fixed = true
+    type = "dynamic"
+    radius = 80.0
+end
+```
+
 ### 3.3 Script and script fields
 
 - `script = res("scripts/player.murka")` attaches a MurkaPL script (either extension).
@@ -358,6 +388,7 @@ D16), which sets the `display` defaults:
 |--------------------|-------------------|
 | portrait | `{width: 720, height: 1280, stretch: "expand", orientation: "portrait"}` |
 | landscape | `{width: 1280, height: 720, stretch: "expand", orientation: "landscape"}` |
+| auto | `{width: 720, height: 1280, stretch: "expand", orientation: "auto"}` (the design size turns with the phone: 1280×720 in landscape) |
 
 All values can be changed later in the project settings. `package` is the Android package name the
 exported APK will use (it replaces the player template's placeholder `com.kbs.murkaengine.player`);

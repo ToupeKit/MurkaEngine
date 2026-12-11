@@ -1,9 +1,12 @@
 package com.kbs.murkaengine.editor
 
 import android.app.Application
+import com.kbs.murkaengine.editor.engine.EngineBridge
 import com.kbs.murkaengine.editor.export.ExportRunner
 import com.kbs.murkaengine.editor.project.ProjectRepository
+import com.kbs.murkaengine.editor.settings.AppLocale
 import com.kbs.murkaengine.editor.settings.SettingsRepository
+import com.kbs.murkaengine.editor.util.AppStrings
 import com.kbs.murkaengine.editor.workspace.WorkspaceSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +15,17 @@ import kotlinx.coroutines.launch
 
 /** Process-wide objects of the editor (plain manual wiring, no DI framework). */
 class EditorApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        // Before anything reads the language (the engine bridge, strings): stores English on
+        // the very first start (answer 94b) and hands the stored choice to AppCompat.
+        AppLocale.init(this)
+        AppStrings.init(this)
+        // The engine's errors and hints in the same language (also in the :game process,
+        // where PlayerActivity sets it again from the run's extra).
+        EngineBridge.setLanguage(AppLocale.code)
+    }
+
     val projects: ProjectRepository by lazy { ProjectRepository(this) }
     val settings: SettingsRepository by lazy { SettingsRepository(this) }
 

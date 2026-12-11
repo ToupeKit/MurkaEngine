@@ -3,19 +3,27 @@
 //! and the pieces are shared by every object that uses them. Like the texture store it
 //! lives for the whole run (scene switches keep it).
 
+use murka_i18n::t;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use murka_lang::{Diagnostic, SourceId, SourceMap, Span};
 
-use super::mcol::parse_mcol;
+use super::mcol::{newer_version, parse_mcol};
 use super::trace::{DEFAULT_DETAIL, MAX_TRACE_SIDE, TraceError, simplify, trace_contours};
 use super::{CollisionDoc, ConvexSet, build, first_error};
 use crate::texture::{decode_image, image_size};
 use crate::vfs::{ResPath, Vfs};
 
 /// Under every broken collision file.
+///
+/// The English text of [`fix_note`] (what the message catalogue holds for `en`).
 pub const FIX_NOTE: &str = "note: open it in the Collision editor to fix it";
+
+/// The same line in the process language.
+pub fn fix_note() -> String {
+    t!(CoreMcolNoteFix)
+}
 
 /// Why a collision file cannot be used: the message and hint lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,35 +37,30 @@ pub struct CollisionError {
 pub fn load_text(path: &str, text: &str) -> Result<(CollisionDoc, ConvexSet), CollisionError> {
     let read = parse_mcol(SourceId(0), text).map_err(|errors| {
         let first = errors.into_iter().next();
-        let message = match &first {
-            Some(d)
-                if d.message
-                    .starts_with("this file was made by a newer MurkaEngine") =>
-            {
-                let version = d
-                    .message
-                    .rsplit('(')
-                    .next()
-                    .unwrap_or(")")
-                    .trim_end_matches(')');
-                format!("'{path}' was made by a newer MurkaEngine ({version})")
-            }
-            Some(d) => format!(
-                "the collision file '{path}' has an error: line {}: {}",
-                d.loc.line, d.message
+        let message = match (&first, newer_version(text)) {
+            (Some(_), Some(version)) => t!(
+                CoreMcolNewerFile,
+                path = path,
+                version = format!("mcol {version}")
             ),
-            None => format!("the collision file '{path}' has an error"),
+            (Some(d), None) => t!(
+                CoreMcolFileError,
+                path = path,
+                line = d.loc.line,
+                message = d.message
+            ),
+            (None, _) => t!(CoreMcolFileErrorPlain, path = path),
         };
         CollisionError {
             message,
-            hints: vec![FIX_NOTE.to_owned()],
+            hints: vec![fix_note()],
         }
     })?;
     let (set, problems) = build(&read.doc);
     if let Some(error) = first_error(&read.doc, &problems) {
         return Err(CollisionError {
-            message: format!("the collision file '{path}' has an error: {error}"),
-            hints: vec![FIX_NOTE.to_owned()],
+            message: t!(CoreMcolFileErrorText, path = path, error = error),
+            hints: vec![fix_note()],
         });
     }
     Ok((read.doc, set))
@@ -72,7 +75,7 @@ pub fn file_diagnostics(sources: &mut SourceMap, path: &str, text: &str) -> Vec<
         Err(errors) => {
             return errors
                 .into_iter()
-                .map(|d| d.with_hints([FIX_NOTE.to_owned()]))
+                .map(|d| d.with_hints([fix_note()]))
                 .collect();
         }
     };
@@ -96,6 +99,8 @@ pub fn file_diagnostics(sources: &mut SourceMap, path: &str, text: &str) -> Vec<
 pub struct CollisionStore {
     files: HashMap<ResPath, Result<Rc<ConvexSet>, CollisionError>>,
     traces: HashMap<ResPath, Result<Rc<ConvexSet>, String>>,
+    /// Pictures refused for their size (the warning adds a tip for them).
+    too_big: std::collections::HashSet<ResPath>,
     /// How many pictures were traced (tests check that each is traced once).
     traced: usize,
 }
@@ -122,7 +127,11 @@ impl CollisionStore {
         let result = vfs
             .read_to_string(path)
             .map_err(|e| CollisionError {
-                message: format!("cannot read the collision file '{path}': {e}"),
+                message: t!(
+                    CoreMcolCannotRead,
+                    path = path.as_str(),
+                    error = e.to_string()
+                ),
                 hints: Vec::new(),
             })
             .and_then(|text| load_text(path.as_str(), &text))
@@ -157,7 +166,11 @@ impl CollisionStore {
             return found.clone();
         }
         self.traced += 1;
-        let result = trace_file(vfs, path).map(Rc::new);
+        let mut big = false;
+        let result = trace_file(vfs, path, &mut big).map(Rc::new);
+        if big {
+            self.too_big.insert(path.clone());
+        }
         self.traces.insert(path.clone(), result.clone());
         result
     }
@@ -172,37 +185,51 @@ impl CollisionStore {
         self.traces.contains_key(path)
     }
 
+    /// Whether the picture `path` could not be traced because it is too big.
+    pub fn trace_too_big(&self, path: &ResPath) -> bool {
+        self.too_big.contains(path)
+    }
+
     /// How many pictures were traced in this run.
     pub fn trace_count(&self) -> usize {
         self.traced
     }
 }
 
-fn trace_file(vfs: &dyn Vfs, path: &ResPath) -> Result<ConvexSet, String> {
-    let bytes = vfs
-        .read(path)
-        .map_err(|e| format!("cannot read the picture '{path}': {e}"))?;
+fn trace_file(vfs: &dyn Vfs, path: &ResPath, too_big: &mut bool) -> Result<ConvexSet, String> {
+    let bytes = vfs.read(path).map_err(|e| {
+        t!(
+            CoreTraceCannotRead,
+            path = path.as_str(),
+            error = e.to_string()
+        )
+    })?;
     // Refused before decoding: a huge picture would need hundreds of MB.
     if let Some((w, h)) = image_size(&bytes) {
         if w > MAX_TRACE_SIDE || h > MAX_TRACE_SIDE {
-            return Err(format!(
-                "{path} {}",
-                TraceError::TooBig {
-                    width: w,
-                    height: h
-                }
+            *too_big = true;
+            return Err(t!(
+                CoreTraceTooBig,
+                path = path.as_str(),
+                max = MAX_TRACE_SIDE
             ));
         }
     }
     let img = decode_image(&bytes, path.as_str())?;
     drop(bytes);
-    let contours = trace_contours(&img).map_err(|e| format!("{path} {e}"))?;
+    let contours = trace_contours(&img).map_err(|e| match e {
+        TraceError::NoOpaquePixels => t!(CoreTraceNoOpaque, path = path.as_str()),
+        TraceError::TooBig { .. } => {
+            *too_big = true;
+            t!(CoreTraceTooBig, path = path.as_str(), max = MAX_TRACE_SIDE)
+        }
+    })?;
     let size = [f64::from(img.width), f64::from(img.height)];
     drop(img);
     let outlines = simplify(&contours, DEFAULT_DETAIL);
     let set = ConvexSet::from_outlines(size, &outlines);
     if set.pieces.is_empty() {
-        return Err(format!("{path} {}", TraceError::NoOpaquePixels));
+        return Err(t!(CoreTraceNoOpaque, path = path.as_str()));
     }
     Ok(set)
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use murka_core::Manifest;
 use murka_core::manifest::{MANIFEST_FILE, Orientation};
+use murka_i18n::t;
 
 use crate::axml::{self, ManifestPatch};
 use crate::icon::{self, BACKGROUND_ENTRY, FOREGROUND_ENTRY};
@@ -32,24 +33,30 @@ const LIB_NAME: &str = "libmurka.so";
 fn template_error(path: &Path, e: impl std::fmt::Display) -> ExportError {
     ExportError::new(
         ErrorKind::BrokenTemplate,
-        format!("the player template {} is not usable: {e}", path.display()),
+        t!(
+            ExportTemplateUnusable,
+            path = path.display().to_string(),
+            reason = e.to_string()
+        ),
     )
-    .hint("hint: use the player-template.apk of the same MurkaEngine version (build it with ./gradlew :player:assembleTemplate)")
+    .hint(t!(ExportTemplateHint))
 }
 
 pub(crate) fn zip_write_error(e: ZipError, files: usize) -> ExportError {
     match e {
         ZipError::TooManyEntries => ExportError::new(
             ErrorKind::TooBig,
-            format!("the game has {files} files; an APK can hold at most {MAX_ENTRIES}"),
+            t!(ExportApkTooManyFiles, files = files, max = MAX_ENTRIES),
         )
-        .hint("hint: remove unused files or list them in exportExclude in project.mproj"),
+        .hint(t!(ExportApkShrinkHint)),
         ZipError::TooBig => {
-            ExportError::new(ErrorKind::TooBig, "the APK would be larger than 2 GB")
-                .hint("hint: remove unused files or list them in exportExclude in project.mproj")
+            ExportError::new(ErrorKind::TooBig, t!(ExportTooBigApk)).hint(t!(ExportApkShrinkHint))
         }
-        ZipError::Io(e) => ExportError::io("writing the APK", &e),
-        other => ExportError::new(ErrorKind::Io, format!("writing the APK: {other}")),
+        ZipError::Io(e) => ExportError::io(&t!(ExportWhatWritingApk), &e),
+        other => ExportError::new(
+            ErrorKind::Io,
+            t!(ExportApkWriteFailed, error = other.to_string()),
+        ),
     }
 }
 
@@ -58,7 +65,7 @@ pub fn read_manifest(project: &Path) -> Result<Manifest, ExportError> {
     let path = project.join(MANIFEST_FILE);
     let text = std::fs::read_to_string(&path).map_err(|e| {
         ExportError::new(ErrorKind::BadProject, format!("{}: {e}", path.display()))
-            .hint("hint: export the folder that holds project.mproj")
+            .hint(t!(ExportManifestReadHint))
     })?;
     let mut sources = murka_lang::SourceMap::new();
     let id = sources.add(MANIFEST_FILE, text.clone());
@@ -70,14 +77,14 @@ pub fn read_manifest(project: &Path) -> Result<Manifest, ExportError> {
     })?;
     if manifest.name.trim().is_empty() {
         return Err(
-            ExportError::new(ErrorKind::BadProject, "project.mproj has no game name")
-                .hint("example: name = \"My Game\""),
+            ExportError::new(ErrorKind::BadProject, t!(ExportManifestNoName))
+                .hint(t!(ExportManifestNoNameHint)),
         );
     }
     if manifest.version.trim().is_empty() {
         return Err(
-            ExportError::new(ErrorKind::BadProject, "project.mproj has no version")
-                .hint("example: version = \"1.0.0\""),
+            ExportError::new(ErrorKind::BadProject, t!(ExportManifestNoVersion))
+                .hint(t!(ExportManifestNoVersionHint)),
         );
     }
     Ok(manifest)
@@ -153,9 +160,13 @@ pub(crate) fn find_lib(libs: &[PathBuf], abi: Abi) -> Result<Option<LibSource>, 
             let archive = ZipArchive::new(BufReader::new(file)).map_err(|e| {
                 ExportError::new(
                     ErrorKind::Io,
-                    format!("the engine library source {}: {e}", source.display()),
+                    t!(
+                        ExportLibsSourceBad,
+                        source = source.display().to_string(),
+                        error = e.to_string()
+                    ),
                 )
-                .hint("hint: give an APK or zip with lib/<abi>/libmurka.so, or a folder with <abi>/libmurka.so")
+                .hint(t!(ExportLibsSourceHint))
             })?;
             let name = format!("lib/{}/{LIB_NAME}", abi.name());
             if let Some(entry) = archive.find(&name) {
@@ -173,16 +184,20 @@ pub(crate) fn missing_abi(abi: Abi, libs: &[PathBuf]) -> ExportError {
     let looked: Vec<String> = libs.iter().map(|p| p.display().to_string()).collect();
     ExportError::new(
         ErrorKind::MissingAbi(abi),
-        format!("this MurkaEngine has no engine for {abi}"),
+        t!(ExportAbiMissing, abi = abi.to_string()),
     )
-    .hint(format!(
-        "hint: choose {}, or install the universal MurkaEngine APK",
-        Abi::ALL.into_iter().find(|a| *a != abi).unwrap_or(abi)
+    .hint(t!(
+        ExportAbiMissingHint,
+        other = Abi::ALL
+            .into_iter()
+            .find(|a| *a != abi)
+            .unwrap_or(abi)
+            .to_string()
     ))
-    .hint(format!(
-        "note: looked in {}",
-        if looked.is_empty() {
-            "nothing".to_owned()
+    .hint(t!(
+        ExportAbiLookedIn,
+        list = if looked.is_empty() {
+            t!(ExportAbiLookedNowhere)
         } else {
             looked.join(", ")
         }
@@ -200,9 +215,13 @@ pub(crate) fn open_signer(key: &KeySource) -> Result<Box<dyn Signer>, ExportErro
             let bytes = std::fs::read(path).map_err(|e| {
                 ExportError::new(
                     ErrorKind::Io,
-                    format!("the key file {}: {e}", path.display()),
+                    t!(
+                        ExportKeyFileUnreadable,
+                        path = path.display().to_string(),
+                        error = e.to_string()
+                    ),
                 )
-                .hint("hint: choose the keystore again, or make one: murka keygen my-games.p12")
+                .hint(t!(ExportKeyFileUnreadableHint))
             })?;
             keys::open_signer(
                 &bytes,
@@ -278,6 +297,7 @@ impl Prepared {
             orientation: match self.manifest.display.orientation {
                 Orientation::Landscape => axml::SENSOR_LANDSCAPE,
                 Orientation::Portrait => axml::SENSOR_PORTRAIT,
+                Orientation::Auto => axml::FULL_USER,
             },
         }
     }
@@ -290,8 +310,10 @@ pub(crate) fn prepare(req: &ApkRequest) -> Result<Prepared, ExportError> {
     abis.sort();
     abis.dedup();
     if abis.is_empty() {
-        return Err(ExportError::new(ErrorKind::BadProject, "no ABI chosen")
-            .hint("hint: choose arm64-v8a, armeabi-v7a or both"));
+        return Err(
+            ExportError::new(ErrorKind::BadProject, t!(ExportAbiNoneChosen))
+                .hint(t!(ExportAbiNoneChosenHint)),
+        );
     }
     let manifest = read_manifest(&req.project)?;
     let package = req
@@ -306,9 +328,9 @@ pub(crate) fn prepare(req: &ApkRequest) -> Result<Prepared, ExportError> {
         .ok_or_else(|| {
             ExportError::new(
                 ErrorKind::BadProject,
-                format!("versionCode {} is out of range", manifest.version_code),
+                t!(ExportManifestVersionCodeRange, code = manifest.version_code),
             )
-            .hint("example: versionCode = 1 (a whole number from 1 to 2100000000)")
+            .hint(t!(ExportManifestVersionCodeHint))
         })?;
     let signer = open_signer(&req.key)?;
     Ok(Prepared {
@@ -331,9 +353,11 @@ pub(crate) fn read_icon(
     };
     let file = project.join(path.as_str());
     std::fs::read(&file).map(Some).map_err(|e| {
-        ExportError::new(ErrorKind::BadProject, format!("the game icon {path}: {e}")).hint(
-            "hint: put the picture into the project, or remove the icon line from project.mproj",
+        ExportError::new(
+            ErrorKind::BadProject,
+            t!(ExportIconBad, path = path.as_str(), error = e.to_string()),
         )
+        .hint(t!(ExportIconReadHint))
     })
 }
 
@@ -358,10 +382,7 @@ pub(crate) fn game_and_libs(
 }
 
 pub(crate) fn no_icon_warning() -> Warning {
-    Warning::new(
-        WarningKind::NoIcon,
-        "the game has no icon, so it shows MurkaEngine's placeholder: set one with icon = res(\"icon.png\") in project.mproj",
-    )
+    Warning::new(WarningKind::NoIcon, t!(ExportIconWarnNone))
 }
 
 fn build(req: &ApkRequest, progress: &Progress, part: &Path) -> Result<ApkReport, ExportError> {
@@ -551,7 +572,7 @@ fn build(req: &ApkRequest, progress: &Progress, part: &Path) -> Result<ApkReport
         out: written
             .out
             .into_inner()
-            .map_err(|e| ExportError::io("writing the APK", e.error()))?,
+            .map_err(|e| ExportError::io(&t!(ExportWhatWritingApk), e.error()))?,
         cd_offset: written.cd_offset,
         central_directory: written.central_directory,
         eocd: written.eocd,

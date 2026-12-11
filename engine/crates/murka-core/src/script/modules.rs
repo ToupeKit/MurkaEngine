@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use murka_i18n::{Msg, t};
 use murka_lang::{
     FiberOwner, FiberResult, LiteralArgCheck, LiteralValue, LockType, NativeClassDesc,
     NativeHandle, NativeHooks, NativeRef, RuntimeError, Value, Vm,
@@ -16,8 +17,9 @@ use super::objects::{
     ids, is_object, node_of, node_of_value, object_value, register_object,
 };
 use super::values::{
-    arg_number, arg_text, check_color_range, check_not_drawing, check_range, err, finite,
-    from_data, number, text, to_property_data, to_save_data,
+    arg_number, arg_text, check_color_range, check_not_drawing, check_not_drawing_changing,
+    check_not_drawing_with, check_range, err, finite, from_data, number, text, to_property_data,
+    to_save_data,
 };
 use super::{Tween, TweenTarget, callback};
 use crate::classdb::{ClassId, ClassKind, ClassRegistry, PropValue, ResKind};
@@ -28,9 +30,9 @@ use crate::tree::{NodeId, PropertyError};
 use crate::value::{Color, DataValue};
 use crate::vfs::{ResPath, Vfs};
 
-fn engine_error(e: EngineError) -> RuntimeError {
+pub(crate) fn engine_error(e: EngineError) -> RuntimeError {
     match e {
-        EngineError::NoScene => err("no scene is running"),
+        EngineError::NoScene => err(t!(CoreEngineNoScene)),
         other => err(other.render().trim_end().to_owned()),
     }
 }
@@ -70,16 +72,14 @@ pub(crate) fn find_class(
         .collect();
     let path = match paths.as_slice() {
         [] => {
-            return Err(err(format!(
-                "there is no class named '{name}' in the project"
-            )));
+            return Err(err(t!(CoreClassNoClass, name = name)));
         }
         [path] => path.clone(),
         several => {
-            return Err(err(format!(
-                "class '{name}' is declared in several files ({}); class names must be unique \
-                 in the project",
-                several.join(", ")
+            return Err(err(t!(
+                CoreClassSeveralFiles,
+                name = name,
+                files = several.join(", ")
             )));
         }
     };
@@ -89,29 +89,24 @@ pub(crate) fn find_class(
             .and_then(|s| s.script.as_ref())
             .is_some_and(|s| s.as_str() == path);
         if !current {
-            return Err(err(format!(
-                "class '{name}' is in the scene script of scene '{scene}', which only runs \
-                 with its scene; move the class into its own file"
-            )));
+            return Err(err(t!(CoreClassInSceneScript, name = name, scene = scene)));
         }
     }
     let module = match vm.load_module(w, &path) {
         Ok(m) => m,
         Err(e) => {
             let text = e.render(vm.sources());
-            return Err(err(format!(
-                "cannot load '{path}' for class '{name}':\n{}",
-                text.trim_end()
+            return Err(err(t!(
+                CoreClassCannotLoad,
+                path = path,
+                name = name,
+                text = text.trim_end()
             )));
         }
     };
     vm.module_var(module, name)
         .filter(|&v| vm.class_name(v).is_some())
-        .ok_or_else(|| {
-            err(format!(
-                "class '{name}' is not defined yet (its 'class' line has not run)"
-            ))
-        })
+        .ok_or_else(|| err(t!(CoreClassNotDefinedYet, name = name)))
 }
 
 /// Does the class (or a parent) have this name?
@@ -143,9 +138,7 @@ pub(crate) fn check_class_exists(
     name: &str,
 ) -> Result<(), RuntimeError> {
     if engine_class(w, name).is_none() && !project_has_class(vm, name) {
-        return Err(err(format!(
-            "there is no class named '{name}' in the project"
-        )));
+        return Err(err(t!(CoreClassNoClass, name = name)));
     }
     Ok(())
 }
@@ -195,20 +188,19 @@ pub(crate) fn create_class(
 ) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "create")?;
     if w.current_scene().is_none() {
-        return Err(err("no scene is running"));
+        return Err(err(t!(CoreEngineNoScene)));
     }
     if args.len() < 3 {
-        return Err(err(format!(
-            "create.class.{class_name}(name, x, y, ...) needs a name and a position"
-        )));
+        return Err(err(t!(CoreCreateNeedsNamePosition, class = class_name)));
     }
-    let name = text(vm, args[0], "the object's name")?;
+    let name = text(vm, args[0], &t!(CoreValueWhatObjectName))?;
+    super::shake::check_object_name(&name)?;
     let x = finite(number(vm, args[1], "x")?);
     let y = finite(number(vm, args[2], "y")?);
     let class = find_class(vm, w, class_name)?;
     let object = vm.call(w, class, &args[3..]).map_err(RuntimeError::from)?;
     let id = node_of_value(vm, w, object)
-        .ok_or_else(|| err(format!("class '{class_name}' does not make game objects")))?;
+        .ok_or_else(|| err(t!(CoreCreateNotGameObject, class = class_name)))?;
     if !w.tree.is_alive(id) {
         return Err(super::values::destroyed(w, id));
     }
@@ -217,8 +209,11 @@ pub(crate) fn create_class(
         o.x = x;
         o.y = y;
     }
+    let _ = w.scroll.take_problems();
     w.add_object(id).map_err(engine_error)?;
     register_object(vm, w, id, object);
+    // A class whose body gives it a body cannot join the scroll that names it.
+    super::scroll::joined(w)?;
     let mask = w.script.objects.get(&id).map_or(0, |e| e.mask);
     if mask & callback::READY != 0 {
         let fiber = vm.spawn_method(object, "ready", &[], FiberOwner(id.to_bits()));
@@ -235,6 +230,7 @@ pub(crate) fn create_class(
 
 fn shape_args(vm: &Vm<World>, args: &[Value]) -> Result<(String, f64, f64), RuntimeError> {
     let name = arg_text(vm, args, 1)?;
+    super::shake::check_object_name(&name)?;
     let x = arg_number(vm, args, 2)?;
     let y = arg_number(vm, args, 3)?;
     Ok((name, x, y))
@@ -270,36 +266,76 @@ pub(crate) fn shape_circle(
 }
 
 /// `create.Square` is a shape unless the project has a class `Square` (then it must say
-/// which, `engine-api.md` §6.1).
-fn check_shape_name(vm: &mut Vm<World>, shape: &str) -> Result<(), RuntimeError> {
-    if project_has_class(vm, shape) {
-        return Err(err(shape_clash(shape)));
+/// which, `engine-api.md` §6.1). `kind` is the spelling the script used (`Square` or
+/// `square`, `docs/m15.1.md` §4): a class named like it, or (for the lowercase spelling) like
+/// the capitalized one, makes the call unclear.
+fn check_shape_name(vm: &mut Vm<World>, kind: &str) -> Result<(), RuntimeError> {
+    let capitalized = capitalize(kind);
+    for class in [kind, capitalized.as_str()] {
+        if project_has_class(vm, class) {
+            return Err(err(shape_clash(kind, class)));
+        }
     }
     Ok(())
 }
 
-/// The `create` members that a project class of the same name makes unclear.
-pub(crate) const CREATE_KINDS: &[&str] = &["Square", "Circle", "Text", "Picture"];
+/// The `create` members that a project class of the same name makes unclear (the
+/// capitalized spelling; the lowercase one is clear of a class `square` only when no such
+/// class exists, see [`lowercase_kind`]).
+pub(crate) const CREATE_KINDS: &[&str] = &[
+    "Square",
+    "Circle",
+    "Text",
+    "Picture",
+    "Animation",
+    "Scroll",
+    "Joystick",
+];
 
-/// The message for `create.Square(...)` when the project has a class `Square` (a compile
-/// error, and the run-time error for cases the compiler cannot see).
-pub(crate) fn shape_clash(kind: &str) -> String {
-    if kind == "Text" || kind == "Picture" {
-        let what = if kind == "Text" {
-            "text objects"
+/// `Square` for `square`.
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The lowercase spelling of a built-in kind (`square` for `Square`).
+pub(crate) fn lowercase_kind(kind: &str) -> String {
+    kind.to_lowercase()
+}
+
+/// The message for `create.square(...)` / `create.Square(...)` (`kind`, as written) when the
+/// project has a class `class` that is the same word with the same or the other first letter
+/// (a compile error, and the run-time error for cases the compiler cannot see).
+pub(crate) fn shape_clash(kind: &str, class: &str) -> String {
+    let canonical = capitalize(kind);
+    let shape = canonical == "Square" || canonical == "Circle";
+    if shape {
+        if kind == class {
+            t!(CoreCreateClashShape, kind = kind, class = class)
         } else {
-            "pictures"
-        };
-        format!(
-            "'{kind}' is both an engine object kind and your class: write \
-             create.class.{kind}(...) for your class, or rename the class to make {what} \
-             with create.{kind}(...)"
-        )
+            t!(CoreCreateClashShapeOther, kind = kind, class = class)
+        }
     } else {
-        format!(
-            "'{kind}' is both a shape and your class: write create.shape.{kind}(...) or \
-             create.class.{kind}(...)"
-        )
+        let what = match canonical.as_str() {
+            "Text" => t!(CoreCreateWhatText),
+            "Picture" => t!(CoreCreateWhatPicture),
+            "Scroll" => t!(CoreCreateWhatScroll),
+            "Joystick" => t!(CoreCreateWhatJoystick),
+            _ => t!(CoreCreateWhatAnimation),
+        };
+        if kind == class {
+            t!(CoreCreateClashKind, kind = kind, class = class, what = what)
+        } else {
+            t!(
+                CoreCreateClashKindOther,
+                kind = kind,
+                class = class,
+                what = what
+            )
+        }
     }
 }
 
@@ -313,18 +349,114 @@ fn create_circle(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Va
     shape_circle(vm, w, args)
 }
 
+// The lowercase spellings (`create.square`, `docs/m15.1.md` §4) are the same calls; only
+// the clash check names the spelling the script used.
+fn create_animation(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "Animation")?;
+    super::anim::create_animation(vm, w, args)
+}
+
+fn create_square_lc(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "square")?;
+    shape_square(vm, w, args)
+}
+
+fn create_circle_lc(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "circle")?;
+    shape_circle(vm, w, args)
+}
+
+fn create_text_lc(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "text")?;
+    create_text_inner(vm, w, args)
+}
+
+fn create_picture_lc(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "picture")?;
+    create_picture_inner(vm, w, args)
+}
+
+fn create_scroll(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "Scroll")?;
+    super::scroll::create_scroll(vm, w, args)
+}
+
+fn create_scroll_lc(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "scroll")?;
+    super::scroll::create_scroll(vm, w, args)
+}
+
+fn create_joystick(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "Joystick")?;
+    super::joystick::create_joystick(vm, w, args)
+}
+
+fn create_joystick_lc(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "joystick")?;
+    super::joystick::create_joystick(vm, w, args)
+}
+
+fn create_animation_lc(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "animation")?;
+    super::anim::create_animation(vm, w, args)
+}
+
 /// `create.Text(name, x, y, scale, color, "text")`.
 fn create_text(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
-    check_not_drawing(w, "create")?;
     check_shape_name(vm, "Text")?;
+    create_text_inner(vm, w, args)
+}
+
+fn create_text_inner(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "create")?;
     let (name, x, y) = shape_args(vm, args)?;
     let scale = arg_number(vm, args, 4)?;
     let color = arg_color(vm, w, args, 5)?;
     // Any value shows as `str(value)` would (`T.text = score` too); `nil` is no text.
     let shown = match args[6] {
         Value::Nil => {
-            return Err(RuntimeError::bad_argument(6, "a text", "nil")
-                .with_hints([objects::EMPTY_TEXT_NOTE.to_owned()]));
+            return Err(RuntimeError::bad_argument(6, &t!(CoreArgText), "nil")
+                .with_hints([objects::empty_text_note()]));
         }
         v => vm.str_value(w, v)?,
     };
@@ -342,8 +474,16 @@ fn create_picture(
     w: &mut World,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    check_not_drawing(w, "create")?;
     check_shape_name(vm, "Picture")?;
+    create_picture_inner(vm, w, args)
+}
+
+fn create_picture_inner(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_not_drawing(w, "create")?;
     // args[0] is the module.
     let given = args.len().saturating_sub(1);
     if given != 4 && given != 6 {
@@ -366,7 +506,7 @@ fn create_picture(
             _ => {
                 return Err(RuntimeError::bad_argument(
                     4,
-                    "the picture's file in quotes",
+                    &t!(CoreArgPictureFile),
                     vm.type_name(args[4]),
                 ));
             }
@@ -381,7 +521,11 @@ fn create_picture(
                 other => (f64::NAN, vm.type_name(other).to_owned()),
             };
             if !(got.0 > 0.0 && got.0.is_finite()) {
-                return Err(RuntimeError::bad_argument(i, "a number above 0", &got.1));
+                return Err(RuntimeError::bad_argument(
+                    i,
+                    &t!(CoreArgNumberAboveZero),
+                    &got.1,
+                ));
             }
             *slot = got.0;
         }
@@ -403,9 +547,6 @@ fn create_picture(
 pub(crate) fn picture_file(vfs: &dyn Vfs, text: &str) -> Result<ResPath, (String, Vec<String>)> {
     project_file(vfs, text, ResKind::Texture, "create.Picture")
 }
-
-/// Under a missing picture of `create.Picture`.
-const PICTURE_PATH_NOTE: &str = "note: paths start at the project folder";
 
 /// "did you mean 'pictures/cat.png'?": a picture of the project with the same file name in
 /// another folder, or the same path in another case.
@@ -492,8 +633,7 @@ fn destroy_object(
     let target = args[1];
     let id = if let Some(name) = vm.as_str(target) {
         let name = name.to_owned();
-        find_object(w, &name)
-            .ok_or_else(|| err(format!("there is no object named '{name}' in this scene")))?
+        find_object(w, &name).ok_or_else(|| err(t!(CoreObjectNoSuchName, name = name)))?
     } else if let Some(id) = node_of_value(vm, w, target) {
         if !w.tree.is_alive(id) {
             // Destroying an object twice changes nothing.
@@ -501,11 +641,7 @@ fn destroy_object(
         }
         id
     } else {
-        return Err(err(format!(
-            "destroy.object needs an object or its name, got {}",
-            vm.type_name(target)
-        ))
-        .with_usage());
+        return Err(err(t!(CoreDestroyNeedsObject, found = vm.type_name(target))).with_usage());
     };
     destroy_node(vm, w, id);
     Ok(Value::Nil)
@@ -514,11 +650,7 @@ fn destroy_object(
 fn destroy_shape(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "destroy")?;
     let name = arg_text(vm, args, 1)?;
-    let shape = Shape::parse(&name).ok_or_else(|| {
-        err(format!(
-            "'{name}' is not a shape (the shapes are \"Square\" and \"Circle\")"
-        ))
-    })?;
+    let shape = Shape::parse(&name).ok_or_else(|| err(t!(CoreDestroyNotAShape, name = name)))?;
     let ids = w
         .tree
         .find_all(|_, n| n.kind.object().and_then(|o| o.shape) == Some(shape));
@@ -558,18 +690,84 @@ fn find_object_native(
     match find_object(w, &name) {
         Some(id) => object_value(vm, w, id),
         None => {
-            vm.explain_nil(
-                |name| {
-                    format!(
-                        "find.object found no object named '{name}', so it gave nil (names \
-                         are case-sensitive; check it with: if obj != nil then)"
-                    )
-                },
-                name,
-            );
+            vm.explain_nil(|name| t!(CoreFindNilHint, name = name), name);
             Ok(Value::Nil)
         }
     }
+}
+
+/// Every object named `name` in the current scene, oldest first (index 0 is what the bare
+/// name means).
+fn objects_named(w: &World, name: &str) -> Vec<NodeId> {
+    w.tree
+        .find_all_by_name(name)
+        .iter()
+        .copied()
+        .filter(|&id| is_object(w, id))
+        .collect()
+}
+
+/// `find.objects("Enemy")` (`docs/m15.1.md` §3): a snapshot list of every object with that
+/// name, oldest first; empty when there is none.
+fn find_objects_native(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let name = arg_text(vm, args, 1)?;
+    let mut values = Vec::new();
+    for id in objects_named(w, &name) {
+        values.push(object_value(vm, w, id)?);
+    }
+    Ok(vm.new_list(values))
+}
+
+/// `find.objectAt("Enemy", 2)`, which is what `Enemy[2]` means: the object at that place of
+/// `find.objects("Enemy")` (negative counts from the end). An index out of range says how
+/// many objects there are.
+fn find_object_at_native(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let name = arg_text(vm, args, 1)?;
+    let index = match args.get(2).copied().unwrap_or(Value::Nil) {
+        Value::Int(i) => i,
+        other => {
+            // Said in the short form the user wrote (`Enemy["x"]`), with its own usage.
+            let mut hints = super::docs::numbered_object_hints();
+            if let Some(text) = vm.as_str(other) {
+                hints.push(murka_lang::docs::note_line(&t!(
+                    DocsHintNumberedTextNote,
+                    text = text
+                )));
+            }
+            return Err(err(t!(
+                CoreFindIndexType,
+                name = name,
+                got = vm.type_name(other)
+            ))
+            .with_hints(hints));
+        }
+    };
+    let found = objects_named(w, &name);
+    let len = found.len() as i64;
+    let pos = if index < 0 { index + len } else { index };
+    let Some(&id) = usize::try_from(pos).ok().and_then(|p| found.get(p)) else {
+        let message = match found.len() {
+            0 => t!(CoreFindIndexEmpty, name = name, index = index),
+            1 => t!(CoreFindIndexOne, name = name, index = index),
+            n => t!(
+                CoreFindIndexMany,
+                name = name,
+                index = index,
+                count = n,
+                last = n - 1
+            ),
+        };
+        return Err(err(message).with_hints(super::docs::numbered_object_hints()));
+    };
+    object_value(vm, w, id)
 }
 
 fn find_class_native(
@@ -587,10 +785,6 @@ fn find_class_native(
 
 // ---- load and save -----------------------------------------------------------------------
 
-/// Under a missing file: how paths are written.
-const PATH_NOTE: &str = "note: paths are relative to the project folder and case-sensitive: \
-                         \"fonts/Pixel.ttf\" is not \"fonts/pixel.ttf\"";
-
 /// A project file for `load.*`: a valid path with the right extension that exists.
 fn resource_path(
     vm: &Vm<World>,
@@ -601,7 +795,7 @@ fn resource_path(
 ) -> Result<ResPath, RuntimeError> {
     let text = vm
         .as_str(v)
-        .ok_or_else(|| RuntimeError::bad_argument(1, "a file path in quotes", vm.type_name(v)))?;
+        .ok_or_else(|| RuntimeError::bad_argument(1, &t!(CoreArgFilePath), vm.type_name(v)))?;
     project_file(w.vfs(), text, kind, what)
         .map_err(|(message, hints)| err(message).with_usage().with_hints(hints))
 }
@@ -615,16 +809,23 @@ pub(crate) fn project_file(
     kind: ResKind,
     what: &str,
 ) -> Result<ResPath, (String, Vec<String>)> {
-    let path = ResPath::new(text).map_err(|e| (format!("'{text}': {e}"), Vec::new()))?;
+    let path = ResPath::new(text).map_err(|e| {
+        (
+            t!(CorePropNameReason, name = text, reason = e.to_string()),
+            Vec::new(),
+        )
+    })?;
     let ext = path.extension().map(str::to_ascii_lowercase);
     if !ext
         .as_deref()
         .is_some_and(|e| kind.extensions().contains(&e))
     {
         return Err((
-            format!(
-                "{what} needs a {} file, got '{text}'",
-                kind.extensions().join(", ")
+            t!(
+                CoreFileWrongExtension,
+                what = what,
+                extensions = kind.extensions().join(", "),
+                text = text
             ),
             Vec::new(),
         ));
@@ -633,18 +834,12 @@ pub(crate) fn project_file(
         if what == "create.Picture" {
             let mut hints: Vec<String> = similar_picture(vfs, text)
                 .into_iter()
-                .map(|p| format!("did you mean '{p}'?"))
+                .map(|p| t!(CoreFileDidYouMean, path = p))
                 .collect();
-            hints.push(PICTURE_PATH_NOTE.to_owned());
-            return Err((
-                format!("there is no picture '{text}' in the project"),
-                hints,
-            ));
+            hints.push(t!(CoreFileNotePathsShort));
+            return Err((t!(CoreFileNoPicture, text = text), hints));
         }
-        return Err((
-            format!("there is no file '{text}' in the project"),
-            vec![PATH_NOTE.to_owned()],
-        ));
+        return Err((t!(CoreFileNoFile, text = text), vec![t!(CoreFileNotePaths)]));
     }
     Ok(path)
 }
@@ -653,7 +848,12 @@ pub(crate) fn project_file(
 /// (`docs/collision-editor.md` §3.4), or why it cannot be used: the message and the hint
 /// lines under the call's usage. Shared by the call and by `murka check`.
 pub(crate) fn collision_file(vfs: &dyn Vfs, text: &str) -> Result<ResPath, (String, Vec<String>)> {
-    let path = ResPath::new(text).map_err(|e| (format!("'{text}': {e}"), Vec::new()))?;
+    let path = ResPath::new(text).map_err(|e| {
+        (
+            t!(CorePropNameReason, name = text, reason = e.to_string()),
+            Vec::new(),
+        )
+    })?;
     let is_mcol = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mcol"));
@@ -664,31 +864,21 @@ pub(crate) fn collision_file(vfs: &dyn Vfs, text: &str) -> Result<ResPath, (Stri
         });
         let mut hints = Vec::new();
         if picture {
-            hints.push(
-                "note: an object with this picture already collides by its outline \
-                 (body.shape \"auto\")"
-                    .to_owned(),
-            );
+            hints.push(t!(CoreFileNotePictureOutline));
         }
-        return Err((
-            format!("load.collision reads .mcol files made in the collision editor, not '{text}'"),
-            hints,
-        ));
+        return Err((t!(CoreFileNotMcol, text = text), hints));
     }
     if !vfs.exists(&path) {
         let mut hints: Vec<String> = similar_file(vfs, text, ResKind::Collision)
             .into_iter()
-            .map(|p| format!("did you mean '{p}'?"))
+            .map(|p| t!(CoreFileDidYouMean, path = p))
             .collect();
-        hints.push(PICTURE_PATH_NOTE.to_owned());
-        return Err((
-            format!("there is no collision file '{text}' in the project"),
-            hints,
-        ));
+        hints.push(t!(CoreFileNotePathsShort));
+        return Err((t!(CoreFileNoCollision, text = text), hints));
     }
     let source = vfs.read_to_string(&path).map_err(|e| {
         (
-            format!("cannot read the collision file '{text}': {e}"),
+            t!(CoreMcolCannotRead, path = text, error = e.to_string()),
             Vec::new(),
         )
     })?;
@@ -703,7 +893,7 @@ fn load_collision(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let text = vm.as_str(args[1]).ok_or_else(|| {
-        RuntimeError::bad_argument(1, "a file path in quotes", vm.type_name(args[1]))
+        RuntimeError::bad_argument(1, &t!(CoreArgFilePath), vm.type_name(args[1]))
     })?;
     let usage =
         |(message, hints): (String, Vec<String>)| err(message).with_usage().with_hints(hints);
@@ -762,6 +952,14 @@ pub(crate) fn literal_path_checks(vfs: Rc<dyn Vfs>) -> Vec<(String, LiteralArgCh
         super::sound::play_path_problem(vfs.as_ref(), text)
     });
     checks.push(("audio.play".to_owned(), check));
+    // The lowercase spellings of the kinds (`create.picture`, `docs/m15.1.md` §4) are checked
+    // the same way.
+    let lowercase: Vec<(String, LiteralArgCheck)> = checks
+        .iter()
+        .filter(|(call, _)| call == "create.Picture" || call == "create.Animation")
+        .map(|(call, check)| (call.to_lowercase(), check.clone()))
+        .collect();
+    checks.extend(lowercase);
     checks
 }
 
@@ -772,12 +970,12 @@ fn picture_literal_problem(
     literal: &LiteralValue<'_>,
 ) -> Option<(String, Vec<String>)> {
     match arg {
+        1 => match literal {
+            LiteralValue::Str(name) => super::shake::reserved_name_problem(name),
+            _ => None,
+        },
         4 if !matches!(literal, LiteralValue::Str(_)) => Some((
-            format!(
-                "argument 4 (path) of create.Picture() must be the picture's file in quotes, \
-                 got {}",
-                literal.type_name()
-            ),
+            t!(CoreFilePictureArgType, found = literal.type_name()),
             Vec::new(),
         )),
         5 | 6 => {
@@ -790,10 +988,7 @@ fn picture_literal_problem(
             };
             let param = if arg == 5 { "width" } else { "height" };
             Some((
-                format!(
-                    "argument {arg} ({param}) of create.Picture() must be a number above 0, \
-                     got {got}"
-                ),
+                t!(CoreFilePictureSizeArg, arg = arg, param = param, got = got),
                 Vec::new(),
             ))
         }
@@ -811,10 +1006,9 @@ fn load_font(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value,
     // Loaded now, so a broken font is an error of the `load.font` line.
     let vfs = w.vfs_rc();
     w.text.load_font(vfs.as_ref(), &path).map_err(|m| {
-        err(m).with_usage().with_hints([
-            "note: a font is a .ttf or .otf file (web fonts like .woff must be converted first)"
-                .to_owned(),
-        ])
+        err(m)
+            .with_usage()
+            .with_hints([t!(CoreFileNoteFontFormats)])
     })?;
     objects::font_value(vm, w, path)
 }
@@ -839,7 +1033,8 @@ fn load_data(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value,
 fn save_data(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
     check_not_drawing(w, "save.data")?;
     let key = arg_text(vm, args, 1)?;
-    let data = to_save_data(vm, args[2]).map_err(|m| err(format!("cannot save '{key}': {m}")))?;
+    let data = to_save_data(vm, args[2])
+        .map_err(|m| err(t!(CoreSaveCannotSaveKey, key = key, reason = m)))?;
     w.script.saves.set(&key, data);
     log_save_problem(w);
     Ok(Value::Nil)
@@ -860,9 +1055,10 @@ fn save_all(vm: &mut Vm<World>, w: &mut World, _: &[Value]) -> Result<Value, Run
     for (name, value) in vm.globals() {
         match to_save_data(vm, value) {
             Ok(data) => w.script.saves.set(&name, data),
-            Err(m) => w.script.log.push(format!(
-                "warning: save.all() did not save the global '{name}': {m}\n"
-            )),
+            Err(m) => w
+                .script
+                .log
+                .push(t!(CoreSaveAllSkipped, name = name, reason = m)),
         }
     }
     log_save_problem(w);
@@ -889,14 +1085,14 @@ fn no_scene(w: &World, name: &str) -> RuntimeError {
         .collect();
     let close = murka_lang::docs::close_matches(name, names.iter().copied(), |_| false);
     let message = match close.first() {
-        Some(c) => format!("there is no scene named '{name}' (did you mean '{c}'?)"),
-        None => format!("there is no scene named '{name}'"),
+        Some(c) => t!(CoreSceneNoSceneDidYouMean, name = name, suggestion = c),
+        None => t!(CoreSceneNoScene, name = name),
     };
     let mut e = err(message).with_usage();
     if close.is_empty() && !names.is_empty() {
-        e = e.with_hints([format!(
-            "note: the scenes of this game are {}",
-            murka_lang::docs::quoted_list(&names)
+        e = e.with_hints([t!(
+            CoreSceneNoteScenes,
+            list = murka_lang::docs::quoted_list(&names)
         )]);
     }
     e
@@ -940,22 +1136,22 @@ fn game_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, RuntimeE
         "multitouch" => Value::Bool(g.multitouch),
         other => {
             let _ = vm;
-            return Err(err(format!("game has no property '{other}'")));
+            return Err(err(t!(CoreModuleNoProperty, module = "game", name = other)));
         }
     })
 }
 
 fn game_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result<(), RuntimeError> {
-    check_not_drawing(w, &format!("changing game.{name}"))?;
+    check_not_drawing_changing(w, &format!("game.{name}"))?;
     let module = w
         .registry
         .id("game")
-        .ok_or_else(|| err("internal error: no game module"))?;
+        .ok_or_else(|| err(t!(CoreInternalNoGameModule)))?;
     let info = w
         .registry
         .property(module, name)
         .map(|(_, i)| i.clone())
-        .ok_or_else(|| err(format!("game has no property '{name}'")))?;
+        .ok_or_else(|| err(t!(CoreModuleNoProperty, module = "game", name = name)))?;
     let data = to_property_data(vm, v).map_err(err)?;
     let key = format!("game.{name}");
     let hints = || super::docs::doc_hints(&key);
@@ -974,7 +1170,13 @@ fn game_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result<(
         ("timeScale", PropValue::Float(f)) => g.time_scale = f,
         ("fpsLimit", PropValue::Int(i)) => g.fps_limit = u32::try_from(i).unwrap_or(u32::MAX),
         ("multitouch", PropValue::Bool(b)) => g.multitouch = b,
-        _ => return Err(err(format!("game.{name} cannot be set to this value"))),
+        _ => {
+            return Err(err(t!(
+                CoreModuleCannotSetValue,
+                module = "game",
+                name = name
+            )));
+        }
     }
     Ok(())
 }
@@ -994,7 +1196,13 @@ fn touch_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, Runtime
             .first()
             .map_or(Value::Nil, |f| Value::Int(f.id)),
         "count" => Value::Int(i64::try_from(input.fingers().len()).unwrap_or(i64::MAX)),
-        other => return Err(err(format!("touch has no property '{other}'"))),
+        other => {
+            return Err(err(t!(
+                CoreModuleNoProperty,
+                module = "touch",
+                name = other
+            )));
+        }
     })
 }
 
@@ -1006,10 +1214,7 @@ fn touch_index(
     index: Value,
 ) -> Result<Value, RuntimeError> {
     let Value::Int(i) = index else {
-        return Err(err(format!(
-            "touch[...] needs a whole number (0 is the first finger), got {}",
-            vm.type_name(index)
-        )));
+        return Err(err(t!(CoreTouchIndexNeedsInt, found = vm.type_name(index))));
     };
     let finger = usize::try_from(i)
         .ok()
@@ -1030,28 +1235,29 @@ fn explain_touch_nil(detail: &str) -> String {
     let (i, count) = detail.split_once(' ').unwrap_or((detail, "0"));
     let count: usize = count.parse().unwrap_or(0);
     if count == 0 {
-        format!("touch[{i}] is nil: no finger is down; check touch.count first")
+        t!(CoreTouchNilNone, index = i)
     } else {
-        format!(
-            "touch[{i}] is nil: only {count} finger{} down (touch[0] to touch[{}]); check \
-             touch.count first",
-            if count == 1 { " is" } else { "s are" },
-            count - 1
-        )
+        t!(CoreTouchNilSome, index = i, count = count, last = count - 1)
     }
 }
 
 fn screen_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, RuntimeError> {
-    let d = &w.manifest().display;
     Ok(match name {
         // The visible game area: larger than the design size in `expand` mode when the
         // screen's shape differs from the design's.
         "width" => Value::Float(w.screen.visible[0]),
         "height" => Value::Float(w.screen.visible[1]),
-        "orientation" => vm.new_string(d.orientation.as_str().to_owned())?,
+        // The current one: auto-orientation games follow the phone (never "auto").
+        "orientation" => vm.new_string(w.orientation().as_str().to_owned())?,
         // The device reports its density in M7; until then Android's baseline (160).
         "dpi" => Value::Float(w.screen.dpi),
-        other => return Err(err(format!("screen has no property '{other}'"))),
+        other => {
+            return Err(err(t!(
+                CoreModuleNoProperty,
+                module = "screen",
+                name = other
+            )));
+        }
     })
 }
 
@@ -1069,7 +1275,7 @@ fn device_get(vm: &mut Vm<World>, w: &World, name: &str) -> Result<Value, Runtim
         "gpu" => &d.gpu,
         // Total memory in MB (an integer).
         "ram" => return Ok(Value::Int(i64::try_from(d.ram_mb).unwrap_or(i64::MAX))),
-        other => return Err(err(format!("no device property '{other}'"))),
+        other => return Err(err(t!(CoreModuleNoDeviceProperty, name = other))),
     };
     vm.new_string(text.clone())
 }
@@ -1080,7 +1286,7 @@ fn drawing(w: &World, what: &str) -> Result<(), RuntimeError> {
     if w.script.draw.active {
         Ok(())
     } else {
-        Err(err(format!("{what} can only be used inside func draw()")))
+        Err(err(t!(CoreDrawOnlyInside, what = what)))
     }
 }
 
@@ -1181,7 +1387,7 @@ pub(crate) fn camera_node(
     if found.is_some() || !create {
         return Ok(found);
     }
-    check_not_drawing(w, "the camera")?;
+    check_not_drawing_with(w, Msg::CoreDrawCameraNotAllowed)?;
     let id = w
         .create_object("Camera", NodeKind::Camera(Default::default()))
         .map_err(engine_error)?;
@@ -1197,13 +1403,13 @@ fn camera_get(vm: &mut Vm<World>, w: &mut World, name: &str) -> Result<Value, Ru
         Some(PropValue::Pair([x, y])) => Ok(vm.new_list(vec![Value::Float(x), Value::Float(y)])),
         Some(PropValue::Float(f)) => Ok(Value::Float(f)),
         Some(PropValue::Nil) | None => Ok(Value::Nil),
-        Some(_) => Err(err(format!("camera.{name} cannot be read"))),
+        Some(_) => Err(err(t!(CoreCameraCannotRead, name = name))),
     }
 }
 
 fn camera_set(vm: &mut Vm<World>, w: &mut World, name: &str, v: Value) -> Result<(), RuntimeError> {
-    check_not_drawing(w, &format!("changing camera.{name}"))?;
-    let id = camera_node(vm, w, true)?.ok_or_else(|| err("no scene is running"))?;
+    check_not_drawing_changing(w, &format!("camera.{name}"))?;
+    let id = camera_node(vm, w, true)?.ok_or_else(|| err(t!(CoreEngineNoScene)))?;
     let data = to_property_data(vm, v).map_err(err)?;
     let key = format!("camera.{name}");
     let hints = || super::docs::doc_hints(&key);
@@ -1241,25 +1447,19 @@ fn camera_follow(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Va
     let target = match vm.as_str(args[1]) {
         Some(name) => {
             let name = name.to_owned();
-            find_object(w, &name).ok_or_else(|| {
-                err(format!(
-                    "camera.follow: there is no object named '{name}' (names are case-sensitive)"
-                ))
-            })?
+            find_object(w, &name).ok_or_else(|| err(t!(CoreCameraNoObject, name = name)))?
         }
         None => match node_of_value(vm, w, args[1]) {
             Some(id) if w.tree.get(id).is_some_and(|n| n.kind.object().is_some()) => id,
-            Some(_) => return Err(err("camera.follow needs an object, not the camera")),
+            Some(_) => return Err(err(t!(CoreCameraNeedsObjectNotCamera))),
             None => {
-                return Err(err(format!(
-                    "camera.follow needs an object or its name, got {}",
-                    vm.type_name(args[1])
-                ))
-                .with_usage());
+                return Err(
+                    err(t!(CoreCameraNeedsObject, found = vm.type_name(args[1]))).with_usage(),
+                );
             }
         },
     };
-    let camera = camera_node(vm, w, true)?.ok_or_else(|| err("no scene is running"))?;
+    let camera = camera_node(vm, w, true)?.ok_or_else(|| err(t!(CoreEngineNoScene)))?;
     set_camera_follow(w, camera, Some(target));
     // Following decides the position now; running smooth moves of the camera stop.
     for name in ["x", "y"] {
@@ -1387,22 +1587,23 @@ pub(crate) fn tween_hook(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let [object, property, targets, seconds] = args else {
-        return Err(err("internal error: a smooth change takes 4 values"));
+        return Err(err(t!(CoreSmoothInternalFour)));
     };
-    check_not_drawing(w, "a smooth change")?;
-    let property = text(vm, *property, "the property")?;
+    check_not_drawing_with(w, Msg::CoreDrawSmoothNotAllowed)?;
+    let property = text(vm, *property, &t!(CoreValueWhatProperty))?;
     let items = vm
         .list_items(*targets)
         .map(<[Value]>::to_vec)
         .unwrap_or_default();
     let usage = || smooth_usage(&property, items.len());
-    let seconds = number(vm, *seconds, &format!("the time of {property}.smooth"))
-        .map_err(|e| e.with_hints(usage()))?;
+    let seconds = number(
+        vm,
+        *seconds,
+        &t!(CoreValueWhatSmoothTime, property = property),
+    )
+    .map_err(|e| e.with_hints(usage()))?;
     if !(seconds >= 0.0 && seconds.is_finite()) {
-        return Err(err(format!(
-            "the time of {property}.smooth must be a number of seconds, 0 or more"
-        ))
-        .with_hints(usage()));
+        return Err(err(t!(CoreSmoothTimeNotNumber, property = property)).with_hints(usage()));
     }
 
     // A number field of a script object (`self.hp.smooth = 0, 1`).
@@ -1412,23 +1613,22 @@ pub(crate) fn tween_hook(
             Value::Int(i) => i as f64,
             Value::Float(f) => f,
             other => {
-                return Err(err(format!(
-                    "only numbers can change smoothly; '{property}' is a {}",
-                    vm.type_name(other)
+                return Err(err(t!(
+                    CoreSmoothOnlyNumbers,
+                    property = property,
+                    found = vm.type_name(other)
                 )));
             }
         };
         if to.len() != 1 {
-            return Err(err(format!(
-                "{property}.smooth needs one new value and the time"
-            ))
-            .with_hints(smooth_usage(&property, 1)));
+            return Err(err(t!(CoreSmoothNeedsOne, property = property))
+                .with_hints(smooth_usage(&property, 1)));
         }
-        let id = node_of_value(vm, w, *object)
-            .ok_or_else(|| err("smooth changes work on fields of game objects"))?;
+        let id = node_of_value(vm, w, *object).ok_or_else(|| err(t!(CoreSmoothFieldsOfObjects)))?;
         node_of(
             w,
-            vm.native_ref(*object).ok_or_else(|| err("not an object"))?,
+            vm.native_ref(*object)
+                .ok_or_else(|| err(t!(CoreSmoothNotAnObject)))?,
         )?;
         let whole = matches!(field, Value::Int(_)) && to[0].fract() == 0.0;
         remove_tween(vm, w, id, &property, true);
@@ -1455,14 +1655,15 @@ pub(crate) fn tween_hook(
     }
 
     let Some(r) = vm.native_ref(*object) else {
-        return Err(err(format!(
-            "smooth changes work on object properties; {} has no property '{property}'",
-            vm.type_name(*object)
+        return Err(err(t!(
+            CoreSmoothOnProperties,
+            found = vm.type_name(*object),
+            property = property
         )));
     };
     let ids = ids(w)?;
     let (id, full) = if r.part.is_none() && vm.native_class_name(r.class) == Some("camera") {
-        let id = camera_node(vm, w, true)?.ok_or_else(|| err("no scene is running"))?;
+        let id = camera_node(vm, w, true)?.ok_or_else(|| err(t!(CoreEngineNoScene)))?;
         if matches!(property.as_str(), "x" | "y") {
             // A smooth move of the camera replaces following, like `camera.x = ...`.
             set_camera_follow(w, id, None);
@@ -1471,16 +1672,23 @@ pub(crate) fn tween_hook(
     } else {
         let id = node_of(w, r)?;
         let full = match r.part {
-            None if r.class == ids.game_object || r.class == ids.text || r.class == ids.camera => {
+            None if r.class == ids.game_object
+                || r.class == ids.text
+                || r.class == ids.camera
+                || r.class == ids.scroll
+                || r.class == ids.joystick =>
+            {
                 property.clone()
             }
             Some(PART_TEXTURE) => format!("texture.{property}"),
             Some(PART_COLOR) => format!("color.{property}"),
             Some(PART_ANIMATION) if property == "speed" => ANIMATION_SPEED.to_owned(),
+            Some(super::scroll::PART_SCROLL) => format!("scroll.{property}"),
             Some(_) | None => {
-                return Err(err(format!(
-                    "{}.{property} cannot change smoothly",
-                    vm.type_name(*object)
+                return Err(err(t!(
+                    CoreSmoothTypeCannot,
+                    kind = vm.type_name(*object),
+                    property = property
                 ))
                 .with_hints(smooth_list(w, id)));
             }
@@ -1489,16 +1697,11 @@ pub(crate) fn tween_hook(
     };
     let from = read_numbers(w, id, &full)
         .filter(|_| can_be_smooth(w, id, &full))
-        .ok_or_else(|| {
-            err(format!("'{full}' cannot change smoothly")).with_hints(smooth_list(w, id))
-        })?;
+        .ok_or_else(|| err(t!(CoreSmoothCannot, full = full)).with_hints(smooth_list(w, id)))?;
     let mut to = if full == "color" && items.len() == 1 {
         // `color.smooth = RGB(255, 0, 0), 1` or `"#ff0000", 1`: one color value.
         let c = objects::to_color(vm, w, items[0]).map_err(|e| {
-            e.with_hints(vec![
-                "usage: object.color.smooth = color, seconds".to_owned(),
-                "example: Player.color.smooth = RGB(255, 0, 0), 2".to_owned(),
-            ])
+            e.with_hints(vec![t!(CoreSmoothUsageColor), t!(CoreSmoothExampleColor)])
         })?;
         vec![c.r, c.g, c.b, c.a]
     } else {
@@ -1510,12 +1713,10 @@ pub(crate) fn tween_hook(
     }
     check_smooth_range(w, id, &full, &to)?;
     if to.len() != from.len() {
-        return Err(err(format!(
-            "{full}.smooth needs {} new value{} and the time in seconds",
-            from.len(),
-            if from.len() == 1 { "" } else { "s" }
-        ))
-        .with_hints(smooth_usage(&full, from.len())));
+        return Err(
+            err(t!(CoreSmoothNeedsValues, full = full, count = from.len()))
+                .with_hints(smooth_usage(&full, from.len())),
+        );
     }
     // `xy` changes as two smooth changes of `x` and `y`: a later `x.smooth` replaces only
     // the x part, like for two separate changes.
@@ -1572,7 +1773,7 @@ fn smooth_numbers(
     items
         .iter()
         .map(|&item| {
-            number(vm, item, &format!("the new value of {property}.smooth"))
+            number(vm, item, &t!(CoreValueWhatSmoothValue, property = property))
                 .map_err(|e| e.with_hints(smooth_usage(property, count)))
         })
         .collect()
@@ -1624,8 +1825,8 @@ fn smooth_usage(property: &str, values: usize) -> Vec<String> {
         _ => ("value", "Button.alpha.smooth = 0, 0.5"),
     };
     vec![
-        format!("usage: object.{property}.smooth = {targets}, seconds"),
-        format!("example: {example}"),
+        t!(CoreSmoothUsage, property = property, targets = targets),
+        t!(CoreHintExample, example = example),
     ]
 }
 
@@ -1644,10 +1845,7 @@ fn smooth_list(w: &World, id: NodeId) -> Vec<String> {
     if names.is_empty() {
         return Vec::new();
     }
-    vec![format!(
-        "note: these can change smoothly: {}",
-        names.join(", ")
-    )]
+    vec![t!(CoreSmoothNoteList, list = names.join(", "))]
 }
 
 /// A new smooth change replaces one of the same property (`engine-api.md` §8).
@@ -1716,9 +1914,10 @@ pub(crate) fn advance_tweens(vm: &mut Vm<World>, w: &mut World, dt: f64) {
                 match vm.store_field(object, &t.property, value) {
                     Ok(()) => true,
                     Err(e) => {
-                        w.script.log.push(format!(
-                            "warning: the smooth change of '{}' stopped: {}\n",
-                            t.property, e.message
+                        w.script.log.push(t!(
+                            CoreSmoothStopped,
+                            property = t.property,
+                            error = e.message
                         ));
                         false
                     }
@@ -1739,17 +1938,20 @@ pub(crate) fn advance_tweens(vm: &mut Vm<World>, w: &mut World, dt: f64) {
 
 /// A bare object name (`Player.x`): the oldest object of that name in the scene.
 fn host_name(vm: &mut Vm<World>, w: &mut World, name: Value) -> Result<Value, RuntimeError> {
-    let name = text(vm, name, "an object name")?;
+    let name = text(vm, name, &t!(CoreValueWhatAnObjectName))?;
     match find_object(w, &name) {
         Some(id) => object_value(vm, w, id),
-        None => Err(err(format!(
-            "there is no object named '{name}' in this scene"
-        ))),
+        None => Err(err(t!(CoreObjectNoSuchName, name = name))),
     }
 }
 
 fn rgb(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
-    let what = ["red", "green", "blue", "alpha"];
+    let what = [
+        t!(CoreChannelRed),
+        t!(CoreChannelGreen),
+        t!(CoreChannelBlue),
+        t!(CoreChannelAlpha),
+    ];
     let mut c = [0.0, 0.0, 0.0, 100.0];
     for (i, &v) in args.iter().enumerate().take(4) {
         c[i] = match v {
@@ -1758,7 +1960,7 @@ fn rgb(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, Runti
             other => {
                 return Err(RuntimeError::bad_argument(
                     i + 1,
-                    &format!("a number (the {})", what[i]),
+                    &t!(CoreArgNumberChannel, channel = what[i]),
                     vm.type_name(other),
                 ));
             }
@@ -1775,8 +1977,16 @@ fn rgb(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, Runti
     objects::new_color(vm, w, color)
 }
 
-fn removed(message: &'static str) -> RuntimeError {
+fn removed(message: String) -> RuntimeError {
     err(message)
+}
+
+fn create_scene_removed(
+    _: &mut Vm<World>,
+    _: &mut World,
+    _: &[Value],
+) -> Result<Value, RuntimeError> {
+    Err(removed(t!(CoreRemovedCreateScene)))
 }
 
 /// Read/write module properties backed by `get(vm, w, name)` / `set(vm, w, name, v)`.
@@ -1799,18 +2009,24 @@ macro_rules! module_read_only {
 
 /// Registers the engine modules, the prelude names and the VM hooks.
 pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), String> {
-    let class_ids = w.script.ids.ok_or("internal error: classes first")?;
+    let class_ids = w.script.ids.ok_or_else(|| t!(CoreInternalClassesFirst))?;
     let create = NativeClassDesc::<World>::new("create")
         .method("Square", 5, Some(5), create_square)
         .method("Circle", 4, Some(4), create_circle)
         .method("Text", 6, Some(6), create_text)
         .method("Picture", 4, Some(6), create_picture)
-        .method("Animation", 2, None, super::anim::create_animation)
-        .method("Scene", 1, Some(1), |_, _, _| {
-            Err(removed(
-                "create.Scene was removed: scenes are made in the editor (New scene)",
-            ))
-        })
+        .method("Animation", 2, None, create_animation)
+        .method("Scroll", 5, Some(5), create_scroll)
+        .method("Joystick", 6, Some(6), create_joystick)
+        .method("Scene", 1, Some(1), create_scene_removed)
+        .method("square", 5, Some(5), create_square_lc)
+        .method("circle", 4, Some(4), create_circle_lc)
+        .method("text", 6, Some(6), create_text_lc)
+        .method("picture", 4, Some(6), create_picture_lc)
+        .method("animation", 2, None, create_animation_lc)
+        .method("scroll", 5, Some(5), create_scroll_lc)
+        .method("joystick", 6, Some(6), create_joystick_lc)
+        .method("scene", 1, Some(1), create_scene_removed)
         .property(
             "class",
             LockType::Any,
@@ -1840,6 +2056,8 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         .method("all", 0, Some(0), destroy_all);
     let find = NativeClassDesc::<World>::new("find")
         .method("object", 1, Some(1), find_object_native)
+        .method("objects", 1, Some(1), find_objects_native)
+        .method("objectAt", 2, Some(2), find_object_at_native)
         .method("class", 1, Some(1), find_class_native);
     let load = NativeClassDesc::<World>::new("load")
         .method("texture", 1, Some(1), load_texture)
@@ -1848,10 +2066,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         .method("audio", 2, Some(2), super::sound::load_audio)
         .method("data", 1, Some(2), load_data)
         .method("scene", 1, Some(1), |_, _, _| {
-            Err(removed(
-                "load.scene was removed: use scene.switch(\"Name\") to go to a scene, or \
-                 scene.preload(\"Name\") to prepare it",
-            ))
+            Err(removed(t!(CoreRemovedLoadScene)))
         });
     let save = NativeClassDesc::<World>::new("save")
         .method("data", 2, Some(2), save_data)
@@ -1863,10 +2078,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         .method("preload", 1, Some(1), scene_preload)
         .method("unload", 1, Some(1), scene_unload)
         .method("load", 1, Some(1), |_, _, _| {
-            Err(removed(
-                "scene.load was renamed: use scene.preload(\"Name\") to prepare a scene and \
-                 scene.switch(\"Name\") to go there",
-            ))
+            Err(removed(t!(CoreRemovedSceneLoad)))
         });
     let game = module_props!(NativeClassDesc::<World>::new("game"), game_get, game_set;
         "gravity", "paused", "timeScale", "fpsLimit", "multitouch")
@@ -1895,17 +2107,15 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         .method("circle", 3, Some(4), draw_circle)
         .method("line", 4, Some(6), draw_line)
         .method("clear", 0, Some(0), |_, _, _| {
-            Err(removed(
-                "draw.clear() was removed: drawings last one frame, so there is nothing to \
-                 clear",
-            ))
+            Err(removed(t!(CoreRemovedDrawClear)))
         });
     let camera = module_props!(NativeClassDesc::<World>::new("camera"), camera_get, camera_set;
         "x", "y", "zoom", "offset", "smooth")
     .property("limit", LockType::Any, camera_limit, None)
     .method("follow", 1, Some(1), camera_follow)
     .method("stop", 0, Some(0), camera_stop)
-    .method("reset", 0, Some(0), camera_reset);
+    .method("reset", 0, Some(0), camera_reset)
+    .method("shake", 3, Some(3), super::shake::camera_shake);
     let audio = super::sound::audio_module();
     let touch = module_read_only!(NativeClassDesc::<World>::new("touch"), touch_get;
         "x", "y", "pressed", "id", "count")
@@ -1927,16 +2137,28 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
     for (name, id) in [
         ("GameObject", class_ids.game_object),
         ("Text", class_ids.text),
+        ("Scroll", class_ids.scroll),
+        ("Joystick", class_ids.joystick),
         ("Camera", class_ids.camera),
     ] {
         let class = vm
             .native_class(id)
-            .ok_or_else(|| format!("internal error: no class {name}"))?;
+            .ok_or_else(|| t!(CoreInternalNoClass, name = name))?;
         vm.set_prelude(name, class);
     }
-    for body in ["dynamic", "static", "kinematic"] {
-        let value = vm.intern(body);
-        vm.set_prelude(body, value);
+    // Choice words written bare (`Shop.direction = vertical`, `docs/m15.1.md` §8).
+    for word in [
+        "dynamic",
+        "static",
+        "kinematic",
+        "vertical",
+        "horizontal",
+        "both",
+        "fixed",
+        "following",
+    ] {
+        let value = vm.intern(word);
+        vm.set_prelude(word, value);
     }
     vm.register_native("RGB", 3, Some(3), rgb);
     vm.register_native("RGBA", 4, Some(4), rgb);

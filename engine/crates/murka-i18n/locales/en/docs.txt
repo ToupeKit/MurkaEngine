@@ -1,0 +1,1914 @@
+# API docs: descriptions and notes of murka-lang/src/{stdlib,corelib,methods}.rs and murka-core/src/script/docs.rs, and the hint labels (usage:, example:, note:). English is the source.
+# Keys start with "docs.". Filled by part L2c (docs/m15.1.md §10.2).
+#
+# Translate only the prose. Code stays as written: names, calls, values, "quotes" and the
+# text after a colon that is an example (Player.x = 5). `usage:` and `example:` lines are
+# code and are not in this file.
+#
+# Key of a doc: docs.<doc name>.summary and docs.<doc name>.note1, note2, ... The doc name
+# keeps its dots; a part that starts with an uppercase letter is written cap_ + lowercase
+# letter (create.Text -> create.cap_text) and every _ becomes _us_ (is_on_floor ->
+# is_us_on_us_floor), so that two spellings never make the same Rust name. The comment
+# above each group of keys is the doc's real name and kind.
+
+# Hint labels. The continuation lines of a usage are indented by the width of the label
+# plus one space.
+docs.label.usage = usage:
+docs.label.example = example:
+docs.label.note = note:
+
+# Hint lines that are not tied to one doc.
+docs.hint.smooth_note = for two values the time comes last: Player.xy.smooth = 100, 200, 1
+docs.hint.color_note = a color is 3 or 4 numbers, "#rrggbb", RGB(r, g, b) or RGBA(r, g, b, alpha); colors have no names
+docs.hint.text_size_note = a text's size is its touch box, measured from the letters; scale makes the letters bigger
+docs.hint.numbered_note = 0 is the oldest object with this name, -1 the newest; how many there are: len(find.objects("Enemy"))
+docs.hint.numbered_text_note = to find an object by a name in text use find.object("{text}")
+
+# Docs. summary: a few words that say what it is or does; noteN: one extra line each.
+
+# Animation.loop (property)
+docs.cap_animation.loop.summary = true: starts again after the last frame; false: stops on it
+
+# Animation.name (property)
+docs.cap_animation.name.summary = the playing animation, or nil
+docs.cap_animation.name.note1 = nil after stop and after a play-once animation ended
+
+# Animation.pause (method)
+docs.cap_animation.pause.summary = freezes on the current frame
+
+# Animation.play (method)
+docs.cap_animation.play.summary = starts the animation at its first frame
+docs.cap_animation.play.note1 = make it first: create.Animation("CatRun", "cat1.png", "cat2.png")
+
+# Animation.resume (method)
+docs.cap_animation.resume.summary = goes on after pause
+
+# Animation.speed (property)
+docs.cap_animation.speed.summary = how fast the frames change (default 12)
+docs.cap_animation.speed.note1 = 0 freezes it; it can change smoothly: Player.animation.speed.smooth = 0, 1
+
+# Animation.stop (method)
+docs.cap_animation.stop.summary = stops and shows the first frame
+
+# Body.bounce (property)
+docs.cap_body.bounce.summary = percent of the speed a body keeps when it bounces off something
+docs.cap_body.bounce.note1 = 0 = no bounce (the default), 80 = bounces back to about 64% of the height, 100 = bounces forever
+docs.cap_body.bounce.note2 = of two touching bodies, the bouncier one counts
+
+# Body.canRotate (property)
+docs.cap_body.canRotate.summary = false keeps a dynamic object upright
+
+# Body.friction (property)
+docs.cap_body.friction.summary = how much the body grips what it slides on, in percent
+docs.cap_body.friction.note1 = 0 = slippery ice, 60 = normal (the default), 100 = very grippy, up to 200
+docs.cap_body.friction.note2 = two touching bodies grip by both: an ice floor (0) is slippery for everyone
+docs.cap_body.friction.note3 = walking with move works with any friction: it never presses into walls
+
+# Body.rounding (property)
+docs.cap_body.rounding.summary = rounds only the body
+docs.cap_body.rounding.note1 = half the smaller side or more gives a capsule (or a circle)
+
+# Body.sensor (property)
+docs.cap_body.sensor.summary = true: the body touches but never pushes (collision events and isTouching, no bumping)
+docs.cap_body.sensor.note1 = for things to pick up or zones to enter: func collision("Cat", "Fish") still runs once per touch
+docs.cap_body.sensor.note2 = a dynamic sensor still falls (gravity); it goes through the ground and walls, so remove it there
+docs.cap_body.sensor.note3 = nothing stands on a sensor (isGrounded) and move walks through it
+docs.cap_body.sensor.note4 = inside a class body: body.sensor = true
+
+# Body.shape (property)
+docs.cap_body.shape.summary = the collision shape
+docs.cap_body.shape.note1 = "auto": the picture's outline (a rectangle without a picture, a circle for create.Circle); kinematic objects have none
+docs.cap_body.shape.note2 = "box": a rectangle of the object's size, rounded by rounding; "texture": always the picture's outline
+docs.cap_body.shape.note3 = "collision": the shapes of obj.collision = load.collision(path)
+docs.cap_body.shape.note4 = nil: no collision at all
+
+# Camera.limit (property)
+docs.cap_camera.limit.summary = nothing beyond these lines is shown (like camera.limit)
+
+# Camera.name (property)
+docs.cap_camera.name.summary = the name of a Camera object (one made in a scene); the camera module is the scene's camera
+
+# Camera.offset (property)
+docs.cap_camera.offset.summary = shift from the followed object (like camera.offset)
+
+# Camera.smooth (property)
+docs.cap_camera.smooth.summary = how softly it follows (like camera.smooth)
+
+# Camera.x (property)
+docs.cap_camera.x.summary = the camera center (like camera.x)
+
+# Camera.y (property)
+docs.cap_camera.y.summary = the camera center (like camera.y)
+
+# Camera.zoom (property)
+docs.cap_camera.zoom.summary = 1 = normal (like camera.zoom)
+
+# CameraLimit.bottom (property)
+docs.cap_cameraLimit.bottom.summary = nothing below this line is shown; nil = no limit
+
+# CameraLimit.left (property)
+docs.cap_cameraLimit.left.summary = nothing left of this line is shown; nil = no limit
+
+# CameraLimit.right (property)
+docs.cap_cameraLimit.right.summary = nothing right of this line is shown; nil = no limit
+
+# CameraLimit.top (property)
+docs.cap_cameraLimit.top.summary = nothing above this line is shown; nil = no limit
+
+# Collision.flipX (property)
+docs.cap_collision.flipX.summary = true mirrors only the collision (flipX mirrors the picture and the collision)
+docs.cap_collision.flipX.note1 = for a collision file drawn for the other side; flipX still turns the object
+
+# Collision.path (property)
+docs.cap_collision.path.summary = the path of the collision file (read only)
+
+# Color.a (property)
+docs.cap_color.a.summary = the alpha part (0 = invisible)
+
+# Color.b (property)
+docs.cap_color.b.summary = the blue part
+
+# Color.g (property)
+docs.cap_color.g.summary = the green part
+
+# Color.r (property)
+docs.cap_color.r.summary = the red part
+
+# Event.id (property)
+docs.cap_event.id.summary = id of the finger
+
+# Event.key (property)
+docs.cap_event.key.summary = the key of a key event
+
+# Event.object (property)
+docs.cap_event.object.summary = the object of the event
+
+# Event.other (property)
+docs.cap_event.other.summary = the other object of a collision
+
+# Event.scrolled (property)
+docs.cap_event.scrolled.summary = true in released when a scroll took the finger (it was a drag, not a tap)
+docs.cap_event.scrolled.note1 = use it in released: func released("Skin1") ... if not event.scrolled then buy() end
+
+# Event.touch (property)
+docs.cap_event.touch.summary = the finger (x, y, id)
+
+# Event.type (property)
+docs.cap_event.type.summary = "down", "move", "up" or "key" in input(event)
+
+# Event.x (property)
+docs.cap_event.x.summary = x of the finger
+
+# Event.y (property)
+docs.cap_event.y.summary = y of the finger
+
+# GameObject.alpha (property)
+docs.cap_gameObject.alpha.summary = 0 = invisible, 100 = solid
+
+# GameObject.animation (property)
+docs.cap_gameObject.animation.summary = plays a frame animation made with create.Animation
+docs.cap_gameObject.animation.note1 = also: .stop, .pause, .resume, .speed, .loop, .name
+
+# GameObject.body (property)
+docs.cap_gameObject.body.summary = physics body settings
+
+# GameObject.collision (property)
+docs.cap_gameObject.collision.summary = the collision shapes of a .mcol file (sets body.shape = "collision")
+docs.cap_gameObject.collision.note1 = obj.collision.flipX = true / false mirrors only the collision
+docs.cap_gameObject.collision.note2 = make .mcol files in the Collision editor (menu → Collision editor)
+docs.cap_gameObject.collision.note3 = without a collision file, an object with a picture already collides by its picture's outline
+docs.cap_gameObject.collision.note4 = nil: back to body.shape "auto"
+
+# GameObject.color (property)
+docs.cap_gameObject.color.summary = fill color of shapes, tint of pictures
+
+# GameObject.exists (property)
+docs.cap_gameObject.exists.summary = true while the object is in the scene, false after it was destroyed
+docs.cap_gameObject.exists.note1 = read only; any other use of a destroyed object is an error
+docs.cap_gameObject.exists.note2 = useful in loops over find.objects("Enemy"), which keep destroyed objects
+
+# GameObject.fixed (property)
+docs.cap_gameObject.fixed.summary = true: stays on the screen and ignores the camera
+
+# GameObject.flipX (property)
+docs.cap_gameObject.flipX.summary = true mirrors the picture left to right (also its animation frames)
+docs.cap_gameObject.flipX.note1 = only the object's own picture is mirrored, not its children; texts ignore it
+docs.cap_gameObject.flipX.note2 = inside a class: flipX = dir < 0
+
+# GameObject.gravity (property)
+docs.cap_gameObject.gravity.summary = percent of the game's gravity; 100 = normal
+docs.cap_gameObject.gravity.note1 = 0 floats, 300 falls three times as hard, below 0 rises
+
+# GameObject.groundCheck (property)
+docs.cap_gameObject.groundCheck.summary = how isGrounded looks for ground
+docs.cap_gameObject.groundCheck.note1 = distance: pixels below the object (default 2); angle: the steepest ground in degrees (default 45)
+
+# GameObject.isGrounded (property)
+docs.cap_gameObject.isGrounded.summary = true while it stands on something
+docs.cap_gameObject.isGrounded.note1 = it needs physics: type = dynamic, and a static floor below
+docs.cap_gameObject.isGrounded.note2 = walls do not count: see obj.groundCheck.angle
+
+# GameObject.isTouching (method)
+docs.cap_gameObject.isTouching.summary = true while touching an object with that name
+docs.cap_gameObject.isTouching.note1 = by class: obj.isTouching.class("Platform")
+
+# GameObject.jump (method)
+docs.cap_gameObject.jump.summary = jumps: sets the upward speed in pixels per second
+docs.cap_gameObject.jump.note1 = only dynamic objects jump: Player.type = dynamic
+docs.cap_gameObject.jump.note2 = jump only from the ground: if Player.isGrounded then Player.jump(500) end
+
+# GameObject.move (method)
+docs.cap_gameObject.move.summary = moves by dx, dy pixels and stops at walls
+docs.cap_gameObject.move.note1 = obj.x = ... puts it somewhere at once (through walls); move(dx, dy) collides
+docs.cap_gameObject.move.note2 = in hold() or physicsUpdate(dt) it runs 60 times a second: move(5, 0) is 300 px/s
+
+# GameObject.name (property)
+docs.cap_gameObject.name.summary = the object's name
+
+# GameObject.rotation (property)
+docs.cap_gameObject.rotation.summary = turn in degrees, clockwise
+
+# GameObject.rounding (property)
+docs.cap_gameObject.rounding.summary = rounds the corners
+
+# GameObject.scale (property)
+docs.cap_gameObject.scale.summary = multiplies the size; 1 = normal
+
+# GameObject.shake (method)
+docs.cap_gameObject.shake.summary = shakes the picture of the object for a while, fading out
+docs.cap_gameObject.shake.note1 = magnitude in pixels, frequency = shakes per second, seconds = how long
+docs.cap_gameObject.shake.note2 = Player.shake(0, 0, 0) stops it; a new shake replaces the running one
+docs.cap_gameObject.shake.note3 = only what is drawn moves: x, y, physics and touches stay; draw() drawings do not shake
+
+# GameObject.shape (property)
+docs.cap_gameObject.shape.summary = the drawn shape
+
+# GameObject.size (property)
+docs.cap_gameObject.size.summary = width and height in pixels
+
+# GameObject.texture (property)
+docs.cap_gameObject.texture.summary = the picture
+
+# GameObject.type (property)
+docs.cap_gameObject.type.summary = the physics body type
+docs.cap_gameObject.type.note1 = dynamic falls and collides, static never moves, kinematic is moved by code; nil = no physics
+docs.cap_gameObject.type.note2 = inside a class body: type = dynamic
+
+# GameObject.visible (property)
+docs.cap_gameObject.visible.summary = false hides the object and its children: not drawn, no taps; physics and scripts go on
+docs.cap_gameObject.visible.note1 = alpha = 0 makes an object see-through, but it still takes taps
+docs.cap_gameObject.visible.note2 = inside a class: visible = false
+
+# GameObject.x (property)
+docs.cap_gameObject.x.summary = center x in pixels; right is positive
+
+# GameObject.xy (property)
+docs.cap_gameObject.xy.summary = the center as a pair
+
+# GameObject.y (property)
+docs.cap_gameObject.y.summary = center y in pixels; up is positive
+
+# GroundCheck.angle (property)
+docs.cap_groundCheck.angle.summary = steepest ground that still counts
+
+# GroundCheck.distance (property)
+docs.cap_groundCheck.distance.summary = how far below to look for ground
+
+# Joystick.active (property)
+docs.cap_joystick.active.summary = true while a finger holds it (read only)
+
+# Joystick.angle (property)
+docs.cap_joystick.angle.summary = where it is pushed in degrees clockwise: 0 = up, 90 = right, 180 = down (read only)
+docs.cap_joystick.angle.note1 = nil inside the deadzone and when nobody holds it: check Move.strength > 0 first
+
+# Joystick.deadzone (property)
+docs.cap_joystick.deadzone.summary = how far the finger moves from the center before the joystick counts (10)
+docs.cap_joystick.deadzone.note1 = inside the deadzone strength is 0, direction is 0, 0 and angle is nil
+
+# Joystick.direction (property)
+docs.cap_joystick.direction.summary = where it is pushed, each -1 to 1, already times the strength (read only)
+docs.cap_joystick.direction.note1 = right and up are positive, like all coordinates; a half push right gives 0.5, 0
+docs.cap_joystick.direction.note2 = 0, 0 inside the deadzone and when nobody holds it
+
+# Joystick.knob (property)
+docs.cap_joystick.knob.summary = the knob, the circle under the finger
+docs.cap_joystick.knob.note1 = the joystick's own color, alpha and texture style the base
+docs.cap_joystick.knob.note2 = Move.knob.texture = load.texture("knob.png") shows a picture instead of a circle
+
+# Joystick.radius (property)
+docs.cap_joystick.radius.summary = how far the knob moves from the center; also the base circle's radius
+
+# Joystick.strength (property)
+docs.cap_joystick.strength.summary = how far it is pushed, a whole number: 0 (not pushed) to 100 (at the edge) (read only)
+docs.cap_joystick.strength.note1 = percent of the radius; past the edge it stays 100
+
+# Joystick.type (property)
+docs.cap_joystick.type.summary = how the joystick moves: fixed is always shown at the center of its rectangle, dynamic appears where the finger lands, following also follows a finger that goes further than the radius
+docs.cap_joystick.type.note1 = bare words or in quotes: Move.type = "dynamic"
+docs.cap_joystick.type.note2 = an untouched dynamic or following joystick is hidden
+docs.cap_joystick.type.note3 = inside a class, fixed means the object's own fixed (true/false): write type = "fixed" there
+docs.cap_joystick.type.note4 = a joystick has no physics body: static, kinematic and body.* do not apply
+
+# JoystickDirection.x (property)
+docs.cap_joystickDirection.x.summary = -1 (left) to 1 (right), times the strength (read only)
+
+# JoystickDirection.y (property)
+docs.cap_joystickDirection.y.summary = -1 (down) to 1 (up), times the strength (read only)
+
+# JoystickKnob.color (property)
+docs.cap_joystickKnob.color.summary = fill color of the knob (white, 70 % alpha), tint of its picture
+docs.cap_joystickKnob.color.note1 = set the whole color: Move.knob.color = RGB(255, 0, 0)
+
+# JoystickKnob.size (property)
+docs.cap_joystickKnob.size.summary = the knob's diameter (the radius when not set, half the base)
+
+# JoystickKnob.texture (property)
+docs.cap_joystickKnob.texture.summary = a picture for the knob instead of the circle (nil = the circle)
+
+# RGB (function)
+docs.cap_rGB.summary = a color; each part from 0 to 255
+
+# RGBA (function)
+docs.cap_rGBA.summary = a color with alpha from 0 (invisible) to 100 (solid)
+
+# Scroll.deadzone (property)
+docs.cap_scroll.deadzone.summary = how far a finger moves before it scrolls instead of pressing (10)
+docs.cap_scroll.deadzone.note1 = pressed runs at once; when the finger passes the deadzone the object gets released with event.scrolled == true
+docs.cap_scroll.deadzone.note2 = do the action in released: if not event.scrolled then ... end
+
+# Scroll.direction (property)
+docs.cap_scroll.direction.summary = which way it scrolls (vertical)
+docs.cap_scroll.direction.note1 = bare words or in quotes: Shop.direction = "horizontal"
+
+# Scroll.momentum (property)
+docs.cap_scroll.momentum.summary = true: a quick swipe keeps it moving and slowing down (fling)
+
+# Scroll.objects (property)
+docs.cap_scroll.objects.summary = the objects inside the scroll, by name (or objects); replaces the list
+docs.cap_scroll.objects.note1 = a name takes every object with it, also ones made later (clones in a loop join too)
+docs.cap_scroll.objects.note2 = place them where they are when the scroll is at its start; their x and y keep reading that place
+docs.cap_scroll.objects.note3 = not allowed inside: another Scroll, a Joystick, and objects with a physics body (type)
+docs.cap_scroll.objects.note4 = Shop.objects = nil empties it: the objects stay where they are on the screen
+
+# Scroll.scroll (property)
+docs.cap_scroll.scroll.summary = how far it is scrolled from the start, in pixels
+docs.cap_scroll.scroll.note1 = scroll.maxX and scroll.maxY: how far it can scroll
+
+# ScrollPosition.maxX (property)
+docs.cap_scrollPosition.maxX.summary = how far it can scroll to the right (read only; 0 when the content fits)
+
+# ScrollPosition.maxY (property)
+docs.cap_scrollPosition.maxY.summary = how far it can scroll down (read only; 0 when the content fits)
+
+# ScrollPosition.x (property)
+docs.cap_scrollPosition.x.summary = pixels scrolled to the right from the start (0 to scroll.maxX)
+docs.cap_scrollPosition.x.note1 = Gallery.scroll.x.smooth = 0, 0.3 scrolls back smoothly
+
+# ScrollPosition.y (property)
+docs.cap_scrollPosition.y.summary = pixels scrolled down from the start (0 to scroll.maxY)
+docs.cap_scrollPosition.y.note1 = Shop.scroll.y.smooth = 0, 0.3 scrolls back to the top smoothly
+docs.cap_scrollPosition.y.note2 = a value past the end stops at the end
+
+# Sound.pause (method)
+docs.cap_sound.pause.summary = pauses every copy of the sound
+
+# Sound.play (method)
+docs.cap_sound.play.summary = plays a copy of the sound (music starts again)
+docs.cap_sound.play.note1 = write audio.Jump.play when an object is also named Jump
+
+# Sound.resume (method)
+docs.cap_sound.resume.summary = goes on where pause stopped
+
+# Sound.stop (method)
+docs.cap_sound.stop.summary = stops every copy of the sound
+
+# Sound.volume (property)
+docs.cap_sound.volume.summary = 0 (silent) to 100 (full), for every copy
+docs.cap_sound.volume.note1 = Music.volume.smooth = 0, 2 fades out in 2 seconds
+
+# Text.color (property)
+docs.cap_text.color.summary = the letter color
+
+# Text.font (property)
+docs.cap_text.font.summary = the font (nil = Noto Sans)
+docs.cap_text.font.note1 = a font is a .ttf or .otf file of the project, loaded with load.font(path)
+
+# Text.scale (property)
+docs.cap_text.scale.summary = letter size: 1 = 32 px letters
+
+# Text.text (property)
+docs.cap_text.text.summary = the shown text (numbers too)
+docs.cap_text.text.note1 = \\n starts a new line; obj.size is the measured size of the text
+docs.cap_text.text.note2 = any other value shows as str(value) does: Score.text = score
+
+# Texture.flipX (property)
+docs.cap_texture.flipX.summary = true mirrors only the picture (flipX mirrors the picture and the collision)
+docs.cap_texture.flipX.note1 = for a picture drawn facing the other way; flipX still turns the object
+docs.cap_texture.flipX.note2 = the outline body (body.shape "auto") follows it; a collision file does not: also set collision.flipX
+
+# Texture.rounding (property)
+docs.cap_texture.rounding.summary = rounds only the picture
+
+# Texture.scale (property)
+docs.cap_texture.scale.summary = picture size inside the object
+
+# Touch.id (property)
+docs.cap_touch.id.summary = the id of this finger
+
+# Touch.x (property)
+docs.cap_touch.x.summary = x of this finger
+
+# Touch.y (property)
+docs.cap_touch.y.summary = y of this finger
+
+# assert (function)
+docs.assert.summary = stops with an error when the condition is false
+
+# audio (module)
+docs.audio.summary = sounds and music by name
+
+# audio.play (function)
+docs.audio.play.summary = plays a sound loaded with load.audio, or a sound file
+docs.audio.play.note1 = audio.play("Music", true) repeats forever; Music.stop ends it
+
+# audio.volume (property)
+docs.audio.volume.summary = volume of all sounds: 0 (silent) to 100 (full)
+
+# both (constant)
+docs.both.summary = a scroll that moves in every direction
+docs.both.note1 = the same as "both" in quotes
+
+# camera (module)
+docs.camera.summary = what part of the world is shown (also written Camera)
+
+# camera.follow (function)
+docs.camera.follow.summary = the camera follows the object
+
+# camera.limit (property)
+docs.camera.limit.summary = nothing beyond these lines is shown
+
+# camera.offset (property)
+docs.camera.offset.summary = shift from the followed object
+
+# camera.reset (function)
+docs.camera.reset.summary = back to (0, 0), zoom 1, not following
+
+# camera.shake (function)
+docs.camera.shake.summary = the whole view shakes for a while, fading out (fixed objects stay still)
+docs.camera.shake.note1 = magnitude in pixels, frequency = shakes per second, seconds = how long
+docs.camera.shake.note2 = camera.shake(0, 0, 0) stops it; camera.x and camera.y do not change
+docs.camera.shake.note3 = Camera.shake(...) is the same: Camera is another spelling of camera
+
+# camera.smooth (property)
+docs.camera.smooth.summary = how softly the camera follows (0 = at once)
+
+# camera.stop (function)
+docs.camera.stop.summary = stops following
+
+# camera.x (property)
+docs.camera.x.summary = the camera center (stops following)
+
+# camera.y (property)
+docs.camera.y.summary = the camera center (stops following)
+
+# camera.zoom (property)
+docs.camera.zoom.summary = 1 = normal, 2 = everything twice as big
+
+# create (module)
+docs.create.summary = makes objects
+
+# create.Animation (function)
+docs.create.cap_animation.summary = a frame animation: a name for a list of pictures
+docs.create.cap_animation.note1 = then play it on an object: Player.animation.play("CatRun", 12, true)
+docs.create.cap_animation.note2 = the pictures are loaded at once: a missing file is an error of this line
+
+# create.Circle (function)
+docs.create.cap_circle.summary = a circle object
+
+# create.Joystick (function)
+docs.create.cap_joystick.summary = an on-screen joystick: the rectangle is where a finger can start it, radius is how far the knob moves
+docs.create.cap_joystick.note1 = read it in update: Cat.move(Move.direction.x * 300 * dt, Move.direction.y * 300 * dt)
+docs.create.cap_joystick.note2 = Move.strength is 0 to 100, Move.angle is in degrees (0 = up, 90 = right)
+docs.create.cap_joystick.note3 = Move.type = fixed (default), dynamic or following; Move.fixed = true keeps it on the screen when the camera moves
+
+# create.Picture (function)
+docs.create.cap_picture.summary = an object showing a picture (its own size, or width x height)
+docs.create.cap_picture.note1 = give both width and height, or neither (then the picture's own size is used)
+
+# create.Scene (function)
+docs.create.cap_scene.summary = removed: scenes are made in the editor
+
+# create.Scroll (function)
+docs.create.cap_scroll.summary = a scrolling area: the objects in it move together inside it and are cut off at its edges
+docs.create.cap_scroll.note1 = put objects in it by name: Shop.objects = "Skin1", "Skin2", "Back"
+docs.create.cap_scroll.note2 = it is invisible; give it a color or a picture for a background: Shop.color = RGB(40, 40, 40)
+docs.create.cap_scroll.note3 = it moves with the camera like every object; Shop.fixed = true keeps it on the screen
+
+# create.Square (function)
+docs.create.cap_square.summary = a rectangle object
+
+# create.Text (function)
+docs.create.cap_text.summary = a text object
+
+# create.animation (function)
+docs.create.animation.summary = a frame animation (create.animation works too)
+
+# create.circle (function)
+docs.create.circle.summary = a circle object (create.circle works too)
+
+# create.class (property)
+docs.create.class.summary = an object of one of your classes
+
+# create.joystick (function)
+docs.create.joystick.summary = an on-screen joystick (create.joystick works too)
+
+# create.picture (function)
+docs.create.picture.summary = an object showing a picture (create.picture works too)
+
+# create.scene (function)
+docs.create.scene.summary = removed: scenes are made in the editor
+
+# create.scroll (function)
+docs.create.scroll.summary = a scrolling area (create.scroll works too)
+
+# create.shape (property)
+docs.create.shape.summary = a shape, also when a class has the same name
+
+# create.shape.Circle (method)
+docs.create.shape.cap_circle.summary = a circle object
+
+# create.shape.Square (method)
+docs.create.shape.cap_square.summary = a rectangle object
+
+# create.shape.circle (method)
+docs.create.shape.circle.summary = a circle object (create.shape.circle works too)
+
+# create.shape.square (method)
+docs.create.shape.square.summary = a rectangle object (create.shape.square works too)
+
+# create.square (function)
+docs.create.square.summary = a rectangle object (create.square works too)
+
+# create.text (function)
+docs.create.text.summary = a text object (create.text works too)
+
+# destroy (module)
+docs.destroy.summary = removes objects
+
+# destroy.all (function)
+docs.destroy.all.summary = every object of the scene
+
+# destroy.class (function)
+docs.destroy.class.summary = every object of this class
+
+# destroy.object (function)
+docs.destroy.object.summary = the object with this name (or the object itself)
+
+# destroy.shape (function)
+docs.destroy.shape.summary = every object of this shape ("Square" or "Circle")
+
+# device (module)
+docs.device.summary = the phone (or computer)
+
+# device.manufacturer (property)
+docs.device.manufacturer.summary = "Google"
+
+# device.model (property)
+docs.device.model.summary = "Pixel 7"
+
+# device.os (property)
+docs.device.os.summary = "Android" or "Linux"
+
+# device.osVersion (property)
+docs.device.osVersion.summary = "14"
+
+# draw (module)
+docs.draw.summary = draws for one frame, inside func draw()
+
+# draw.circle (function)
+docs.draw.circle.summary = a filled circle
+
+# draw.clear (function)
+docs.draw.clear.summary = removed: drawings last one frame
+
+# draw.fixed (property)
+docs.draw.fixed.summary = true: the next drawings ignore the camera
+
+# draw.line (function)
+docs.draw.line.summary = a line
+
+# draw.rect (function)
+docs.draw.rect.summary = a filled rectangle; x, y is the top-left corner
+
+# dynamic (constant)
+docs.dynamic.summary = a physics body that falls and is pushed
+docs.dynamic.note1 = it gets a rectangle of its size (a circle for create.Circle) to collide with
+docs.dynamic.note2 = for a Joystick (Move.type = dynamic): it appears where the finger lands
+
+# find (module)
+docs.find.summary = looks up objects
+
+# find.class (function)
+docs.find.class.summary = a list of every object of this class
+
+# find.object (function)
+docs.find.object.summary = the object with this name, or nil
+
+# find.objectAt (function)
+docs.find.objectAt.summary = the object at this place of find.objects(name); Enemy[index] is the short form
+docs.find.objectAt.note1 = Enemy[2] is the short form of find.objectAt("Enemy", 2); 0 is the oldest, -1 the newest
+docs.find.objectAt.note2 = count them with len(find.objects("Enemy"))
+
+# find.objects (function)
+docs.find.objects.summary = a list of every object with this name, the oldest first (empty if none)
+docs.find.objects.note1 = the list is a snapshot: objects made later are not added to it
+docs.find.objects.note2 = one object of many: find.objects("Enemy")[2], or short: Enemy[2] (0 is the oldest)
+docs.find.objects.note3 = a destroyed object stays in the list: skip it with if e.exists then
+
+# fixed (constant)
+docs.fixed.summary = a joystick that is always shown at the center of its rectangle (the default)
+docs.fixed.note1 = the same as "fixed" in quotes; inside a class write type = "fixed" (there fixed is the object's own fixed property)
+docs.fixed.note2 = obj.fixed = true is another thing: it keeps an object on the screen
+
+# float (function)
+docs.float.summary = a number with decimals (also reads texts)
+
+# following (constant)
+docs.following.summary = a joystick that appears where the finger lands and follows a finger that goes further than its radius
+docs.following.note1 = the same as "following" in quotes; hidden while nobody holds it
+
+# game (module)
+docs.game.summary = the whole game
+
+# game.exit (function)
+docs.game.exit.summary = closes the game
+
+# game.fpsLimit (property)
+docs.game.fpsLimit.summary = most frames per second (0 = no limit)
+
+# game.gravity (property)
+docs.game.gravity.summary = world gravity; 100 = normal, 0 = none
+
+# game.multitouch (property)
+docs.game.multitouch.summary = false: the game sees only one finger
+
+# game.paused (property)
+docs.game.paused.summary = stops physics, update, smooth changes, wait and sounds
+
+# game.restart (function)
+docs.game.restart.summary = starts the game again from the main scene
+docs.game.restart.note1 = global variables start again; saved values stay
+
+# game.timeScale (property)
+docs.game.timeScale.summary = slow motion below 1, fast above 1
+
+# handler.back (handler)
+docs.handler.back.summary = the Android Back button (no name in quotes)
+
+# handler.collision (handler)
+docs.handler.collision.summary = two objects started touching
+docs.handler.collision.note1 = by class: func collision.class("Player", "Enemy") ... end
+docs.handler.collision.note2 = inside a class: func collision(other) ... end (this object touched other)
+docs.handler.collision.note3 = event.object is the first one, event.other the one it touched
+
+# handler.hold (handler)
+docs.handler.hold.summary = 60 times a second while a finger is on the object
+docs.handler.hold.note1 = inside a class: func hold() ... end
+
+# handler.pressed (handler)
+docs.handler.pressed.summary = a finger went down on the object
+docs.handler.pressed.note1 = inside a class: func pressed() ... end (this object was tapped)
+
+# handler.released (handler)
+docs.handler.released.summary = the finger left the object
+docs.handler.released.note1 = inside a class: func released() ... end
+
+# hardware (module)
+docs.hardware.summary = the chips of the phone
+
+# hardware.cpu (property)
+docs.hardware.cpu.summary = the processor
+
+# hardware.gpu (property)
+docs.hardware.gpu.summary = the graphics chip
+
+# hardware.ram (property)
+docs.hardware.ram.summary = memory in MB
+
+# horizontal (constant)
+docs.horizontal.summary = a scroll that moves left and right
+docs.horizontal.note1 = the same as "horizontal" in quotes
+
+# input (function)
+docs.input.summary = reads a line typed by the user (murka script)
+
+# int (function)
+docs.int.summary = a whole number (cuts off decimals, reads texts)
+docs.int.note1 = to round a number use math.round(x)
+
+# isTouching.class (method)
+docs.isTouching.class.summary = true while touching an object of that class
+
+# kinematic (constant)
+docs.kinematic.summary = a physics body moved only by code
+docs.kinematic.note1 = it collides only after you set its shape: Lift.body.shape = "box"
+docs.kinematic.note2 = move it with Lift.move(dx, dy); it pushes dynamic objects and carries them
+
+# len (function)
+docs.len.summary = number of characters of a text or items of a list or map
+
+# list.clear (method)
+docs.list.clear.summary = removes every item
+
+# list.contains (method)
+docs.list.contains.summary = true if the item is in the list
+
+# list.copy (method)
+docs.list.copy.summary = a new list with the same items
+
+# list.indexOf (method)
+docs.list.indexOf.summary = the index of the item, or nil
+
+# list.insert (method)
+docs.list.insert.summary = puts an item at the index
+
+# list.join (method)
+docs.list.join.summary = the items as one text
+
+# list.pop (method)
+docs.list.pop.summary = removes and returns the last item
+
+# list.push (method)
+docs.list.push.summary = adds an item at the end
+
+# list.remove (method)
+docs.list.remove.summary = removes the first item equal to this one
+
+# list.removeAt (method)
+docs.list.removeAt.summary = removes the item at the index and returns it
+
+# list.reverse (method)
+docs.list.reverse.summary = reverses the order
+
+# list.slice (method)
+docs.list.slice.summary = the items from start up to end
+
+# list.sort (method)
+docs.list.sort.summary = sorts the list (numbers or texts)
+
+# load (module)
+docs.load.summary = loads files and saved values
+
+# load.audio (function)
+docs.load.audio.summary = a sound or music file (WAV, OGG or MP3) under a name
+docs.load.audio.note1 = the file is read at once: a missing or broken file is an error of this line
+docs.load.audio.note2 = then play it: audio.play("Jump") or Jump.play
+
+# load.collision (function)
+docs.load.collision.summary = collision shapes (a .mcol file made in the Collision editor)
+docs.load.collision.note1 = make .mcol files in the Collision editor (menu → Collision editor)
+docs.load.collision.note2 = without a collision file, an object with a picture already collides by its picture's outline
+docs.load.collision.note3 = the file is read once per run: loading it for many objects is cheap
+
+# load.data (function)
+docs.load.data.summary = a saved value, or the default
+
+# load.font (function)
+docs.load.font.summary = a font (TTF or OTF)
+docs.load.font.note1 = the file is read at once: a missing or broken font is an error of this line
+docs.load.font.note2 = without a font, texts use Noto Sans (Latin, Cyrillic and Greek letters)
+
+# load.scene (function)
+docs.load.scene.summary = removed: use scene.switch or scene.preload
+
+# load.texture (function)
+docs.load.texture.summary = a picture (PNG or JPEG)
+
+# map.clear (method)
+docs.map.clear.summary = removes every entry
+
+# map.contains (method)
+docs.map.contains.summary = true if the key is in the map
+
+# map.copy (method)
+docs.map.copy.summary = a new map with the same entries
+
+# map.get (method)
+docs.map.get.summary = the value of the key, or the default
+
+# map.keys (method)
+docs.map.keys.summary = a list of the keys
+
+# map.remove (method)
+docs.map.remove.summary = removes the key and returns its value
+
+# map.set (method)
+docs.map.set.summary = stores a value under the key
+
+# map.values (method)
+docs.map.values.summary = a list of the values
+
+# math (module)
+docs.math.summary = math functions and constants
+
+# math.abs (function)
+docs.math.abs.summary = the value without its sign
+
+# math.atan2 (function)
+docs.math.atan2.summary = the angle of the point (x, y) in radians
+
+# math.ceil (function)
+docs.math.ceil.summary = rounds up to a whole number
+
+# math.clamp (function)
+docs.math.clamp.summary = keeps x between min and max
+
+# math.cos (function)
+docs.math.cos.summary = cosine
+
+# math.floor (function)
+docs.math.floor.summary = rounds down to a whole number
+
+# math.inf (constant)
+docs.math.inf.summary = a number bigger than every other
+
+# math.lerp (function)
+docs.math.lerp.summary = the value at t (0 to 1) between a and b
+
+# math.max (function)
+docs.math.max.summary = the biggest of the numbers, or of the items of one list
+docs.math.max.note1 = one list works too: math.max(scores)
+
+# math.min (function)
+docs.math.min.summary = the smallest of the numbers, or of the items of one list
+docs.math.min.note1 = one list works too: math.min(scores)
+
+# math.nan (constant)
+docs.math.nan.summary = "not a number"
+
+# math.pi (constant)
+docs.math.pi.summary = 3.14159...
+
+# math.round (function)
+docs.math.round.summary = rounds to the nearest whole number
+
+# math.sin (function)
+docs.math.sin.summary = sine
+
+# math.sqrt (function)
+docs.math.sqrt.summary = square root
+
+# math.tan (function)
+docs.math.tan.summary = tangent
+
+# mistake.Animation.fps (mistake)
+docs.mistake.cap_animation.fps.summary = the frame rate is animation.speed
+
+# mistake.Animation.frame (mistake)
+docs.mistake.cap_animation.frame.summary = frames change by themselves; for one still picture set obj.texture
+
+# mistake.Animation.looping (mistake)
+docs.mistake.cap_animation.looping.summary = it is animation.loop
+
+# mistake.Animation.set (mistake)
+docs.mistake.cap_animation.set.summary = an animation starts with play: Player.animation.play("CatRun")
+
+# mistake.Animation.start (mistake)
+docs.mistake.cap_animation.start.summary = an animation starts with play: Player.animation.play("CatRun")
+
+# mistake.Body.bounciness (mistake)
+docs.mistake.cap_body.bounciness.summary = how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever
+
+# mistake.Body.collision (mistake)
+docs.mistake.cap_body.collision.summary = a collision file belongs to the object, not to its body: did you mean 'collision'? write obj.collision
+
+# mistake.Body.material (mistake)
+docs.mistake.cap_body.material.summary = a body's material is obj.body.friction (0 = ice, 60 = normal, 100 = grippy) and obj.body.bounce (0..100)
+
+# mistake.Body.physicsMaterial (mistake)
+docs.mistake.cap_body.physicsMaterial.summary = a body's material is obj.body.friction (0 = ice, 60 = normal, 100 = grippy) and obj.body.bounce (0..100)
+
+# mistake.Body.restitution (mistake)
+docs.mistake.cap_body.restitution.summary = how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever
+
+# mistake.GameObject.Hide (mistake)
+docs.mistake.cap_gameObject.cap_hide.summary = to hide an object write obj.visible = false
+
+# mistake.GameObject.RigidBody (mistake)
+docs.mistake.cap_gameObject.cap_rigidBody.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.cap_rigidBody.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.Rigidbody (mistake)
+docs.mistake.cap_gameObject.cap_rigidbody.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.cap_rigidbody.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.Rigidbody2D (mistake)
+docs.mistake.cap_gameObject.cap_rigidbody2D.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.cap_rigidbody2D.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.addBody (mistake)
+docs.mistake.cap_gameObject.addBody.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.addBody.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.addForce (mistake)
+docs.mistake.cap_gameObject.addForce.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.cap_gameObject.addForce.note1 = to move sideways: Player.move(5, 0)
+
+# mistake.GameObject.addImpulse (mistake)
+docs.mistake.cap_gameObject.addImpulse.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.cap_gameObject.addImpulse.note1 = to move sideways: Player.move(5, 0)
+
+# mistake.GameObject.addRigidbody (mistake)
+docs.mistake.cap_gameObject.addRigidbody.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.addRigidbody.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.anim (mistake)
+docs.mistake.cap_gameObject.anim.summary = the part is called animation: Player.animation.play("CatRun")
+
+# mistake.GameObject.animate (mistake)
+docs.mistake.cap_gameObject.animate.summary = animations play through obj.animation: Player.animation.play("CatRun")
+
+# mistake.GameObject.animator (mistake)
+docs.mistake.cap_gameObject.animator.summary = the part is called animation: Player.animation.play("CatRun")
+
+# mistake.GameObject.applyCentralForce (mistake)
+docs.mistake.cap_gameObject.applyCentralForce.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.cap_gameObject.applyCentralForce.note1 = to move sideways: Player.move(5, 0)
+
+# mistake.GameObject.applyCentralImpulse (mistake)
+docs.mistake.cap_gameObject.applyCentralImpulse.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.cap_gameObject.applyCentralImpulse.note1 = to move sideways: Player.move(5, 0)
+
+# mistake.GameObject.applyForce (mistake)
+docs.mistake.cap_gameObject.applyForce.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.cap_gameObject.applyForce.note1 = to move sideways: Player.move(5, 0)
+
+# mistake.GameObject.applyImpulse (mistake)
+docs.mistake.cap_gameObject.applyImpulse.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.cap_gameObject.applyImpulse.note1 = to move sideways: Player.move(5, 0)
+
+# mistake.GameObject.applyLinearImpulse (mistake)
+docs.mistake.cap_gameObject.applyLinearImpulse.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.cap_gameObject.applyLinearImpulse.note1 = to move sideways: Player.move(5, 0)
+
+# mistake.GameObject.bodyType (mistake)
+docs.mistake.cap_gameObject.bodyType.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.bodyType.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.bounce (mistake)
+docs.mistake.cap_gameObject.bounce.summary = how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever
+
+# mistake.GameObject.bounciness (mistake)
+docs.mistake.cap_gameObject.bounciness.summary = how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever
+
+# mistake.GameObject.collider (mistake)
+docs.mistake.cap_gameObject.collider.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.collider.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.collidesWith (mistake)
+docs.mistake.cap_gameObject.collidesWith.summary = touching another object is obj.isTouching(name)
+docs.mistake.cap_gameObject.collidesWith.note1 = by class: obj.isTouching.class("Platform")
+
+# mistake.GameObject.delete (mistake)
+docs.mistake.cap_gameObject.delete.summary = objects are removed with destroy.object(obj) or destroy.object("Name")
+
+# mistake.GameObject.destroy (mistake)
+docs.mistake.cap_gameObject.destroy.summary = objects are removed with destroy.object(obj) or destroy.object("Name")
+
+# mistake.GameObject.fixedRotation (mistake)
+docs.mistake.cap_gameObject.fixedRotation.summary = to keep an object upright write obj.body.canRotate = false
+
+# mistake.GameObject.flipY (mistake)
+docs.mistake.cap_gameObject.flipY.summary = pictures can only be mirrored left to right: obj.flipX = true
+
+# mistake.GameObject.font (mistake)
+docs.mistake.cap_gameObject.font.summary = only Text objects have a font: make one with create.Text(...), then set its font
+
+# mistake.GameObject.force (mistake)
+docs.mistake.cap_gameObject.force.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.cap_gameObject.force.note1 = to move sideways: Player.move(5, 0)
+
+# mistake.GameObject.freezeRotation (mistake)
+docs.mistake.cap_gameObject.freezeRotation.summary = to keep an object upright write obj.body.canRotate = false
+
+# mistake.GameObject.friction (mistake)
+docs.mistake.cap_gameObject.friction.summary = a body's material is obj.body.friction (0 = ice, 60 = normal, 100 = grippy) and obj.body.bounce (0..100)
+
+# mistake.GameObject.gravityScale (mistake)
+docs.mistake.cap_gameObject.gravityScale.summary = the gravity of one object is obj.gravity in percent: 100 = normal, 0 = floats
+
+# mistake.GameObject.gravity_scale (mistake)
+docs.mistake.cap_gameObject.gravity_us_scale.summary = the gravity of one object is obj.gravity in percent: 100 = normal, 0 = floats
+
+# mistake.GameObject.grounded (mistake)
+docs.mistake.cap_gameObject.grounded.summary = standing on something is obj.isGrounded
+
+# mistake.GameObject.hide (mistake)
+docs.mistake.cap_gameObject.hide.summary = to hide an object write obj.visible = false
+docs.mistake.cap_gameObject.hide.note1 = visible = false hides the object and its children; obj.alpha = 0 only makes it see-through
+
+# mistake.GameObject.hitTest (mistake)
+docs.mistake.cap_gameObject.hitTest.summary = touching another object is obj.isTouching(name)
+docs.mistake.cap_gameObject.hitTest.note1 = by class: obj.isTouching.class("Platform")
+
+# mistake.GameObject.impulse (mistake)
+docs.mistake.cap_gameObject.impulse.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.cap_gameObject.impulse.note1 = to move sideways: Player.move(5, 0)
+
+# mistake.GameObject.isColliding (mistake)
+docs.mistake.cap_gameObject.isColliding.summary = touching another object is obj.isTouching(name)
+docs.mistake.cap_gameObject.isColliding.note1 = by class: obj.isTouching.class("Platform")
+
+# mistake.GameObject.isCollidingWith (mistake)
+docs.mistake.cap_gameObject.isCollidingWith.summary = touching another object is obj.isTouching(name)
+docs.mistake.cap_gameObject.isCollidingWith.note1 = by class: obj.isTouching.class("Platform")
+
+# mistake.GameObject.isDynamic (mistake)
+docs.mistake.cap_gameObject.isDynamic.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.isDynamic.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.isFlipped (mistake)
+docs.mistake.cap_gameObject.isFlipped.summary = a picture is mirrored left to right with obj.flipX = true / false
+
+# mistake.GameObject.isKinematic (mistake)
+docs.mistake.cap_gameObject.isKinematic.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.isKinematic.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.isOnFloor (mistake)
+docs.mistake.cap_gameObject.isOnFloor.summary = standing on something is obj.isGrounded
+
+# mistake.GameObject.isOnGround (mistake)
+docs.mistake.cap_gameObject.isOnGround.summary = standing on something is obj.isGrounded
+
+# mistake.GameObject.isSensor (mistake)
+docs.mistake.cap_gameObject.isSensor.summary = a body that touches but does not push is obj.body.sensor = true
+
+# mistake.GameObject.isStatic (mistake)
+docs.mistake.cap_gameObject.isStatic.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.isStatic.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.isTrigger (mistake)
+docs.mistake.cap_gameObject.isTrigger.summary = a body that touches but does not push is obj.body.sensor = true
+
+# mistake.GameObject.isVisible (mistake)
+docs.mistake.cap_gameObject.isVisible.summary = an object is shown or hidden with obj.visible = true / false
+
+# mistake.GameObject.is_grounded (mistake)
+docs.mistake.cap_gameObject.is_us_grounded.summary = standing on something is obj.isGrounded
+
+# mistake.GameObject.is_on_floor (mistake)
+docs.mistake.cap_gameObject.is_us_on_us_floor.summary = standing on something is obj.isGrounded
+
+# mistake.GameObject.is_visible (mistake)
+docs.mistake.cap_gameObject.is_us_visible.summary = an object is shown or hidden with obj.visible = true / false
+
+# mistake.GameObject.kill (mistake)
+docs.mistake.cap_gameObject.kill.summary = objects are removed with destroy.object(obj) or destroy.object("Name")
+
+# mistake.GameObject.linearVelocity (mistake)
+docs.mistake.cap_gameObject.linearVelocity.summary = there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps
+docs.mistake.cap_gameObject.linearVelocity.note1 = in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second
+docs.mistake.cap_gameObject.linearVelocity.note2 = jump: Player.jump(500)
+
+# mistake.GameObject.linear_velocity (mistake)
+docs.mistake.cap_gameObject.linear_us_velocity.summary = there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps
+docs.mistake.cap_gameObject.linear_us_velocity.note1 = in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second
+docs.mistake.cap_gameObject.linear_us_velocity.note2 = jump: Player.jump(500)
+
+# mistake.GameObject.lockRotation (mistake)
+docs.mistake.cap_gameObject.lockRotation.summary = to keep an object upright write obj.body.canRotate = false
+
+# mistake.GameObject.material (mistake)
+docs.mistake.cap_gameObject.material.summary = a body's material is obj.body.friction (0 = ice, 60 = normal, 100 = grippy) and obj.body.bounce (0..100)
+
+# mistake.GameObject.moveTo (mistake)
+docs.mistake.cap_gameObject.moveTo.summary = set the position with obj.xy = x, y; obj.move(dx, dy) moves by a step
+
+# mistake.GameObject.onFloor (mistake)
+docs.mistake.cap_gameObject.onFloor.summary = standing on something is obj.isGrounded
+
+# mistake.GameObject.overlaps (mistake)
+docs.mistake.cap_gameObject.overlaps.summary = touching another object is obj.isTouching(name)
+docs.mistake.cap_gameObject.overlaps.note1 = by class: obj.isTouching.class("Platform")
+
+# mistake.GameObject.pauseAnimation (mistake)
+docs.mistake.cap_gameObject.pauseAnimation.summary = animations pause through obj.animation: Player.animation.pause
+
+# mistake.GameObject.physicsBody (mistake)
+docs.mistake.cap_gameObject.physicsBody.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.physicsBody.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.physicsMaterial (mistake)
+docs.mistake.cap_gameObject.physicsMaterial.summary = a body's material is obj.body.friction (0 = ice, 60 = normal, 100 = grippy) and obj.body.bounce (0..100)
+
+# mistake.GameObject.play (mistake)
+docs.mistake.cap_gameObject.play.summary = animations play through obj.animation: Player.animation.play("CatRun")
+docs.mistake.cap_gameObject.play.note1 = sounds play with audio.play("Jump")
+
+# mistake.GameObject.playAnimation (mistake)
+docs.mistake.cap_gameObject.playAnimation.summary = animations play through obj.animation: Player.animation.play("CatRun")
+
+# mistake.GameObject.push (mistake)
+docs.mistake.cap_gameObject.push.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.cap_gameObject.push.note1 = to move sideways: Player.move(5, 0)
+
+# mistake.GameObject.queueFree (mistake)
+docs.mistake.cap_gameObject.queueFree.summary = objects are removed with destroy.object(obj) or destroy.object("Name")
+
+# mistake.GameObject.remove (mistake)
+docs.mistake.cap_gameObject.remove.summary = objects are removed with destroy.object(obj) or destroy.object("Name")
+
+# mistake.GameObject.restitution (mistake)
+docs.mistake.cap_gameObject.restitution.summary = how bouncy a body is is obj.body.bounce in percent: 0 = no bounce, 100 = bounces forever
+
+# mistake.GameObject.resumeAnimation (mistake)
+docs.mistake.cap_gameObject.resumeAnimation.summary = a paused animation goes on with obj.animation.resume
+
+# mistake.GameObject.rigidBody (mistake)
+docs.mistake.cap_gameObject.rigidBody.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.rigidBody.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.rigidbody (mistake)
+docs.mistake.cap_gameObject.rigidbody.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.rigidbody.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.rigidbody2d (mistake)
+docs.mistake.cap_gameObject.rigidbody2d.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.rigidbody2d.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.rotate (mistake)
+docs.mistake.cap_gameObject.rotate.summary = turn an object with its rotation: obj.rotation += degrees
+
+# mistake.GameObject.sensor (mistake)
+docs.mistake.cap_gameObject.sensor.summary = a body that touches but does not push is obj.body.sensor = true
+
+# mistake.GameObject.setBody (mistake)
+docs.mistake.cap_gameObject.setBody.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+docs.mistake.cap_gameObject.setBody.note1 = the collision shape: obj.body.shape = "auto" (or "box", "circle", nil)
+
+# mistake.GameObject.setColor (mistake)
+docs.mistake.cap_gameObject.setColor.summary = set the color with obj.color = r, g, b (or RGB(...), "#rrggbb")
+
+# mistake.GameObject.setFixedRotation (mistake)
+docs.mistake.cap_gameObject.setFixedRotation.summary = to keep an object upright write obj.body.canRotate = false
+
+# mistake.GameObject.setFlipX (mistake)
+docs.mistake.cap_gameObject.setFlipX.summary = a picture is mirrored left to right with obj.flipX = true / false
+
+# mistake.GameObject.setGravityScale (mistake)
+docs.mistake.cap_gameObject.setGravityScale.summary = the gravity of one object is obj.gravity in percent: 100 = normal, 0 = floats
+
+# mistake.GameObject.setHidden (mistake)
+docs.mistake.cap_gameObject.setHidden.summary = an object is shown or hidden with obj.visible = true / false
+
+# mistake.GameObject.setLinearVelocity (mistake)
+docs.mistake.cap_gameObject.setLinearVelocity.summary = there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps
+docs.mistake.cap_gameObject.setLinearVelocity.note1 = in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second
+docs.mistake.cap_gameObject.setLinearVelocity.note2 = jump: Player.jump(500)
+
+# mistake.GameObject.setPosition (mistake)
+docs.mistake.cap_gameObject.setPosition.summary = set the position with obj.xy = x, y (or obj.x, obj.y)
+
+# mistake.GameObject.setVelocity (mistake)
+docs.mistake.cap_gameObject.setVelocity.summary = there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps
+docs.mistake.cap_gameObject.setVelocity.note1 = in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second
+docs.mistake.cap_gameObject.setVelocity.note2 = jump: Player.jump(500)
+
+# mistake.GameObject.setVisibility (mistake)
+docs.mistake.cap_gameObject.setVisibility.summary = an object is shown or hidden with obj.visible = true / false
+
+# mistake.GameObject.setVisible (mistake)
+docs.mistake.cap_gameObject.setVisible.summary = an object is shown or hidden with obj.visible = true / false
+
+# mistake.GameObject.show (mistake)
+docs.mistake.cap_gameObject.show.summary = to show a hidden object write obj.visible = true
+docs.mistake.cap_gameObject.show.note1 = visible = false hides the object and its children; obj.alpha = 0 only makes it see-through
+
+# mistake.GameObject.speedX (mistake)
+docs.mistake.cap_gameObject.speedX.summary = there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps
+docs.mistake.cap_gameObject.speedX.note1 = in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second
+docs.mistake.cap_gameObject.speedX.note2 = jump: Player.jump(500)
+
+# mistake.GameObject.speedY (mistake)
+docs.mistake.cap_gameObject.speedY.summary = there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps
+docs.mistake.cap_gameObject.speedY.note1 = in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second
+docs.mistake.cap_gameObject.speedY.note2 = jump: Player.jump(500)
+
+# mistake.GameObject.stopAnimation (mistake)
+docs.mistake.cap_gameObject.stopAnimation.summary = animations stop through obj.animation: Player.animation.stop
+docs.mistake.cap_gameObject.stopAnimation.note1 = Player.animation.pause freezes on the current frame
+
+# mistake.GameObject.text (mistake)
+docs.mistake.cap_gameObject.text.summary = only Text objects show a text: make one with create.Text(...)
+
+# mistake.GameObject.toggleVisible (mistake)
+docs.mistake.cap_gameObject.toggleVisible.summary = an object is shown or hidden with obj.visible = true / false
+
+# mistake.GameObject.touches (mistake)
+docs.mistake.cap_gameObject.touches.summary = touching another object is obj.isTouching(name)
+docs.mistake.cap_gameObject.touches.note1 = by class: obj.isTouching.class("Platform")
+
+# mistake.GameObject.trigger (mistake)
+docs.mistake.cap_gameObject.trigger.summary = a body that touches but does not push is obj.body.sensor = true
+
+# mistake.GameObject.useGravity (mistake)
+docs.mistake.cap_gameObject.useGravity.summary = the gravity of one object is obj.gravity in percent: 100 = normal, 0 = floats
+
+# mistake.GameObject.vel (mistake)
+docs.mistake.cap_gameObject.vel.summary = there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps
+docs.mistake.cap_gameObject.vel.note1 = in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second
+docs.mistake.cap_gameObject.vel.note2 = jump: Player.jump(500)
+
+# mistake.GameObject.velocity (mistake)
+docs.mistake.cap_gameObject.velocity.summary = there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps
+docs.mistake.cap_gameObject.velocity.note1 = in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second
+docs.mistake.cap_gameObject.velocity.note2 = jump: Player.jump(500)
+
+# mistake.GameObject.vx (mistake)
+docs.mistake.cap_gameObject.vx.summary = there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps
+docs.mistake.cap_gameObject.vx.note1 = in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second
+docs.mistake.cap_gameObject.vx.note2 = jump: Player.jump(500)
+
+# mistake.GameObject.vy (mistake)
+docs.mistake.cap_gameObject.vy.summary = there is no speed to set: obj.move(dx, dy) moves with collisions, obj.jump(speed) jumps
+docs.mistake.cap_gameObject.vy.note1 = in hold() or physicsUpdate(dt) move(5, 0) is 300 pixels per second
+docs.mistake.cap_gameObject.vy.note2 = jump: Player.jump(500)
+
+# mistake.Sound.fade (mistake)
+docs.mistake.cap_sound.fade.summary = fade with Music.volume.smooth = 0, 2
+
+# mistake.Sound.fadeOut (mistake)
+docs.mistake.cap_sound.fadeOut.summary = fade with Music.volume.smooth = 0, 2
+
+# mistake.Sound.getVolume (mistake)
+docs.mistake.cap_sound.getVolume.summary = set Music.volume, 0 (silent) to 100 (full)
+
+# mistake.Sound.loop (mistake)
+docs.mistake.cap_sound.loop.summary = repeat forever with Music.play(true) or audio.play(name, true)
+
+# mistake.Sound.looping (mistake)
+docs.mistake.cap_sound.looping.summary = repeat forever with Music.play(true) or audio.play(name, true)
+
+# mistake.Sound.loops (mistake)
+docs.mistake.cap_sound.loops.summary = repeat forever with Music.play(true) or audio.play(name, true)
+
+# mistake.Sound.mute (mistake)
+docs.mistake.cap_sound.mute.summary = write Music.volume = 0, and 100 to hear it again
+
+# mistake.Sound.setLoop (mistake)
+docs.mistake.cap_sound.setLoop.summary = repeat forever with Music.play(true) or audio.play(name, true)
+
+# mistake.Sound.setVolume (mistake)
+docs.mistake.cap_sound.setVolume.summary = set Music.volume, 0 (silent) to 100 (full)
+
+# mistake.Sound.unpause (mistake)
+docs.mistake.cap_sound.unpause.summary = use Music.resume
+
+# mistake.Text.fontColor (mistake)
+docs.mistake.cap_text.fontColor.summary = the letter color of a text is its color
+
+# mistake.Text.fontScale (mistake)
+docs.mistake.cap_text.fontScale.summary = the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px
+docs.mistake.cap_text.fontScale.note1 = a text's size is its touch box, measured from the letters; scale makes the letters bigger
+
+# mistake.Text.fontSize (mistake)
+docs.mistake.cap_text.fontSize.summary = the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px
+docs.mistake.cap_text.fontSize.note1 = a text's size is its touch box, measured from the letters; scale makes the letters bigger
+
+# mistake.Text.font_color (mistake)
+docs.mistake.cap_text.font_us_color.summary = the letter color of a text is its color
+
+# mistake.Text.font_size (mistake)
+docs.mistake.cap_text.font_us_size.summary = the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px
+docs.mistake.cap_text.font_us_size.note1 = a text's size is its touch box, measured from the letters; scale makes the letters bigger
+
+# mistake.Text.fontsize (mistake)
+docs.mistake.cap_text.fontsize.summary = the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px
+docs.mistake.cap_text.fontsize.note1 = a text's size is its touch box, measured from the letters; scale makes the letters bigger
+
+# mistake.Text.letterSize (mistake)
+docs.mistake.cap_text.letterSize.summary = the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px
+docs.mistake.cap_text.letterSize.note1 = a text's size is its touch box, measured from the letters; scale makes the letters bigger
+
+# mistake.Text.textColor (mistake)
+docs.mistake.cap_text.textColor.summary = the letter color of a text is its color
+
+# mistake.Text.textScale (mistake)
+docs.mistake.cap_text.textScale.summary = the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px
+docs.mistake.cap_text.textScale.note1 = a text's size is its touch box, measured from the letters; scale makes the letters bigger
+
+# mistake.Text.textSize (mistake)
+docs.mistake.cap_text.textSize.summary = the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px
+docs.mistake.cap_text.textSize.note1 = a text's size is its touch box, measured from the letters; scale makes the letters bigger
+
+# mistake.Text.text_color (mistake)
+docs.mistake.cap_text.text_us_color.summary = the letter color of a text is its color
+
+# mistake.Text.text_size (mistake)
+docs.mistake.cap_text.text_us_size.summary = the letter size of a text is its scale: 1 = 32 px letters, 2 = 64 px
+docs.mistake.cap_text.text_us_size.note1 = a text's size is its touch box, measured from the letters; scale makes the letters bigger
+
+# mistake.audio.getVolume (mistake)
+docs.mistake.audio.getVolume.summary = set audio.volume, 0 (silent) to 100 (full)
+
+# mistake.audio.load (mistake)
+docs.mistake.audio.load.summary = sounds are loaded with load.audio(name, path)
+
+# mistake.audio.loadSound (mistake)
+docs.mistake.audio.loadSound.summary = sounds are loaded with load.audio(name, path)
+
+# mistake.audio.masterVolume (mistake)
+docs.mistake.audio.masterVolume.summary = set audio.volume, 0 (silent) to 100 (full)
+
+# mistake.audio.mute (mistake)
+docs.mistake.audio.mute.summary = write audio.volume = 0, and 100 to hear it again
+
+# mistake.audio.pause (mistake)
+docs.mistake.audio.pause.summary = pause a sound by its name: Music.pause, then Music.resume
+
+# mistake.audio.pauseAll (mistake)
+docs.mistake.audio.pauseAll.summary = pause a sound by its name: Music.pause, then Music.resume
+
+# mistake.audio.playMusic (mistake)
+docs.mistake.audio.playMusic.summary = use audio.play(name, true) to repeat music forever
+
+# mistake.audio.playSfx (mistake)
+docs.mistake.audio.playSfx.summary = use audio.play(name)
+
+# mistake.audio.playSound (mistake)
+docs.mistake.audio.playSound.summary = use audio.play(name)
+
+# mistake.audio.setMasterVolume (mistake)
+docs.mistake.audio.setMasterVolume.summary = set audio.volume, 0 (silent) to 100 (full)
+
+# mistake.audio.setVolume (mistake)
+docs.mistake.audio.setVolume.summary = set audio.volume, 0 (silent) to 100 (full)
+
+# mistake.audio.stop (mistake)
+docs.mistake.audio.stop.summary = stop a sound by its name: Music.stop; audio.volume = 0 silences all
+
+# mistake.audio.stopAll (mistake)
+docs.mistake.audio.stopAll.summary = stop a sound by its name: Music.stop; audio.volume = 0 silences all
+
+# mistake.create.AnimatedSprite (mistake)
+docs.mistake.create.cap_animatedSprite.summary = make the animation with create.Animation, then play it on any object
+docs.mistake.create.cap_animatedSprite.note1 = Player.animation.play("CatRun", 12, true)
+
+# mistake.create.Sprite (mistake)
+docs.mistake.create.cap_sprite.summary = every object can show a picture: make a square and set its texture
+
+# mistake.create.animation (mistake)
+docs.mistake.create.animation.summary = Animation is written with a capital A: create.Animation(...)
+
+# mistake.game.reload (mistake)
+docs.mistake.game.reload.summary = the whole game starts again with game.restart; one scene with scene.reload
+
+# mistake.handler.BeginContact (mistake)
+docs.mistake.handler.cap_beginContact.summary = this engine's event is collision
+docs.mistake.handler.cap_beginContact.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.OnClick (mistake)
+docs.mistake.handler.cap_onClick.summary = this engine's event for a tap is pressed
+
+# mistake.handler.OnCollision (mistake)
+docs.mistake.handler.cap_onCollision.summary = this engine's event is collision
+docs.mistake.handler.cap_onCollision.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.OnCollisionEnter (mistake)
+docs.mistake.handler.cap_onCollisionEnter.summary = this engine's event is collision
+docs.mistake.handler.cap_onCollisionEnter.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.OnCollisionEnter2D (mistake)
+docs.mistake.handler.cap_onCollisionEnter2D.summary = this engine's event is collision
+docs.mistake.handler.cap_onCollisionEnter2D.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.OnMouseDown (mistake)
+docs.mistake.handler.cap_onMouseDown.summary = this engine's event for a tap is pressed
+
+# mistake.handler.OnTriggerEnter (mistake)
+docs.mistake.handler.cap_onTriggerEnter.summary = this engine's event is collision
+docs.mistake.handler.cap_onTriggerEnter.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.OnTriggerEnter2D (mistake)
+docs.mistake.handler.cap_onTriggerEnter2D.summary = this engine's event is collision
+docs.mistake.handler.cap_onTriggerEnter2D.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler._on_body_entered (mistake)
+docs.mistake.handler._us_on_us_body_us_entered.summary = this engine's event is collision
+docs.mistake.handler._us_on_us_body_us_entered.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.beginContact (mistake)
+docs.mistake.handler.beginContact.summary = this engine's event is collision
+docs.mistake.handler.beginContact.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.bodyEntered (mistake)
+docs.mistake.handler.bodyEntered.summary = this engine's event is collision
+docs.mistake.handler.bodyEntered.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.click (mistake)
+docs.mistake.handler.click.summary = this engine's event for a tap is pressed
+
+# mistake.handler.collide (mistake)
+docs.mistake.handler.collide.summary = this engine's event is collision
+docs.mistake.handler.collide.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.collisionEnter (mistake)
+docs.mistake.handler.collisionEnter.summary = this engine's event is collision
+docs.mistake.handler.collisionEnter.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.onBeginContact (mistake)
+docs.mistake.handler.onBeginContact.summary = this engine's event is collision
+docs.mistake.handler.onBeginContact.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.onClick (mistake)
+docs.mistake.handler.onClick.summary = this engine's event for a tap is pressed
+
+# mistake.handler.onCollide (mistake)
+docs.mistake.handler.onCollide.summary = this engine's event is collision
+docs.mistake.handler.onCollide.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.onCollision (mistake)
+docs.mistake.handler.onCollision.summary = this engine's event is collision
+docs.mistake.handler.onCollision.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.onCollisionEnter (mistake)
+docs.mistake.handler.onCollisionEnter.summary = this engine's event is collision
+docs.mistake.handler.onCollisionEnter.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.onCollisionEnter2D (mistake)
+docs.mistake.handler.onCollisionEnter2D.summary = this engine's event is collision
+docs.mistake.handler.onCollisionEnter2D.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.onContact (mistake)
+docs.mistake.handler.onContact.summary = this engine's event is collision
+docs.mistake.handler.onContact.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.onMouseDown (mistake)
+docs.mistake.handler.onMouseDown.summary = this engine's event for a tap is pressed
+
+# mistake.handler.onTap (mistake)
+docs.mistake.handler.onTap.summary = this engine's event for a tap is pressed
+
+# mistake.handler.onTouch (mistake)
+docs.mistake.handler.onTouch.summary = this engine's event for a tap is pressed
+
+# mistake.handler.onTriggerEnter (mistake)
+docs.mistake.handler.onTriggerEnter.summary = this engine's event is collision
+docs.mistake.handler.onTriggerEnter.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.on_body_entered (mistake)
+docs.mistake.handler.on_us_body_us_entered.summary = this engine's event is collision
+docs.mistake.handler.on_us_body_us_entered.note1 = inside a class: func collision(other) ... end
+
+# mistake.handler.tap (mistake)
+docs.mistake.handler.tap.summary = this engine's event for a tap is pressed
+
+# mistake.list.count (mistake)
+docs.mistake.list.count.summary = use len(list) for the number of items
+
+# mistake.list.len (mistake)
+docs.mistake.list.len.summary = use len(list) for the number of items
+
+# mistake.list.length (mistake)
+docs.mistake.list.length.summary = use len(list) for the number of items
+
+# mistake.list.size (mistake)
+docs.mistake.list.size.summary = use len(list) for the number of items
+
+# mistake.list.toString (mistake)
+docs.mistake.list.toString.summary = use str(value) to make a text
+
+# mistake.load.Animation (mistake)
+docs.mistake.load.cap_animation.summary = animations are made with create.Animation(name, pictures...)
+
+# mistake.load.all (mistake)
+docs.mistake.load.all.summary = read each saved value with load.data(key); globals saved by save.all() too
+
+# mistake.load.animation (mistake)
+docs.mistake.load.animation.summary = animations are made with create.Animation(name, pictures...)
+
+# mistake.load.music (mistake)
+docs.mistake.load.music.summary = sounds and music are loaded with load.audio(name, path)
+
+# mistake.load.save (mistake)
+docs.mistake.load.save.summary = saved values are read with load.data(key)
+
+# mistake.load.sfx (mistake)
+docs.mistake.load.sfx.summary = sounds and music are loaded with load.audio(name, path)
+
+# mistake.load.sound (mistake)
+docs.mistake.load.sound.summary = sounds and music are loaded with load.audio(name, path)
+
+# mistake.load.value (mistake)
+docs.mistake.load.value.summary = saved values are read with load.data(key)
+
+# mistake.map.count (mistake)
+docs.mistake.map.count.summary = use len(map) for the number of keys
+
+# mistake.map.len (mistake)
+docs.mistake.map.len.summary = use len(map) for the number of keys
+
+# mistake.map.length (mistake)
+docs.mistake.map.length.summary = use len(map) for the number of keys
+
+# mistake.map.size (mistake)
+docs.mistake.map.size.summary = use len(map) for the number of keys
+
+# mistake.map.toString (mistake)
+docs.mistake.map.toString.summary = use str(value) to make a text
+
+# mistake.math.pow (mistake)
+docs.mistake.math.pow.summary = use a ** b for powers
+docs.mistake.math.pow.note1 = '^' is not a power in MurkaPL: it is the bitwise xor
+
+# mistake.math.power (mistake)
+docs.mistake.math.power.summary = use a ** b for powers
+docs.mistake.math.power.note1 = '^' is not a power in MurkaPL: it is the bitwise xor
+
+# mistake.math.random (mistake)
+docs.mistake.math.random.summary = random numbers are in the random module: random.int(min, max) or random.float()
+
+# mistake.name.Audio (mistake)
+docs.mistake.name.cap_audio.summary = sounds are in the audio module: load.audio(name, path), then audio.play(name)
+
+# mistake.name.AudioManager (mistake)
+docs.mistake.name.cap_audioManager.summary = sounds are in the audio module: load.audio(name, path), then audio.play(name)
+
+# mistake.name.False (mistake)
+docs.mistake.name.cap_false.summary = use false: true, false and nil are written in lowercase
+
+# mistake.name.Hide (mistake)
+docs.mistake.name.cap_hide.summary = to hide an object write visible = false (obj.visible outside the class)
+
+# mistake.name.Music (mistake)
+docs.mistake.name.cap_music.summary = sounds are in the audio module: load.audio(name, path), then audio.play(name)
+
+# mistake.name.NULL (mistake)
+docs.mistake.name.cap_nULL.summary = use nil for "no value"
+
+# mistake.name.Nil (mistake)
+docs.mistake.name.cap_nil.summary = use nil for "no value" (in lowercase)
+
+# mistake.name.None (mistake)
+docs.mistake.name.cap_none.summary = use nil for "no value"
+
+# mistake.name.Physics (mistake)
+docs.mistake.name.cap_physics.summary = physics settings are game.gravity and the objects' type
+
+# mistake.name.PlaySound (mistake)
+docs.mistake.name.cap_playSound.summary = use audio.play(name) (load the sound first with load.audio)
+
+# mistake.name.RigidBody2D (mistake)
+docs.mistake.name.cap_rigidBody2D.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+
+# mistake.name.Rigidbody2D (mistake)
+docs.mistake.name.cap_rigidbody2D.summary = the physics body is the object's type: dynamic, static, kinematic or nil
+
+# mistake.name.Save (mistake)
+docs.mistake.name.cap_save.summary = the module is lowercase: save.data(key, value), load.data(key)
+
+# mistake.name.Scene (mistake)
+docs.mistake.name.cap_scene.summary = the module is lowercase: scene.switch("Level2")
+
+# mistake.name.Sound (mistake)
+docs.mistake.name.cap_sound.summary = sounds are in the audio module: load.audio(name, path), then audio.play(name)
+
+# mistake.name.SoundManager (mistake)
+docs.mistake.name.cap_soundManager.summary = sounds are in the audio module: load.audio(name, path), then audio.play(name)
+
+# mistake.name.String (mistake)
+docs.mistake.name.cap_string.summary = use str(value) to make a text
+
+# mistake.name.True (mistake)
+docs.mistake.name.cap_true.summary = use true: true, false and nil are written in lowercase
+
+# mistake.name.addForce (mistake)
+docs.mistake.name.addForce.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.name.addForce.note1 = inside a class: jump(500), move(5, 0)
+
+# mistake.name.applyForce (mistake)
+docs.mistake.name.applyForce.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.name.applyForce.note1 = inside a class: jump(500), move(5, 0)
+
+# mistake.name.applyImpulse (mistake)
+docs.mistake.name.applyImpulse.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.name.applyImpulse.note1 = inside a class: jump(500), move(5, 0)
+
+# mistake.name.applyLinearImpulse (mistake)
+docs.mistake.name.applyLinearImpulse.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.name.applyLinearImpulse.note1 = inside a class: jump(500), move(5, 0)
+
+# mistake.name.console (mistake)
+docs.mistake.name.console.summary = use print(...) to show values in the log
+
+# mistake.name.echo (mistake)
+docs.mistake.name.echo.summary = use print(...) to show values in the log
+
+# mistake.name.flipY (mistake)
+docs.mistake.name.flipY.summary = pictures can only be mirrored left to right: flipX = true (obj.flipX outside the class)
+
+# mistake.name.hide (mistake)
+docs.mistake.name.hide.summary = to hide an object write visible = false (obj.visible outside the class)
+docs.mistake.name.hide.note1 = visible = false hides the object and its children; obj.alpha = 0 only makes it see-through
+
+# mistake.name.impulse (mistake)
+docs.mistake.name.impulse.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.name.impulse.note1 = inside a class: jump(500), move(5, 0)
+
+# mistake.name.isFlipped (mistake)
+docs.mistake.name.isFlipped.summary = a picture is mirrored left to right with flipX = true / false (obj.flipX outside the class)
+
+# mistake.name.isOnFloor (mistake)
+docs.mistake.name.isOnFloor.summary = standing on something is isGrounded (obj.isGrounded outside the class)
+
+# mistake.name.isVisible (mistake)
+docs.mistake.name.isVisible.summary = an object is shown or hidden with visible = true / false (obj.visible outside the class)
+
+# mistake.name.is_grounded (mistake)
+docs.mistake.name.is_us_grounded.summary = standing on something is isGrounded (obj.isGrounded outside the class)
+
+# mistake.name.is_on_floor (mistake)
+docs.mistake.name.is_us_on_us_floor.summary = standing on something is isGrounded (obj.isGrounded outside the class)
+
+# mistake.name.is_visible (mistake)
+docs.mistake.name.is_us_visible.summary = an object is shown or hidden with visible = true / false (obj.visible outside the class)
+
+# mistake.name.length (mistake)
+docs.mistake.name.length.summary = use len(value) for the length of a text, list or map
+
+# mistake.name.moveAndCollide (mistake)
+docs.mistake.name.moveAndCollide.summary = moving with collisions is move(dx, dy) (obj.move(dx, dy) outside the class)
+
+# mistake.name.moveAndSlide (mistake)
+docs.mistake.name.moveAndSlide.summary = moving with collisions is move(dx, dy) (obj.move(dx, dy) outside the class)
+
+# mistake.name.move_and_collide (mistake)
+docs.mistake.name.move_us_and_us_collide.summary = moving with collisions is move(dx, dy) (obj.move(dx, dy) outside the class)
+
+# mistake.name.move_and_slide (mistake)
+docs.mistake.name.move_us_and_us_slide.summary = moving with collisions is move(dx, dy) (obj.move(dx, dy) outside the class)
+
+# mistake.name.music (mistake)
+docs.mistake.name.music.summary = sounds are in the audio module: load.audio(name, path), then audio.play(name)
+
+# mistake.name.null (mistake)
+docs.mistake.name.null.summary = use nil for "no value"
+
+# mistake.name.nullptr (mistake)
+docs.mistake.name.nullptr.summary = use nil for "no value"
+
+# mistake.name.onFloor (mistake)
+docs.mistake.name.onFloor.summary = standing on something is isGrounded (obj.isGrounded outside the class)
+
+# mistake.name.play (mistake)
+docs.mistake.name.play.summary = use audio.play(name) (load the sound first with load.audio)
+
+# mistake.name.playMusic (mistake)
+docs.mistake.name.playMusic.summary = use audio.play(name) (load the sound first with load.audio)
+
+# mistake.name.playSound (mistake)
+docs.mistake.name.playSound.summary = use audio.play(name) (load the sound first with load.audio)
+
+# mistake.name.play_sound (mistake)
+docs.mistake.name.play_us_sound.summary = use audio.play(name) (load the sound first with load.audio)
+
+# mistake.name.pow (mistake)
+docs.mistake.name.pow.summary = use a ** b for powers
+docs.mistake.name.pow.note1 = '^' is not a power in MurkaPL: it is the bitwise xor
+
+# mistake.name.printf (mistake)
+docs.mistake.name.printf.summary = use print(...) with an f-string
+
+# mistake.name.println (mistake)
+docs.mistake.name.println.summary = use print(...) to show values in the log
+
+# mistake.name.puts (mistake)
+docs.mistake.name.puts.summary = use print(...) to show values in the log
+
+# mistake.name.setFlipX (mistake)
+docs.mistake.name.setFlipX.summary = a picture is mirrored left to right with flipX = true / false (obj.flipX outside the class)
+
+# mistake.name.setHidden (mistake)
+docs.mistake.name.setHidden.summary = an object is shown or hidden with visible = true / false (obj.visible outside the class)
+
+# mistake.name.setVelocity (mistake)
+docs.mistake.name.setVelocity.summary = there are no forces: obj.move(dx, dy) moves with collisions, obj.jump(speed) pushes up
+docs.mistake.name.setVelocity.note1 = inside a class: jump(500), move(5, 0)
+
+# mistake.name.setVisibility (mistake)
+docs.mistake.name.setVisibility.summary = an object is shown or hidden with visible = true / false (obj.visible outside the class)
+
+# mistake.name.setVisible (mistake)
+docs.mistake.name.setVisible.summary = an object is shown or hidden with visible = true / false (obj.visible outside the class)
+
+# mistake.name.sfx (mistake)
+docs.mistake.name.sfx.summary = sounds are in the audio module: load.audio(name, path), then audio.play(name)
+
+# mistake.name.show (mistake)
+docs.mistake.name.show.summary = to show a hidden object write visible = true (obj.visible outside the class)
+docs.mistake.name.show.note1 = visible = false hides the object and its children; obj.alpha = 0 only makes it see-through
+
+# mistake.name.size (mistake)
+docs.mistake.name.size.summary = use len(value) for the length of a text, list or map
+
+# mistake.name.sound (mistake)
+docs.mistake.name.sound.summary = sounds are in the audio module: load.audio(name, path), then audio.play(name)
+
+# mistake.name.strlen (mistake)
+docs.mistake.name.strlen.summary = use len(value) for the length of a text, list or map
+
+# mistake.name.this (mistake)
+docs.mistake.name.this.summary = use self for the object itself (inside a class)
+
+# mistake.name.toString (mistake)
+docs.mistake.name.toString.summary = use str(value) to make a text
+
+# mistake.name.to_string (mistake)
+docs.mistake.name.to_us_string.summary = use str(value) to make a text
+
+# mistake.name.toggleVisible (mistake)
+docs.mistake.name.toggleVisible.summary = an object is shown or hidden with visible = true / false (obj.visible outside the class)
+
+# mistake.name.tostring (mistake)
+docs.mistake.name.tostring.summary = use str(value) to make a text
+
+# mistake.name.undefined (mistake)
+docs.mistake.name.undefined.summary = use nil for "no value"
+
+# mistake.save.game (mistake)
+docs.mistake.save.game.summary = save.all() saves every global variable; save.data(key, value) saves one value
+
+# mistake.save.get (mistake)
+docs.mistake.save.get.summary = saved values are read with load.data(key)
+
+# mistake.save.load (mistake)
+docs.mistake.save.load.summary = saved values are read with load.data(key)
+
+# mistake.save.read (mistake)
+docs.mistake.save.read.summary = saved values are read with load.data(key)
+
+# mistake.scene.next (mistake)
+docs.mistake.scene.next.summary = scenes have names: scene.switch("Level2")
+
+# mistake.scene.restart (mistake)
+docs.mistake.scene.restart.summary = scene.reload starts this scene again; game.restart starts the whole game again
+
+# mistake.string.contains (mistake)
+docs.mistake.string.contains.summary = use "a" in text, or text.find("a") which is nil when it is not there
+
+# mistake.string.includes (mistake)
+docs.mistake.string.includes.summary = use "a" in text, or text.find("a") which is nil when it is not there
+
+# mistake.string.len (mistake)
+docs.mistake.string.len.summary = use len(text) for the number of characters
+
+# mistake.string.length (mistake)
+docs.mistake.string.length.summary = use len(text) for the number of characters
+
+# mistake.string.size (mistake)
+docs.mistake.string.size.summary = use len(text) for the number of characters
+
+# mistake.string.toString (mistake)
+docs.mistake.string.toString.summary = a text is a text already; str(value) makes a text of any value
+
+# param.color (param)
+docs.param.color.summary = a color is one value: RGB(255, 255, 255), RGBA(255, 0, 0, 50) or "#ffffff"
+
+# param.name (param)
+docs.param.name.summary = a name is a text in quotes: "Player"
+
+# param.path (param)
+docs.param.path.summary = a file path is a text in quotes, relative to the project folder: "cat.png"
+
+# print (function)
+docs.print.summary = shows values in the log, separated by spaces
+
+# random (module)
+docs.random.summary = random numbers
+
+# random.choice (function)
+docs.random.choice.summary = random item of a list
+
+# random.float (function)
+docs.random.float.summary = number from 0 to 1
+
+# random.int (function)
+docs.random.int.summary = whole number from min to max
+
+# random.seed (function)
+docs.random.seed.summary = restarts the numbers; the same seed gives the same numbers
+
+# range (function)
+docs.range.summary = whole numbers from start up to (not including) stop
+
+# save (module)
+docs.save.summary = keeps values between game starts
+
+# save.all (function)
+docs.save.all.summary = stores every global variable under its own name
+
+# save.data (function)
+docs.save.data.summary = stores a value under the key
+
+# save.delete (function)
+docs.save.delete.summary = forgets a saved value
+
+# scene (module)
+docs.scene.summary = switches scenes
+
+# scene.load (function)
+docs.scene.load.summary = renamed: use scene.preload or scene.switch
+
+# scene.preload (function)
+docs.scene.preload.summary = prepares a scene so switching is fast
+docs.scene.preload.note1 = it only prepares: scene.switch("Level2") goes there
+
+# scene.reload (function)
+docs.scene.reload.summary = starts the current scene again
+
+# scene.switch (function)
+docs.scene.switch.summary = goes to another scene
+
+# scene.unload (function)
+docs.scene.unload.summary = forgets a prepared scene
+
+# screen (module)
+docs.screen.summary = the visible game area
+
+# screen.dpi (property)
+docs.screen.dpi.summary = dots per inch of the screen
+
+# screen.height (property)
+docs.screen.height.summary = height of the visible area in game pixels
+docs.screen.height.note1 = changes when an auto-orientation game turns with the phone: read it in update
+
+# screen.orientation (property)
+docs.screen.orientation.summary = "portrait" or "landscape": how the game is shown now
+docs.screen.orientation.note1 = a game set to Auto in the project settings follows the phone: the value changes when it turns
+docs.screen.orientation.note2 = never "auto"
+
+# screen.width (property)
+docs.screen.width.summary = width of the visible area in game pixels
+docs.screen.width.note1 = changes when an auto-orientation game turns with the phone: read it in update
+
+# static (constant)
+docs.static.summary = a physics body that never moves
+docs.static.note1 = floors, walls and platforms: they stop dynamic objects
+
+# str (function)
+docs.str.summary = the value as text
+
+# string.endsWith (method)
+docs.string.endsWith.summary = true if the text ends with this
+
+# string.find (method)
+docs.string.find.summary = the index where the text is, or nil
+
+# string.lower (method)
+docs.string.lower.summary = the text in small letters
+
+# string.replace (method)
+docs.string.replace.summary = replaces every old text with the new one
+
+# string.split (method)
+docs.string.split.summary = the parts between the separators, as a list
+
+# string.startsWith (method)
+docs.string.startsWith.summary = true if the text starts with this
+
+# string.sub (method)
+docs.string.sub.summary = the characters from start up to end
+
+# string.trim (method)
+docs.string.trim.summary = the text without spaces at both ends
+
+# string.upper (method)
+docs.string.upper.summary = the text in CAPITALS
+
+# touch (module)
+docs.touch.summary = fingers on the screen
+
+# touch.count (property)
+docs.touch.count.summary = how many fingers are down
+
+# touch.id (property)
+docs.touch.id.summary = the id of the first finger, or nil
+
+# touch.pressed (property)
+docs.touch.pressed.summary = true while a finger is down
+
+# touch.x (property)
+docs.touch.x.summary = x of the first finger (world coordinates)
+
+# touch.y (property)
+docs.touch.y.summary = y of the first finger (world coordinates)
+
+# type (function)
+docs.type.summary = the type name: "int", "string", "list", ...
+
+# vertical (constant)
+docs.vertical.summary = a scroll that moves up and down (the default)
+docs.vertical.note1 = the same as "vertical" in quotes
+
+# wait (function)
+docs.wait.summary = pauses this code; the game goes on meanwhile

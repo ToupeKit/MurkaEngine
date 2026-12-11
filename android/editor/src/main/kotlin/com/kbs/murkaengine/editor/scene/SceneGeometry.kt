@@ -127,14 +127,25 @@ object HitTest {
         return abs(l.x) <= box.w / 2 + tolerance && abs(l.y) <= box.h / 2 + tolerance
     }
 
-    /** Object indexes in draw order (§4.6): non-fixed by line, then fixed by line; last = on top. */
-    fun drawOrder(objects: List<SceneObject>): List<Int> =
-        objects.filter { !it.fixed }.map { it.index } + objects.filter { it.fixed }.map { it.index }
+    /**
+     * Object indexes in draw order (§4.6): non-fixed by line, then fixed by line; last = on
+     * top. Scroll members are drawn right after their scroll (they are its children).
+     */
+    fun drawOrder(objects: List<SceneObject>): List<Int> {
+        val indexes = objects.map { it.index }.toSet()
+        val top = objects.filter { it.memberOf == null || it.memberOf !in indexes }
+        fun withMembers(o: SceneObject) = listOf(o.index) + objects.filter { it.memberOf == o.index }.map { it.index }
+        return top.filter { !it.fixed }.flatMap(::withMembers) + top.filter { it.fixed }.flatMap(::withMembers)
+    }
 
-    /** Every object under [p], topmost first. */
+    /** Every object under [p], topmost first. A scroll member counts only inside its scroll's area. */
     fun hits(objects: List<SceneObject>, p: Pt, tolerance: Double): List<Int> {
         val byIndex = objects.associateBy { it.index }
-        return drawOrder(objects).asReversed().filter { i -> byIndex[i]?.let { contains(it.box, p, tolerance) } == true }
+        return drawOrder(objects).asReversed().filter { i ->
+            val o = byIndex[i] ?: return@filter false
+            val clip = o.memberOf?.let { byIndex[it] }?.box?.copy(rotation = 0.0, circle = false)
+            contains(o.box, p, tolerance) && (clip == null || contains(clip, p))
+        }
     }
 
     /**
@@ -268,6 +279,59 @@ object Handles {
         val d = p - center
         return Math.toDegrees(atan2(d.x, d.y))
     }
+}
+
+/** A joystick's radius handle (docs/m15.1.md §11): a dot on the base's right edge. */
+object JoystickRadius {
+    /** Game pixels on the canvas per pixel of the code's radius (the object's scale, a fixed joystick's camera zoom). */
+    fun factor(o: SceneObject): Double {
+        val w = o.num("width") ?: return 1.0
+        return if (w > 0 && o.box.w > 0) o.box.w / w else 1.0
+    }
+
+    /** The radius as drawn on the canvas (game pixels). */
+    fun drawn(o: SceneObject): Double = (o.num("radius") ?: 0.0) * factor(o)
+
+    /** Where the handle sits: the base's right edge at rest (the area's center). */
+    fun handle(o: SceneObject, box: Box = o.box): Pt = Pt(box.x + drawn(o), box.y)
+
+    /**
+     * The code's radius for the handle dragged to [p] (whole pixels, at least 1); with a
+     * [grid] the drawn radius snaps to it.
+     */
+    fun radiusAt(o: SceneObject, p: Pt, grid: Double?, box: Box = o.box): Double {
+        var r = hypot(p.x - box.x, p.y - box.y)
+        if (grid != null && grid > 0) r = Snap.value(r, grid)
+        return max(1.0, roundHalfAway(r / factor(o)))
+    }
+}
+
+/**
+ * The editor overlay of a selected scroll (docs/m15.1.md §11): the box around all its
+ * members as they are placed in the code (the content the scroll can show), or null
+ * without members.
+ */
+fun contentBounds(doc: SceneDoc, scroll: SceneObject): Box? {
+    val members = scroll.members.mapNotNull(doc::obj)
+    if (members.isEmpty()) return null
+    var l = Double.POSITIVE_INFINITY
+    var b = Double.POSITIVE_INFINITY
+    var r = Double.NEGATIVE_INFINITY
+    var t = Double.NEGATIVE_INFINITY
+    for (m in members) {
+        val corners = if (m.box.circle) {
+            listOf(Pt(m.box.x - m.box.w / 2, m.box.y - m.box.w / 2), Pt(m.box.x + m.box.w / 2, m.box.y + m.box.w / 2))
+        } else {
+            Handles.corners.map { Handles.position(m.box, it) }
+        }
+        for (c in corners) {
+            l = min(l, c.x)
+            b = min(b, c.y)
+            r = max(r, c.x)
+            t = max(t, c.y)
+        }
+    }
+    return Box((l + r) / 2, (b + t) / 2, r - l, t - b)
 }
 
 /** Grid lines to draw (§6.5): every k-th line so that lines are at least [minGap] pixels apart. */

@@ -1,0 +1,190 @@
+# Translation of en/scene.txt (Ukrainian).
+
+# ---- Data file syntax (.mscn, .mproj, .mcol, save files): format/syntax.rs ----
+# "очікується" has no gender, so every scene.expect.* phrase (nominative) fits.
+scene.syntax.expected = очікується {what}, а знайдено: {found}
+scene.expect.setting_name = назва налаштування
+scene.expect.resource_name = назва ресурсу
+scene.expect.node_name = назва вузла
+scene.expect.node_type = тип вузла
+scene.expect.class_name_quoted = назва класу в лапках
+scene.expect.property_name = назва властивості
+scene.expect.property_name_after_dot = назва властивості після '.'
+scene.expect.node_or_instance = 'node' або 'instance'
+scene.expect.property_node_end = властивість, 'node', 'instance' або 'end'
+scene.expect.property_fields_end = властивість, 'fields' або 'end'
+scene.expect.field_or_end = поле ('name = value') або 'end'
+scene.expect.node_path_quoted = шлях до вузла в лапках
+scene.expect.format_version = версія формату (ціле число)
+scene.expect.end_of_line = кінець рядка
+scene.expect.number_after_minus = число після '-'
+scene.expect.map_key = ключ словника (назва або текст у лапках)
+scene.expect.local_res_name = назва локального ресурсу після '$'
+scene.expect.argument_name = назва аргументу
+scene.expect.value = значення
+scene.expect.path_quoted = шлях у лапках
+scene.expect.res_call = res("path")
+scene.syntax.value_too_deep = значення вкладене надто глибоко (межа {limit})
+scene.syntax.int_too_small = ціле число замале
+scene.syntax.int_too_large = ціле число завелике (максимум 9223372036854775807)
+scene.syntax.fstring_not_allowed = f-рядки не можна використовувати у файлах даних
+scene.syntax.duplicate_map_key = ключ '{key}' повторюється
+scene.syntax.dollar_only_mscn = посилання на ресурси через '$' можна використовувати лише у файлах .mscn
+scene.syntax.unknown_local_res = невідомий локальний ресурс '${name}' (оголосіть його рядком 'resource {name} = ...' перед кореневим вузлом)
+scene.syntax.not_a_value = '{name}' — не значення (текст пишуть у лапках: "{name}")
+scene.syntax.unknown_value_type = невідомий тип значення '{name}' (відомі: res, {known})
+scene.syntax.duplicate_argument = аргумент '{name}' повторюється
+scene.syntax.positional_after_named = аргументи без назви мають стояти перед іменованими
+scene.syntax.empty_res_path = порожній шлях до ресурсу
+scene.syntax.expected_res = очікується res("path")
+
+# ---- Headers and .mscn scene files: format/mscn.rs, format/flat.rs ----
+scene.header.missing = на початку файлу має бути заголовок '{word} {max}'
+scene.header.version_zero = версії формату 0 не існує
+scene.header.too_new = цей файл створено новішою версією рушія (версія формату {version}; цей рушій читає версії до {max})
+scene.flat.duplicate_setting = налаштування '{name}' повторюється
+scene.node_name.empty = назва вузла не може бути порожньою
+scene.node_name.bad_chars = у назві вузла не може бути '/', ':', '"' або '$'
+scene.node_name.control_chars = у назві вузла не може бути керувальних символів
+scene.mscn.bad_node_name = вузол {name}: {problem}
+scene.mscn.duplicate_resource = ресурс '{name}' повторюється
+scene.mscn.root_needed = сцені потрібен кореневий блок 'node' або 'instance'
+scene.mscn.one_root = сцена має рівно один кореневий вузол; решту вузлів розмістіть усередині нього
+scene.mscn.nested_too_deep = вузли вкладені надто глибоко (межа {limit})
+scene.mscn.missing_end = бракує 'end' для '{name}' (відкрито в рядку {line})
+scene.mscn.instance_no_class = instance використовує скрипт своєї сцени; 'class' тут не можна
+scene.mscn.duplicate_class = рядок 'class' повторюється
+scene.mscn.instance_no_script = instance використовує скрипт своєї сцени; 'script' тут не можна
+scene.mscn.duplicate_script = рядок 'script' повторюється
+scene.mscn.one_fields_node = вузол може мати лише один блок 'fields'
+scene.mscn.override_outside_instance = 'override' можна писати лише всередині блоку 'instance'
+scene.mscn.duplicate_override = override "{path}" повторюється
+scene.mscn.duplicate_node_name = назва вузла '{name}' у '{parent}' повторюється (сусідні вузли мусять мати різні назви)
+scene.mscn.expected_line_start = очікується властивість ('{word} = ...'), 'node', 'instance', 'fields' або 'end'
+scene.mscn.class_needs_script = для 'class' потрібен рядок 'script'
+# "повторюється" has no gender in the present tense.
+scene.mscn.duplicate_item = повторюється {what} '{name}'
+scene.mscn.kind_property = властивість
+scene.mscn.kind_field = поле
+scene.mscn.one_fields_override = override може мати лише один блок 'fields'
+
+# ---- Scene editor edits: scenecode/edit.rs ----
+scene.edit.unsafe = Не вдалося безпечно записати зміну; нічого не змінено
+scene.edit.stale = Код змінився; спробуйте ще раз
+scene.edit.parse_error = {file}, рядок {line}: {message}
+scene.edit.fix_in_editor = спершу виправте це в редакторі коду
+scene.edit.no_script = Ця сцена не має скрипту
+# what: a scene.want.* phrase in the nominative ("очікується" has no gender).
+scene.edit.must_be = '{key}': очікується {what}, а отримано: {got}
+scene.want.number = число
+scene.want.number_above_0 = число, більше за 0
+scene.want.number_above_0_or_nil = число, більше за 0, або nil
+scene.want.number_0_or_more = число, 0 або більше
+scene.want.text = текст
+scene.want.names = список назв
+scene.want.direction = vertical, horizontal або both
+scene.want.bool = true або false
+scene.want.picture = файл зображення в лапках або nil
+scene.want.body_type = dynamic, static, kinematic або nil
+scene.want.collision = файл .mcol, "box", "circle", "texture" або nil (автоматично)
+scene.want.color = колір (RGB(r, g, b) або "#rrggbb")
+scene.edit.must_be_above_0 = '{key}' має бути числом, більшим за 0
+scene.edit.not_settable = '{key}' — не те значення, яке задає редактор
+scene.edit.type_joystick = 'type' у Joystick може бути лише fixed, dynamic або following
+scene.edit.type_other = 'type' може бути лише dynamic, static, kinematic або nil
+scene.edit.objects_self = Scroll не може містити сам себе: приберіть '{name}' зі списку
+scene.edit.objects_kind = '{name}' не можна покласти в Scroll: у Scroll не можна класти інший Scroll, Joystick або об'єкт із фізичним тілом
+scene.edit.group_banner = Кілька об'єктів мають назву {name}. Рядок на кшталт `{name}.alpha = 50` змінює лише перший {name}, тому поворот, непрозорість, колір, видимість і фізику цього об'єкта тут задати не можна
+scene.edit.group_hint_values = положення, розмір і значення в його рядку create діють для кожного {name} (ще {others})
+scene.edit.group_hint_tip = порада: для групи створіть клас (його тіло задає ці значення кожному об'єкту) або використайте Picture
+scene.edit.locked_name = '{name}' — не проста назва, тому {key} тут задати не можна
+scene.edit.locked_name_hint = щоб задати це тут, перейменуйте об'єкт: у назві не має бути пробілів
+scene.edit.locked_code = {key} для {name} задано в коді, рядок {line}
+scene.edit.locked_code_hint = відкрийте код, щоб змінити це
+scene.edit.no_panel_key = у {kind} немає '{key}' на панелі
+scene.edit.picture_needs = об'єкту Picture потрібне зображення; щоб прибрати його, видаліть об'єкт
+scene.edit.size_both = вкажіть і ширину, і висоту або нічого з них (тоді береться розмір самого зображення)
+scene.edit.size_both_short = вкажіть і ширину, і висоту
+scene.edit.new_picture_needs_file = новому об'єкту Picture потрібен файл зображення
+scene.edit.class_needs_class = об'єкту класу потрібен його клас
+scene.edit.no_class = у проєкті немає класу '{class}'
+scene.edit.try_name = спробуйте '{name}'
+scene.edit.pasted_renamed = Вставлено як {new}: {why}
+scene.edit.pasted_second_loses = Вставлено як {new}: другий {name} втратив би значення
+scene.edit.pasted_group_skipped = Вставлено ще один {name}; не скопійовано: {list} (інакше змінився б перший {name})
+scene.edit.pasted_plain_skipped = Вставлено; не скопійовано: {list} ('{name}' — не проста назва)
+scene.edit.code_values_not_copied = значення, задані в коді, не скопійовано: {list}
+scene.edit.camera_code = Камеру задано в коді
+scene.edit.camera_code_hint = рядок камери написано двічі або його значення — це код; змініть його в коді
+scene.edit.camera_no_key = камера не має '{key}'
+scene.edit.camera_not_number = {key} камери має бути числом
+scene.edit.camera_zoom = zoom камери має бути більшим за 0
+scene.edit.no_camera_lines = У цій сцені немає рядків камери
+
+# ---- Object names the editor writes: scenecode/names.rs ----
+scene.name.empty = назва порожня
+scene.name.not_plain = '{name}' — не проста назва: використовуйте літери, цифри та _ (без пробілів), першою має бути літера
+scene.name.keyword = '{name}' — ключове слово MurkaPL
+scene.name.builtin = '{name}' — вбудована назва рушія
+scene.name.hides = '{name}' — змінна, функція, клас або import скрипту сцени, і вона сховала б об'єкт
+
+# ---- Scene JSON warnings: scenecode/json.rs ----
+scene.json.needs_init = {class}: потрібні значення для init, задайте їх у коді ({list})
+scene.json.default_class = Клас
+scene.json.picture_not_found = зображення не знайдено
+
+# ---- Moving objects: scenecode/order.rs ----
+# The subject of every why_* clause is "рядок {line}".
+scene.order.refuse = Не вдається перемістити {name}: рядок {line} `{text}` {why}
+scene.order.why_other_code = — це код, через який редактор не може переносити об'єкти; перенесіть об'єкт у коді
+scene.order.why_uses = використовує {name}
+scene.order.why_sets = задає '{var}', а це ім'я використовують рядки {name}
+scene.order.why_creates = створює об'єкт {other}, який використовують рядки {name}
+scene.order.why_fixed = задає fixed у коді
+scene.order.no_place = немає позиції {to} (у сцені {n} {n|об'єкт|об'єкти|об'єктів})
+scene.order.fixed_code = Не вдається перемістити {name}: fixed задано в коді
+scene.order.fixed_code_hint = перенесіть його в коді
+scene.order.group_lines = Не вдається перемістити {name}: перший {name} має рядки, які тоді змінили б інший {name}
+scene.order.oldest_use = Не вдається перемістити {name}: {file}, рядок {line} `{text}` означає найстаріший {name}, а переміщення змінило б його
+
+# ---- Renaming objects: scenecode/rename.rs ----
+scene.rename.syntax_error = у {file} синтаксична помилка в рядку {line}; спершу виправте її
+scene.rename.why_text = назва у вигляді тексту
+scene.rename.why_fstring = f-рядок із цією назвою
+scene.rename.note_group_kept = Інші об'єкти з назвою {old} ({count}) збережуть назву, а код, який використовує {old}, не зміниться
+scene.rename.note_group_made = Об'єкт із назвою {new} уже є; обидва стануть групою з назвою {new}
+scene.rename.name_is = У {file}, рядок {line}, '{name}' — це {meaning}; виберіть іншу назву
+scene.rename.would_mean_object = У {file}, рядок {line}, '{name}' означало б об'єкт; виберіть іншу назву
+
+# ---- Reading scene code: scenecode/read.rs, walk.rs, mod.rs ----
+scene.read.file_unreadable = не вдається прочитати файл
+scene.read.kind_and_class = '{name}' — це і вид об'єкта, і ваш клас (напишіть create.shape.{name} або create.class.{name})
+scene.read.no_class = у проєкті немає класу '{name}'
+scene.read.wrong_arg_count = неправильна кількість аргументів
+scene.read.no_scene = у {file} немає сцени з назвою '{scene}'
+scene.read.script_missing = скрипту сцени '{script}' не існує, або це не текстовий файл
+scene.hidden.inside = всередині {place}
+scene.hidden.result_used = результат виклику використовує інший код у цьому рядку
+scene.hidden.name_fstring = назва — це f-рядок (її створює код)
+scene.hidden.name_not_text = назва — не текст у лапках
+scene.hidden.xy_code = x або y — це код, а не число
+scene.hidden.not_a_call = це не виклик
+scene.hidden.shares_line = у тому ж рядку є інший код
+# Used as {place} in scene.hidden.inside ("всередині функції"), so genitive.
+scene.hidden.a_function = функції
+# ---- Opening a project: scenecode/mod.rs ----
+scene.project.cannot_read = не вдається прочитати {file}: {error}
+scene.project.has_errors = у {file} є помилки
+scene.project.has_errors_at = у {file} є помилки (рядок {line}: {message})
+# ---- Building a scene tree: scene.rs ----
+scene.load.no_file = файл '{path}' не існує
+scene.load.unknown_type = невідомий тип вузла '{type}' (відомі: {known})
+scene.load.fields_need_script = 'fields' потребує рядок 'script' у тому самому вузлі
+scene.load.fields_no_script = 'fields' у вузлі без скрипта
+scene.load.duplicate_name = повторювана назва вузла '{name}' у '{parent}'
+scene.load.instance_cycle = цикл екземплярів: {chain}
+scene.load.cannot_read_scene = не вдається прочитати сцену '{path}': {error}
+scene.load.scene_has_errors = у сцені '{path}' є помилки
+scene.load.override_missing = перевизначення "{node}": у '{path}' немає вузла за цим шляхом (залишено у файлі)
+scene.load.not_stored = (воно не зберігається у сценах)
+scene.load.unknown_property = невідома властивість '{name}' у {class}{hint}; її буде проігноровано

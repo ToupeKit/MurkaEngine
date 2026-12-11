@@ -8,6 +8,7 @@
 //! byte for byte the same.
 
 use crate::{ErrorKind, ExportError};
+use murka_i18n::t;
 
 const RES_XML_TYPE: u16 = 0x0003;
 const RES_STRING_POOL_TYPE: u16 = 0x0001;
@@ -37,9 +38,23 @@ pub mod attr {
     pub const TEST_ONLY: u32 = 0x0101_0272;
 }
 
-/// `android:screenOrientation` values.
+/// `android:screenOrientation` values (`ActivityInfo.SCREEN_ORIENTATION_*`).
 pub const SENSOR_LANDSCAPE: u32 = 6;
 pub const SENSOR_PORTRAIT: u32 = 7;
+/// `fullUser`: any of the four orientations, but the user's rotation lock is respected
+/// (`display.orientation = "auto"`, answer 91a).
+pub const FULL_USER: u32 = 13;
+
+/// The manifest name of an `android:screenOrientation` value export writes, `None` for
+/// values it never writes.
+pub fn orientation_name(value: u32) -> Option<&'static str> {
+    match value {
+        SENSOR_LANDSCAPE => Some("sensorLandscape"),
+        SENSOR_PORTRAIT => Some("sensorPortrait"),
+        FULL_USER => Some("fullUser"),
+        _ => None,
+    }
+}
 
 /// The template's placeholder package.
 pub const PLACEHOLDER_PACKAGE: &str = "com.kbs.murkaengine.player";
@@ -606,13 +621,16 @@ pub struct ManifestPatch {
     pub version_code: u32,
     pub version_name: String,
     pub label: String,
-    /// [`SENSOR_LANDSCAPE`] or [`SENSOR_PORTRAIT`].
+    /// [`SENSOR_LANDSCAPE`], [`SENSOR_PORTRAIT`] or [`FULL_USER`] (auto).
     pub orientation: u32,
 }
 
 fn broken(what: String) -> ExportError {
-    ExportError::new(ErrorKind::BrokenTemplate, format!("the player template is not usable: {what}"))
-        .hint("hint: use the player-template.apk of the same MurkaEngine version (build it with ./gradlew :player:assembleTemplate)")
+    ExportError::new(
+        ErrorKind::BrokenTemplate,
+        t!(ExportTemplateUnusableShort, reason = what),
+    )
+    .hint(t!(ExportTemplateHint))
 }
 
 /// Patches a template manifest. Refuses debuggable or test-only templates, and checks

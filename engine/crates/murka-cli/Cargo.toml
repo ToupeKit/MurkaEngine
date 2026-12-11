@@ -15,6 +15,8 @@ path = "src/main.rs"
 [dependencies]
 # Direct edge for `murka script`, which runs MurkaPL with only the core library (§14).
 murka-lang.workspace = true
+# `--lang` / MURKA_LANG: the language of the engine's messages (docs/m15.1.md §10.2).
+murka-i18n.workspace = true
 murka-runtime.workspace = true
 murka-core.workspace = true
 murka-audio.workspace = true

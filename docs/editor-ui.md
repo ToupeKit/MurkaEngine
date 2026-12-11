@@ -45,14 +45,18 @@ Ukrainian can be added later (no language picker until translations exist).
       itself (it must contain `project.mproj`).
     - Deleting a folder project removes it from the list; deleting the folder and everything in it
       is an extra, unchecked-by-default option.
-  - Orientation: **Landscape / Portrait only** (no "auto").
+  - Orientation: **Landscape / Portrait / Auto** (M15.1: Auto = the game turns with the phone;
+    a short explanation shows under the buttons while Auto is chosen; an auto project stores
+    720×1280).
   - Max FPS: slider **10…144**, the position after 144 = **"Unlimited"** (fpsLimit 0).
   - Coding mode: Text (default) / Visual — Visual is disabled and marked "coming soon".
   - File extension: small switch `.murka` (default) / `.mpl`.
 
 ## Project settings (M13.1 screen, export actions come in M15)
 
-App name, package, version, max FPS, orientation, game icon (pick from gallery / reset; used by export
+App name, package, version, max FPS, orientation (Landscape / Portrait / Auto, same row and
+explanation as the new-project dialog; switching turns the stored design size: landscape stores
+1280×720, portrait and auto 720×1280), game icon (pick from gallery / reset; used by export
 in M15 and by `murka export`). **No "Build"/ABI section here** (decision 42: the ABI choice lives
 only in the Export APK dialog, which remembers the last choice). No engine parts can be disabled.
 Export section (M15, built): **Build APK** and **Build AAB** side by side, **Export project

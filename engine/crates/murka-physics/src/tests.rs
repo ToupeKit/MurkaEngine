@@ -353,3 +353,229 @@ fn worlds_are_independent_and_dropped() {
         drop(w);
     }
 }
+
+/// Deepest the circle's bottom sank below the floor's top (y = 0) while it jumped at `speed`
+/// px/s and landed again, in px. Landing from a high jump must not sink in: contacts start
+/// within the speculative distance only, so the body's `safetyFactor` decides how soon
+/// continuous collision stops it (`docs/m15.1.md` §15, 97a).
+fn deepest_landing(speed: f64) -> f64 {
+    let mut w = world();
+    let floor = body(&mut w, BodyKind::Static, [0.0, -20.0], 1);
+    w.add_shape(floor, &boxed([500.0, 20.0]));
+    let radius = 40.0;
+    let ball = body(&mut w, BodyKind::Dynamic, [0.0, radius], 2);
+    w.add_shape(
+        ball,
+        &ShapeSettings::new(Geometry::Circle {
+            center: [0.0, 0.0],
+            radius,
+        }),
+    );
+    for _ in 0..30 {
+        w.step(DT);
+    }
+    w.set_velocity(ball, [0.0, speed]);
+    let mut deepest = 0.0f64;
+    for _ in 0..360 {
+        w.step(DT);
+        let (p, _) = w.transform(ball).unwrap();
+        deepest = deepest.max(radius - p[1]);
+    }
+    deepest
+}
+
+#[test]
+fn a_landing_circle_does_not_sink_into_the_floor() {
+    for speed in [300.0, 600.0, 800.0, 1000.0, 1200.0] {
+        let deepest = deepest_landing(speed);
+        assert!(
+            deepest <= 1.0,
+            "jump {speed}: sank {deepest:.2} px into the floor"
+        );
+    }
+}
+
+#[test]
+fn dynamic_bodies_get_a_small_safety_factor_also_after_a_kind_change() {
+    let mut w = world();
+    let b = body(&mut w, BodyKind::Static, [0.0, 0.0], 1);
+    w.set_kind(b, BodyKind::Dynamic);
+    // SAFETY: the body id is valid.
+    let factor = unsafe { ffi::b2Body_GetSafetyFactor(b.0) };
+    assert_eq!(factor, DYNAMIC_SAFETY_FACTOR);
+    let d = body(&mut w, BodyKind::Dynamic, [0.0, 0.0], 2);
+    // SAFETY: the body id is valid.
+    let factor = unsafe { ffi::b2Body_GetSafetyFactor(d.0) };
+    assert_eq!(factor, DYNAMIC_SAFETY_FACTOR);
+}
+
+/// Deepest a 100×100 px box sank below its resting height after jumping at `speed` px/s from
+/// a floor, in px.
+fn deepest_box_landing(speed: f64) -> f64 {
+    let mut w = world();
+    let floor = body(&mut w, BodyKind::Static, [0.0, -160.0], 1);
+    w.add_shape(floor, &boxed([800.0, 64.0]));
+    let b = body(&mut w, BodyKind::Dynamic, [0.0, 192.0], 2);
+    w.add_shape(b, &boxed([50.0, 50.0]));
+    for _ in 0..119 {
+        w.step(DT);
+    }
+    let rest = w.transform(b).unwrap().0[1];
+    w.set_velocity(b, [0.0, speed]);
+    let mut deepest = 0.0f64;
+    for _ in 0..300 {
+        w.step(DT);
+        deepest = deepest.max(rest - w.transform(b).unwrap().0[1]);
+    }
+    deepest
+}
+
+#[test]
+fn a_landing_box_does_not_pass_into_the_floor_after_a_time_of_impact() {
+    // Jump 600 lands so that continuous collision stops the box 0.5 px above the floor with
+    // its full speed. Box2D v3.2.0 then recycled the empty manifold of the not yet touching
+    // contact, so the next step had no contact and the box went ~10 px into the floor
+    // (vendored patch in physics_world.c, backport of upstream #1129). Recycling itself
+    // stays on.
+    let w = world();
+    // SAFETY: the world is valid.
+    assert!(unsafe { ffi::b2World_GetContactRecycleDistance(w.id) } > 0.0);
+    for speed in [300.0, 600.0, 650.0, 900.0, 1200.0] {
+        let deepest = deepest_box_landing(speed);
+        assert!(
+            deepest <= 1.0,
+            "jump {speed}: sank {deepest:.2} px into the floor"
+        );
+    }
+}
+
+/// A 100×100 px box resting on a floor whose top is at y = 0, given a taller box that starts
+/// `overlap` px inside the floor: returns the world and the body.
+fn box_rebuilt_inside_the_floor(overlap: f64) -> (PhysicsWorld, Body) {
+    let mut w = world();
+    let floor = body(&mut w, BodyKind::Static, [0.0, -20.0], 1);
+    w.add_shape(floor, &boxed([500.0, 20.0]));
+    let b = body(&mut w, BodyKind::Dynamic, [0.0, 50.0], 2);
+    w.add_shape(b, &boxed([50.0, 50.0]));
+    for _ in 0..60 {
+        w.step(DT);
+    }
+    w.clear_shapes(b);
+    // The same box, `overlap` px longer at the bottom.
+    let mut s = ShapeSettings::new(Geometry::Polygon {
+        points: [[0.0, 0.0]; 8],
+        count: 4,
+    });
+    let bottom = -50.0 - overlap;
+    if let Geometry::Polygon { points, .. } = &mut s.geometry {
+        points[..4].copy_from_slice(&[
+            [-50.0, bottom],
+            [50.0, bottom],
+            [50.0, 50.0],
+            [-50.0, 50.0],
+        ]);
+    }
+    w.add_shape(b, &s);
+    (w, b)
+}
+
+#[test]
+fn push_out_moves_a_rebuilt_body_out_of_the_floor_at_once() {
+    let (mut w, b) = box_rebuilt_inside_the_floor(6.0);
+    let y0 = w.transform(b).unwrap().0[1];
+    assert!(w.push_out(b));
+    let y1 = w.transform(b).unwrap().0[1];
+    assert!((y1 - y0 - 6.0).abs() < 0.1, "{y0} → {y1}");
+    // No further dip: it rests there from the first step on.
+    for _ in 0..30 {
+        w.step(DT);
+        let y = w.transform(b).unwrap().0[1];
+        assert!((y - y1).abs() < 0.5, "{y1} → {y}");
+    }
+}
+
+#[test]
+fn push_out_leaves_small_overlaps_dynamic_bodies_and_sensors_alone() {
+    // Within Box2D's slop: nothing to do.
+    let (mut w, b) = box_rebuilt_inside_the_floor(0.3);
+    assert!(!w.push_out(b));
+    // A dynamic body is not ground to push out of.
+    let mut w = world();
+    let under = body(&mut w, BodyKind::Dynamic, [0.0, 0.0], 1);
+    w.add_shape(under, &boxed([50.0, 50.0]));
+    let b = body(&mut w, BodyKind::Dynamic, [0.0, 90.0], 2);
+    w.add_shape(b, &boxed([50.0, 50.0]));
+    assert!(!w.push_out(b));
+    // Nor is a static sensor.
+    let mut w = world();
+    let zone = body(&mut w, BodyKind::Static, [0.0, 0.0], 1);
+    let mut s = boxed([50.0, 50.0]);
+    s.sensor = true;
+    w.add_shape(zone, &s);
+    let b = body(&mut w, BodyKind::Dynamic, [0.0, 90.0], 2);
+    w.add_shape(b, &boxed([50.0, 50.0]));
+    assert!(!w.push_out(b));
+}
+
+#[test]
+fn push_out_works_for_circles_and_capsules_both_ways() {
+    // A circle inside a static box, and a box inside a static circle and capsule: every
+    // order of the manifold functions takes the body out the right way.
+    let cases: [(Geometry, Geometry); 3] = [
+        (
+            Geometry::Box {
+                half: [100.0, 20.0],
+                radius: 0.0,
+            },
+            Geometry::Circle {
+                center: [0.0, 0.0],
+                radius: 30.0,
+            },
+        ),
+        (
+            Geometry::Circle {
+                center: [0.0, 0.0],
+                radius: 40.0,
+            },
+            Geometry::Box {
+                half: [20.0, 20.0],
+                radius: 0.0,
+            },
+        ),
+        (
+            Geometry::Capsule {
+                a: [-60.0, 0.0],
+                b: [60.0, 0.0],
+                radius: 20.0,
+            },
+            Geometry::Circle {
+                center: [0.0, 0.0],
+                radius: 20.0,
+            },
+        ),
+    ];
+    for (ground, shape) in cases {
+        let mut w = world();
+        let g = body(&mut w, BodyKind::Static, [0.0, 0.0], 1);
+        w.add_shape(g, &ShapeSettings::new(ground));
+        let top = match ground {
+            Geometry::Box { half, .. } => half[1],
+            Geometry::Circle { radius, .. } | Geometry::Capsule { radius, .. } => radius,
+            Geometry::Polygon { .. } => unreachable!(),
+        };
+        let half = match shape {
+            Geometry::Box { half, .. } => half[1],
+            Geometry::Circle { radius, .. } => radius,
+            _ => unreachable!(),
+        };
+        // 8 px lower than resting on top of the ground.
+        let b = body(&mut w, BodyKind::Dynamic, [0.0, top + half - 8.0], 2);
+        w.add_shape(b, &ShapeSettings::new(shape));
+        assert!(w.push_out(b), "{ground:?} / {shape:?}");
+        let (p, _) = w.transform(b).unwrap();
+        assert!(
+            (p[1] - (top + half)).abs() < 0.1 && p[0].abs() < 0.1,
+            "{ground:?} / {shape:?}: {p:?}"
+        );
+    }
+}

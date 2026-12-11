@@ -1,5 +1,7 @@
 package com.kbs.murkaengine.editor.collision
 
+import com.kbs.murkaengine.editor.util.AppStrings
+import com.kbs.murkaengine.editor.R
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -102,7 +104,7 @@ class CollisionEditorState(val session: WorkspaceSession, val path: String) {
         session.openFile(path, show = false)
         val doc = session.docs[path]
         if (doc == null) {
-            parseError = McolRead.ParseError(0, 0, "cannot open $path", emptyList())
+            parseError = McolRead.ParseError(0, 0, AppStrings.get(R.string.collision_cannot_open, path), emptyList())
             model = null
             loaded = true
             return
@@ -213,12 +215,12 @@ class CollisionEditorState(val session: WorkspaceSession, val path: String) {
     /** Decodes and traces the model's picture once; null and the reason on failure. */
     suspend fun openTrace(): String? {
         closeTrace()
-        val picture = model?.picture ?: return "no picture"
+        val picture = model?.picture ?: return AppStrings.get(R.string.collision_no_picture)
         val dir = session.rustProjectDir()
         // Not cancellable: a handle made after the sheet closed would otherwise be lost.
         val open = withContext(NonCancellable) { EngineBridge.collisionTraceOpen(dir, picture) }
         traceHandle = open.handle
-        return if (open.handle == 0L) (open.error ?: "cannot trace the picture") else null
+        return if (open.handle == 0L) (open.error ?: AppStrings.get(R.string.collision_cannot_trace)) else null
     }
 
     /** The outlines at [detail] (0–100) of the open trace. */

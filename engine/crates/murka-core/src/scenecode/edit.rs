@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use murka_i18n::t;
 use murka_lang::token::TokenKind;
 use murka_lang::{SourceId, Span};
 
@@ -13,18 +14,13 @@ use super::lit::{self, ColorForm, Lit, color_text, decimal, quoted, whole};
 use super::names::{free_name, name_problem, picture_name};
 use super::read::{
     self, Kind, LockReason, Object, SceneCode, Script, Source, Sources, Status, Value,
-    default_value, is_line_value, module_names,
+    default_value_of, is_line_value, module_names,
 };
 use super::text::{Edit, Text, apply};
 use super::{Project, order, rename};
 use crate::format::syntax::Cursor;
 use crate::json::Object as JsonObject;
 use crate::value::{Color, DataValue};
-
-/// The message of every refused edit whose result failed the check (§4.1.4).
-pub(crate) const UNSAFE: &str = "The change could not be written safely; nothing was changed";
-/// The message of the stale guard (§4.1.5).
-pub(crate) const STALE: &str = "The code changed; try again";
 
 /// Rename scope (§4.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,8 +157,9 @@ fn needed_props(v: &DataValue, op: &str) -> Result<Vec<(String, DataValue)>, Str
 
 fn kind_of(v: &DataValue) -> Result<Kind, String> {
     let k = need_str(v, "kind")?;
-    Kind::parse(&k)
-        .ok_or_else(|| format!("unknown kind '{k}' (use Square, Circle, Text, Picture or Class)"))
+    Kind::parse(&k).ok_or_else(|| {
+        format!("unknown kind '{k}' (use Square, Circle, Text, Picture, Scroll, Joystick or Class)")
+    })
 }
 
 fn class_of(v: &DataValue) -> Option<String> {
@@ -334,7 +331,8 @@ impl EditError {
     pub(crate) fn unsafe_edit(detail: impl Into<String>) -> EditError {
         EditError {
             detail: Some(detail.into()),
-            ..EditError::new(UNSAFE)
+            // The message of every refused edit whose result failed the check (§4.1.4).
+            ..EditError::new(t!(SceneEditUnsafe))
         }
     }
 
@@ -355,12 +353,17 @@ pub(crate) fn editable(project: &Project, scene: &str) -> Result<SceneCode, Edit
     match &code.status {
         Status::Ok => Ok(code),
         Status::ParseError(e) => {
-            let mut err =
-                EditError::new(format!("{}, line {}: {}", e.file, e.line, e.message)).at(e.line);
+            let mut err = EditError::new(t!(
+                SceneEditParseError,
+                file = &e.file,
+                line = e.line,
+                message = &e.message
+            ))
+            .at(e.line);
             err.hints = e.hints.clone();
-            Err(err.hint("fix it in the code editor first"))
+            Err(err.hint(t!(SceneEditFixInEditor)))
         }
-        Status::NoScript => Err(EditError::new("This scene has no script")),
+        Status::NoScript => Err(EditError::new(t!(SceneEditNoScript))),
         Status::Unreadable(m) => Err(EditError::new(m.clone())),
     }
 }
@@ -373,14 +376,15 @@ pub(crate) fn target<'a>(
 ) -> Result<&'a Object, EditError> {
     match code.objects.get(index) {
         Some(o) if o.name == name => Ok(o),
-        _ => Err(EditError::new(STALE)),
+        // The stale guard (§4.1.5).
+        _ => Err(EditError::new(t!(SceneEditStale))),
     }
 }
 
 pub(crate) fn script(code: &SceneCode) -> Result<(&Script, &str), EditError> {
     match (&code.parsed, &code.script) {
         (Some(s), Some(p)) => Ok((s, p.as_str())),
-        _ => Err(EditError::new("This scene has no script")),
+        _ => Err(EditError::new(t!(SceneEditNoScript))),
     }
 }
 
@@ -450,6 +454,13 @@ const KEYS: &[&str] = &[
     "fixed",
     "collision",
     "sensor",
+    "objects",
+    "direction",
+    "deadzone",
+    "momentum",
+    "knob.color",
+    "knob.picture",
+    "knob.size",
 ];
 
 fn static_key(key: &str) -> Option<&'static str> {
@@ -458,51 +469,101 @@ fn static_key(key: &str) -> Option<&'static str> {
 
 /// A panel value from the operation, checked for the key.
 pub(crate) fn lit_for(key: &str, v: &DataValue) -> Result<Lit, EditError> {
-    let bad = |what: &str| {
-        Err(EditError::new(format!(
-            "'{key}' must be {what}, got {}",
-            v.type_name()
+    let bad = |what: String| {
+        Err(EditError::new(t!(
+            SceneEditMustBe,
+            key = key,
+            what = what,
+            got = v.type_name()
         )))
     };
     match key {
         "x" | "y" | "rotation" | "alpha" => match v.as_f64() {
             Some(n) => Ok(Lit::Num(n)),
-            None => bad("a number"),
+            None => bad(t!(SceneWantNumber)),
         },
         "width" | "height" | "radius" => match v {
             DataValue::Nil => Ok(Lit::Nil),
             _ => match v.as_f64() {
                 Some(n) if n > 0.0 => Ok(Lit::Num(n)),
-                _ => bad("a number above 0"),
+                _ => bad(t!(SceneWantNumberAbove0)),
             },
         },
         "scale" => match v.as_f64() {
             Some(n) => Ok(Lit::Num(n)),
-            None => bad("a number"),
+            None => bad(t!(SceneWantNumber)),
         },
         "text" => match v {
             DataValue::Str(s) => Ok(Lit::Str(s.clone())),
-            _ => bad("a text"),
+            _ => bad(t!(SceneWantText)),
         },
-        "visible" | "flipX" | "fixed" | "sensor" => match v {
+        "objects" => match v {
+            DataValue::Nil => Ok(Lit::Names(Vec::new())),
+            DataValue::Str(s) => Ok(Lit::Names(vec![s.clone()])),
+            DataValue::List(items) => items
+                .iter()
+                .map(|i| match i {
+                    DataValue::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(Lit::Names)
+                .map_or_else(|| bad(t!(SceneWantNames)), Ok),
+            _ => bad(t!(SceneWantNames)),
+        },
+        // Written bare, as the user would (`docs/m15.1.md` §11).
+        "direction" => match v {
+            DataValue::Str(s) if crate::scroll::Direction::parse(s).is_some() => {
+                Ok(Lit::Word(s.clone()))
+            }
+            _ => bad(t!(SceneWantDirection)),
+        },
+        "deadzone" => match v.as_f64() {
+            Some(n) if n >= 0.0 => Ok(Lit::Num(n)),
+            _ => bad(t!(SceneWantNumber0OrMore)),
+        },
+        "visible" | "flipX" | "fixed" | "sensor" | "momentum" => match v {
             DataValue::Bool(b) => Ok(Lit::Bool(*b)),
-            _ => bad("true or false"),
+            _ => bad(t!(SceneWantBool)),
         },
         "picture" => match v {
             DataValue::Nil => Ok(Lit::Nil),
             DataValue::Str(s) if !s.is_empty() => Ok(Lit::Picture(s.clone())),
             DataValue::Res(p) => Ok(Lit::Picture(p.as_str().to_owned())),
-            _ => bad("a picture file in quotes or nil"),
+            _ => bad(t!(SceneWantPicture)),
         },
         "type" => match v {
             DataValue::Nil => Ok(Lit::Nil),
             DataValue::Str(s) => match s.as_str() {
                 "dynamic" | "static" | "kinematic" => Ok(Lit::Body(s.clone())),
+                // A joystick's type ([`check_type`] says which objects take which).
+                "fixed" | "following" => Ok(Lit::Word(s.clone())),
                 "none" | "None" | "" => Ok(Lit::Nil),
-                _ => bad("dynamic, static, kinematic or nil"),
+                _ => bad(t!(SceneWantBodyType)),
             },
-            _ => bad("dynamic, static, kinematic or nil"),
+            _ => bad(t!(SceneWantBodyType)),
         },
+        "knob.size" => match v {
+            DataValue::Nil => Ok(Lit::Nil),
+            _ => match v.as_f64() {
+                Some(n) if n > 0.0 => Ok(Lit::Num(n)),
+                _ => bad(t!(SceneWantNumberAbove0OrNil)),
+            },
+        },
+        "knob.picture" => match v {
+            DataValue::Nil => Ok(Lit::Nil),
+            DataValue::Str(s) if !s.is_empty() => Ok(Lit::Picture(s.clone())),
+            DataValue::Res(p) => Ok(Lit::Picture(p.as_str().to_owned())),
+            _ => bad(t!(SceneWantPicture)),
+        },
+        "knob.color" => lit_for("color", v).map_err(|_| {
+            EditError::new(t!(
+                SceneEditMustBe,
+                key = "knob.color",
+                what = t!(SceneWantColor),
+                got = v.type_name()
+            ))
+        }),
         // The Collision choice (`docs/collision-editor.md` §6): a `.mcol` path, a
         // `body.shape` word, or nil (Automatic).
         "collision" => match v {
@@ -515,7 +576,7 @@ pub(crate) fn lit_for(key: &str, v: &DataValue) -> Result<Lit, EditError> {
             DataValue::Str(s) if matches!(s.as_str(), "box" | "circle" | "texture") => {
                 Ok(Lit::Str(s.clone()))
             }
-            _ => bad("a .mcol file, \"box\", \"circle\", \"texture\" or nil (automatic)"),
+            _ => bad(t!(SceneWantCollision)),
         },
         "color" => {
             let color = match v {
@@ -532,12 +593,47 @@ pub(crate) fn lit_for(key: &str, v: &DataValue) -> Result<Lit, EditError> {
             };
             match color {
                 Some(c) => Ok(Lit::Color(c, ColorForm::Rgb)),
-                None => bad("a color (RGB(r, g, b) or \"#rrggbb\")"),
+                None => bad(t!(SceneWantColor)),
             }
         }
-        _ => Err(EditError::new(format!(
-            "'{key}' is not a value the editor sets"
-        ))),
+        _ => Err(EditError::new(t!(SceneEditNotSettable, key = key))),
+    }
+}
+
+/// The members written to a scroll's `objects` can be members (`docs/m15.1.md` §6): not the
+/// scroll itself, not another Scroll or a Joystick, not an object with a body type.
+fn check_members(code: &SceneCode, scroll: &Object, names: &[String]) -> Result<(), EditError> {
+    for name in names {
+        if *name == scroll.name {
+            return Err(EditError::new(t!(SceneEditObjectsSelf, name = name)));
+        }
+        if code
+            .objects
+            .iter()
+            .any(|x| x.name == *name && !read::can_be_member(x))
+        {
+            return Err(EditError::new(t!(SceneEditObjectsKind, name = name)));
+        }
+    }
+    Ok(())
+}
+
+/// A `type` value fits the object: a joystick takes `fixed`, `dynamic` or `following`
+/// (`docs/m15.1.md` §8), other objects a body type or nil.
+fn check_type(kind: Kind, base: &str, l: &Lit) -> Result<(), EditError> {
+    let joystick = kind == Kind::Joystick || base == "Joystick";
+    let ok = match l {
+        Lit::Word(w) => joystick && matches!(w.as_str(), "fixed" | "following"),
+        Lit::Body(b) => !joystick || b == "dynamic",
+        Lit::Nil => !joystick,
+        _ => false,
+    };
+    if ok {
+        Ok(())
+    } else if joystick {
+        Err(EditError::new(t!(SceneEditTypeJoystick)))
+    } else {
+        Err(EditError::new(t!(SceneEditTypeOther)))
     }
 }
 
@@ -588,6 +684,13 @@ fn value_text(key: &str, l: &Lit, old: Option<&Lit>) -> String {
         Lit::Picture(p) => format!("load.texture({})", quoted(p)),
         Lit::Collision(p) => format!("load.collision({})", quoted(p)),
         Lit::Pair([a, b]) => format!("{}, {}", whole(*a), whole(*b)),
+        Lit::Word(w) => w.clone(),
+        Lit::Names(names) if names.is_empty() => "nil".to_owned(),
+        Lit::Names(names) => names
+            .iter()
+            .map(|n| quoted(n))
+            .collect::<Vec<_>>()
+            .join(", "),
         Lit::Color(c, _) => match old {
             Some(Lit::Color(old_c, form)) => {
                 let keep = Color {
@@ -630,6 +733,13 @@ fn line_prop(key: &str) -> &'static str {
         "text" => "text",
         "fixed" => "fixed",
         "sensor" => "body.sensor",
+        "objects" => "objects",
+        "direction" => "direction",
+        "deadzone" => "deadzone",
+        "momentum" => "momentum",
+        "knob.color" => "knob.color",
+        "knob.picture" => "knob.texture",
+        "knob.size" => "knob.size",
         _ => "x",
     }
 }
@@ -646,7 +756,9 @@ fn line_prop_of(key: &str, value: &Lit) -> &'static str {
 
 /// The order of new property lines (§4.3); others come after.
 fn line_rank(prop: &str) -> usize {
+    // A scroll's `objects` comes right after its create line (`docs/m15.1.md` §11).
     [
+        "objects",
         "size",
         "rotation",
         "color",
@@ -658,10 +770,16 @@ fn line_rank(prop: &str) -> usize {
         "body.shape",
         "collision",
         "body.sensor",
+        "direction",
+        "deadzone",
+        "momentum",
+        "knob.color",
+        "knob.texture",
+        "knob.size",
     ]
     .iter()
     .position(|p| *p == prop)
-    .unwrap_or(11)
+    .unwrap_or(18)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -887,34 +1005,30 @@ fn result(path: &str, full: String, focus: Option<usize>, note: Option<String>) 
 
 fn group_banner(o: &Object) -> EditError {
     let others = o.group.saturating_sub(1);
-    EditError::new(format!(
-        "Several objects are named {name}. A line like `{name}.alpha = 50` changes the first \
-         {name} only, so rotation, alpha, color, visibility and physics of this one can't be \
-         set here",
-        name = o.name
-    ))
-    .at(o.span.line)
-    .hint(format!(
-        "position, size and the values in its create line work for each {} ({others} more)",
-        o.name
-    ))
-    .hint("tip: for a group, make a class (its body sets these values for every object) or use a Picture")
+    EditError::new(t!(SceneEditGroupBanner, name = &o.name))
+        .at(o.span.line)
+        .hint(t!(
+            SceneEditGroupHintValues,
+            name = &o.name,
+            others = others
+        ))
+        .hint(t!(SceneEditGroupHintTip))
 }
 
 fn locked_error(o: &Object, key: &str, line: u32, reason: LockReason) -> EditError {
     match reason {
         LockReason::Group => group_banner(o),
-        LockReason::Name => EditError::new(format!(
-            "'{}' is not a plain name, so {key} can't be set here",
-            o.name
+        LockReason::Name => EditError::new(t!(SceneEditLockedName, name = &o.name, key = key))
+            .at(line)
+            .hint(t!(SceneEditLockedNameHint)),
+        LockReason::Code => EditError::new(t!(
+            SceneEditLockedCode,
+            key = key,
+            name = &o.name,
+            line = line
         ))
         .at(line)
-        .hint("rename it to a name without spaces to set this here"),
-        LockReason::Code => {
-            EditError::new(format!("{key} of {} is set in code, line {line}", o.name))
-                .at(line)
-                .hint("open the code to change it")
-        }
+        .hint(t!(SceneEditLockedCodeHint)),
     }
 }
 
@@ -1021,20 +1135,27 @@ fn set(
     // Requested values, checked.
     let mut wanted: Vec<(&'static str, Lit)> = Vec::new();
     for (key, v) in props {
-        let k = static_key(key)
-            .ok_or_else(|| EditError::new(format!("'{key}' is not a value the editor sets")))?;
+        let k =
+            static_key(key).ok_or_else(|| EditError::new(t!(SceneEditNotSettable, key = key)))?;
         if !read::panel_keys_of(o.kind, o.base).contains(&k) {
-            return Err(EditError::new(format!(
-                "a {} has no '{k}' in the panel",
-                o.kind.as_str()
+            return Err(EditError::new(t!(
+                SceneEditNoPanelKey,
+                kind = o.kind.as_str(),
+                key = k
             )));
         }
         let l = lit_for(k, v)?;
+        if k == "type" {
+            check_type(o.kind, o.base, &l)?;
+        }
+        if let Lit::Names(names) = &l {
+            check_members(code, o, names)?;
+        }
         if matches!(l, Lit::Nil)
             && matches!(k, "width" | "height" | "radius")
             && o.kind != Kind::Picture
         {
-            return Err(EditError::new(format!("'{k}' must be a number above 0")));
+            return Err(EditError::new(t!(SceneEditMustBeAbove0, key = k)));
         }
         wanted.push((k, l));
     }
@@ -1113,9 +1234,7 @@ fn set(
                     // The text itself, or the text inside `load.texture(...)`.
                     ("picture", Lit::Picture(p)) => quoted(p),
                     ("picture", Lit::Nil) => {
-                        return Err(EditError::new(
-                            "a Picture needs a picture; delete the object to remove it",
-                        ));
+                        return Err(EditError::new(t!(SceneEditPictureNeeds)));
                     }
                     (_, Lit::Nil) if o.kind == Kind::Picture => {
                         // Picture back to its own size: both arguments go.
@@ -1134,9 +1253,9 @@ fn set(
                     return Err(EditError::unsafe_edit("line source without a value"));
                 };
                 if lit::is_pair(&applied.prop) {
-                    let n = new.num().ok_or_else(|| {
-                        EditError::new(format!("'{key}' must be a number above 0"))
-                    })?;
+                    let n = new
+                        .num()
+                        .ok_or_else(|| EditError::new(t!(SceneEditMustBeAbove0, key = key)))?;
                     let changes = pair_changes.entry(k).or_default();
                     if key == "radius" {
                         changes.push((0, n * 2.0));
@@ -1144,7 +1263,7 @@ fn set(
                     } else {
                         changes.push((part, n));
                     }
-                } else if default_value(key).is_some_and(|d| same_lit(&d, &new))
+                } else if default_value_of(o.kind, o.base, key).is_some_and(|d| same_lit(&d, &new))
                     && !text.has_trailing_comment(a.span)
                 {
                     delete_lines.push(k);
@@ -1166,7 +1285,7 @@ fn set(
                     )));
                 }
                 if source == Source::Default
-                    && default_value(key).is_some_and(|d| same_lit(&d, &new))
+                    && default_value_of(o.kind, o.base, key).is_some_and(|d| same_lit(&d, &new))
                 {
                     continue;
                 }
@@ -1230,9 +1349,7 @@ fn set(
                 edits.push(Edit::delete(from..to));
             }
             (6, Some(_), None) | (6, None, Some(_)) => {
-                return Err(EditError::new(
-                    "give both width and height, or neither (then the picture's own size is used)",
-                ));
+                return Err(EditError::new(t!(SceneEditSizeBoth)));
             }
             (4, Some(w), Some(h)) => {
                 let at = text.offset(o.args[3].span.end_line, o.args[3].span.end_col);
@@ -1240,9 +1357,7 @@ fn set(
             }
             (4, None, None) => {}
             (4, _, _) => {
-                return Err(EditError::new(
-                    "give both width and height, or neither (then the picture's own size is used)",
-                ));
+                return Err(EditError::new(t!(SceneEditSizeBoth)));
             }
             _ => return Err(EditError::unsafe_edit("picture arguments")),
         }
@@ -1295,7 +1410,7 @@ fn set(
         }
         if let Some([w, h]) = size {
             if w <= 0.0 || h <= 0.0 {
-                return Err(EditError::new("give both width and height"));
+                return Err(EditError::new(t!(SceneEditSizeBothShort)));
             }
             lines.push((
                 line_rank("size"),
@@ -1303,8 +1418,20 @@ fn set(
             ));
         }
         lines.sort_by_key(|(r, _)| *r);
-        let lines: Vec<String> = lines.into_iter().map(|(_, l)| l).collect();
-        edits.push(insert_after(text, o.last_line, &lines));
+        // A scroll's `objects` line goes right after its create line (`docs/m15.1.md` §11),
+        // the others after the block's last line.
+        let first_rank = line_rank("objects");
+        let (first, rest): (Vec<_>, Vec<_>) = lines
+            .into_iter()
+            .partition(|(r, _)| *r == first_rank && o.span.end_line != o.last_line);
+        let first: Vec<String> = first.into_iter().map(|(_, l)| l).collect();
+        let rest: Vec<String> = rest.into_iter().map(|(_, l)| l).collect();
+        if !first.is_empty() {
+            edits.push(insert_after(text, o.span.end_line, &first));
+        }
+        if !rest.is_empty() {
+            edits.push(insert_after(text, o.last_line, &rest));
+        }
     }
 
     if edits.is_empty() {
@@ -1394,9 +1521,7 @@ fn new_block(
 ) -> Result<NewBlock, EditError> {
     for (key, _) in props {
         if static_key(key).is_none() {
-            return Err(EditError::new(format!(
-                "'{key}' is not a value the editor sets"
-            )));
+            return Err(EditError::new(t!(SceneEditNotSettable, key = key)));
         }
     }
     let x = lit::rounded(num_prop(props, "x")?.unwrap_or(0.0), false);
@@ -1417,6 +1542,42 @@ fn new_block(
                 whole(y),
                 whole(w),
                 whole(h)
+            )
+        }
+        Kind::Scroll => {
+            // The size of a new scroll (`docs/m15.1.md` §11).
+            let w = lit::rounded(num_prop(props, "width")?.unwrap_or(400.0), false);
+            let h = lit::rounded(num_prop(props, "height")?.unwrap_or(600.0), false);
+            expected.push(("width", Lit::Num(w)));
+            expected.push(("height", Lit::Num(h)));
+            created.extend(["width", "height"]);
+            format!(
+                "create.Scroll({q}, {}, {}, {}, {})",
+                whole(x),
+                whole(y),
+                whole(w),
+                whole(h)
+            )
+        }
+        Kind::Joystick => {
+            // A new joystick (`docs/m15.1.md` §11).
+            let w = lit::rounded(num_prop(props, "width")?.unwrap_or(400.0), false);
+            let h = lit::rounded(num_prop(props, "height")?.unwrap_or(400.0), false);
+            let r = lit::rounded(
+                num_prop(props, "radius")?.unwrap_or(crate::joystick::DEFAULT_RADIUS),
+                false,
+            );
+            expected.push(("width", Lit::Num(w)));
+            expected.push(("height", Lit::Num(h)));
+            expected.push(("radius", Lit::Num(r)));
+            created.extend(["width", "height", "radius"]);
+            format!(
+                "create.Joystick({q}, {}, {}, {}, {}, {})",
+                whole(x),
+                whole(y),
+                whole(w),
+                whole(h),
+                whole(r)
             )
         }
         Kind::Circle => {
@@ -1459,7 +1620,7 @@ fn new_block(
         Kind::Picture => {
             let p = match prop_lit(props, "picture")? {
                 Some(Lit::Picture(p)) => p,
-                _ => return Err(EditError::new("a new Picture needs its picture file")),
+                _ => return Err(EditError::new(t!(SceneEditNewPictureNeedsFile))),
             };
             expected.push(("picture", Lit::Picture(p.clone())));
             created.extend(["picture", "width", "height"]);
@@ -1480,11 +1641,9 @@ fn new_block(
             )
         }
         Kind::Class => {
-            let class = class.ok_or_else(|| EditError::new("a class object needs its class"))?;
+            let class = class.ok_or_else(|| EditError::new(t!(SceneEditClassNeedsClass)))?;
             let Some(summary) = code.classes.iter().find(|c| c.name == class) else {
-                return Err(EditError::new(format!(
-                    "there is no class '{class}' in the project"
-                )));
+                return Err(EditError::new(t!(SceneEditNoClass, class = class)));
             };
             let mut extra = String::new();
             for _ in &summary.init_required {
@@ -1501,6 +1660,8 @@ fn new_block(
     let base = match class {
         Some(c) => read::class_base(&code.classes, c),
         None if kind == Kind::Text => "Text",
+        None if kind == Kind::Scroll => "Scroll",
+        None if kind == Kind::Joystick => "Joystick",
         None => "GameObject",
     };
     let class_values: Vec<(String, Option<Lit>)> = class
@@ -1522,6 +1683,9 @@ fn new_block(
         let Some(l) = prop_lit(props, key)? else {
             continue;
         };
+        if key == "type" {
+            check_type(kind, base, &l)?;
+        }
         let l = match l {
             Lit::Color(c, _) => Lit::Color(lit::written_color(c, ColorForm::Rgb), ColorForm::Rgb),
             other => normalized(key, &other),
@@ -1553,7 +1717,7 @@ fn new_block(
         let differs_from_class = match class_value(prop) {
             Some(Some(v)) => !same_lit(&v, &l),
             Some(None) => true,
-            None => !default_value(key).is_some_and(|d| same_lit(&d, &l)),
+            None => !default_value_of(kind, base, key).is_some_and(|d| same_lit(&d, &l)),
         };
         if matches!(key, "width" | "height") {
             if let Lit::Num(n) = l {
@@ -1629,9 +1793,9 @@ fn add(
             } else {
                 kind.as_str().to_owned()
             };
-            return Err(EditError::new(why).hint(format!(
-                "try '{}'",
-                free_name(&base, false, &is_taken, &modules)
+            return Err(EditError::new(why).hint(t!(
+                SceneEditTryName,
+                name = free_name(&base, false, &is_taken, &modules)
             )));
         }
         None => match kind {
@@ -1712,7 +1876,7 @@ fn paste(
     if plain {
         if let Some(why) = name_problem(&name, &modules) {
             let new = free_name(&name, false, &is_taken, &modules);
-            notes.push(format!("Pasted as {new}: {why}"));
+            notes.push(t!(SceneEditPastedRenamed, new = &new, why = &why));
             name = new;
         }
     }
@@ -1733,9 +1897,7 @@ fn paste(
         )?;
         if !probe.is_empty() {
             let new = free_name(&name, true, &is_taken, &modules);
-            notes.push(format!(
-                "Pasted as {new}: a second {name} would lose values"
-            ));
+            notes.push(t!(SceneEditPastedSecondLoses, new = &new, name = &name));
             name = new;
             in_group = false;
         }
@@ -1766,19 +1928,15 @@ fn paste(
             .collect::<Vec<_>>()
             .join(", ");
         if in_group {
-            notes.push(format!(
-                "Pasted as another {name}; {list} not copied (they would change the first {name})"
-            ));
+            notes.push(t!(SceneEditPastedGroupSkipped, name = &name, list = &list));
         } else {
-            notes.push(format!(
-                "Pasted; {list} not copied ('{name}' is not a plain name)"
-            ));
+            notes.push(t!(SceneEditPastedPlainSkipped, list = &list, name = &name));
         }
     }
     if !object.locked.is_empty() {
-        notes.push(format!(
-            "values set in code were not copied: {}",
-            object.locked.join(", ")
+        notes.push(t!(
+            SceneEditCodeValuesNotCopied,
+            list = object.locked.join(", ")
         ));
     }
     let note = (!notes.is_empty()).then(|| notes.join(". "));
@@ -1824,9 +1982,9 @@ fn camera(
     let cam = &code.camera;
     if cam.locked {
         let line = cam.lines.first().map_or(0, |l| l.span.line);
-        return Err(EditError::new("The camera is set in code")
+        return Err(EditError::new(t!(SceneEditCameraCode))
             .at(line)
-            .hint("a camera line is written twice or its value is code; change it in the code"));
+            .hint(t!(SceneEditCameraCodeHint)));
     }
     let mut wanted: Vec<(&'static str, f64)> = Vec::new();
     for (key, v) in props {
@@ -1834,18 +1992,23 @@ fn camera(
             "x" => "x",
             "y" => "y",
             "zoom" => "zoom",
-            _ => return Err(EditError::new(format!("the camera has no '{key}'"))),
+            _ => return Err(EditError::new(t!(SceneEditCameraNoKey, key = key))),
         };
         let n = v
             .as_f64()
-            .ok_or_else(|| EditError::new(format!("camera {k} must be a number")))?;
+            .ok_or_else(|| EditError::new(t!(SceneEditCameraNotNumber, key = k)))?;
         if k == "zoom" && n <= 0.0 {
-            return Err(EditError::new("camera zoom must be above 0"));
+            return Err(EditError::new(t!(SceneEditCameraZoom)));
         }
         wanted.push((k, lit::rounded(n, k == "zoom")));
     }
     let mut edits = Vec::new();
     let mut new_lines = Vec::new();
+    // New lines are written the way the existing camera lines are (`Camera.x` or `camera.x`).
+    let spelling = match cam.lines.first() {
+        Some(l) if text.slice(l.span).starts_with("Camera") => "Camera",
+        _ => "camera",
+    };
     let value = |k: &str| match k {
         "x" => cam.x,
         "y" => cam.y,
@@ -1865,12 +2028,12 @@ fn camera(
             }
             (None, Some(n)) => {
                 if k != "zoom" || (n - 1.0).abs() > 1e-9 {
-                    new_lines.push(format!("camera.{k} = {}", fmt(k, n)));
+                    new_lines.push(format!("{spelling}.{k} = {}", fmt(k, n)));
                 }
                 expected[slot] = n;
             }
             (None, None) if !cam.present && k != "zoom" => {
-                new_lines.push(format!("camera.{k} = 0"));
+                new_lines.push(format!("{spelling}.{k} = 0"));
             }
             _ => {}
         }
@@ -1905,7 +2068,7 @@ fn camera_delete(project: &Project, code: &SceneCode) -> Result<EditResult, Edit
     let (script, path) = script(code)?;
     let text = &script.text;
     if code.camera.lines.is_empty() {
-        return Err(EditError::new("This scene has no camera lines"));
+        return Err(EditError::new(t!(SceneEditNoCameraLines)));
     }
     let edits = delete_runs(
         text,

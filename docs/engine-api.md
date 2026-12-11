@@ -149,7 +149,9 @@ A bare name `n` is resolved in this order (the first match wins):
 3. a module-level name of this file (variables, functions, classes, imports);
 4. a `global` variable (§15.4);
 5. a built-in: language prelude (`print`, `len`, `type`, ...), engine modules (`create`, `camera`,
-   ...), engine constants (`dynamic`, `static`, `kinematic`), `RGB`, `RGBA`, `wait`;
+   ...; `Camera` is an alias of `camera`, §22.14), engine constants (`dynamic`, `static`,
+   `kinematic`; the choice words `vertical`, `horizontal`, `both`, `fixed`, `following` of
+   M15.1), `RGB`, `RGBA`, `wait`;
 6. a known object name; if no object has that name, a known sound name (§2.4);
 7. otherwise: when assigned (`n = 1`), a new local (local by default, as today); when read, the
    compile error "undefined name".
@@ -391,6 +393,7 @@ one set from HEX (inside, every color is RGBA). [M6]
 | `isGrounded` | `Player.isGrounded` | §10 | M10 (done) |
 | `groundCheck.distance`, `.angle` | `Player.groundCheck.angle = 45` | §10 | M10 (done) |
 | `animation` | `Player.animation.play(...)` | §12 | M12 (done) |
+| `exists` | `if e.exists then` | read only; `false` after the object was destroyed (every other use of a destroyed object is an error); for loops over `find.objects(...)` (§22.13) | M15.1 |
 
 Objects are drawn in creation order (newer on top), objects with `fixed = true` above all others.
 
@@ -404,6 +407,45 @@ Objects are drawn in creation order (newer on top), objects with `fixed = true` 
 | `scale` | 4th value of `create.Text` | text size; 1 = 32 game pixels (the font size); `fontSize`, `textSize`, ... point here | M9 |
 | `size` | `Score.size` | the measured text box at scale 1 (read it to place things next to a text); see §22.5 | M9 |
 
+### 5.3 `Scroll` (extends `GameObject`) [M15.1 part D]
+
+A scrolling area: its member objects move together inside it and are cut off at its edges
+(`docs/m15.1.md` §6, answers 80a–84a; details in §22.16).
+
+| Property | Example | Notes | M |
+|----------|---------|-------|---|
+| `objects` | `Shop.objects = "Skin1", "Skin2", "Back"` | the members, by name (or objects); replaces the list; a name takes every object with it, also ones made later; `nil` empties it; reads back as a list | M15.1 |
+| `deadzone` | `Shop.deadzone = 15` | pixels a finger moves before the scroll takes it (default 10) | M15.1 |
+| `direction` | `Shop.direction = horizontal` | `vertical` (default), `horizontal`, `both`; bare words or in quotes | M15.1 |
+| `momentum` | `Shop.momentum = false` | fling after a quick swipe (default `true`) | M15.1 |
+| `scroll.x`, `scroll.y` | `Shop.scroll.y.smooth = 0, 0.3` | how far it is scrolled from the start (0 to the max); `.smooth` works | M15.1 |
+| `scroll.maxX`, `scroll.maxY` | `print(Shop.scroll.maxY)` | read only: how far it can scroll | M15.1 |
+| `color`, `texture` | `Shop.color = RGB(40, 40, 40)` | the background; a new scroll is see-through (color alpha 0) | M15.1 |
+| `fixed` | `Shop.fixed = true` | not fixed by default (83b): it moves with the camera like any object | M15.1 |
+
+### 5.4 `Joystick` (extends `GameObject`) [M15.1 part E]
+
+An on-screen joystick (`docs/m15.1.md` §8, answers 83b–88a; details in §22.17). Its rectangle
+(`x`, `y`, `size`) is the invisible touch area where a finger can start it; `radius` is how far
+the knob moves.
+
+| Property | Example | Notes | M |
+|----------|---------|-------|---|
+| `type` | `Move.type = dynamic` | `fixed` (default: always shown at the area's center), `dynamic` (hidden while untouched, appears where the finger lands), `following` (like `dynamic`, and the base follows a finger that goes further than `radius`); bare words or in quotes; inside a class write `type = "fixed"` (there `fixed` is the object's own property) | M15.1 |
+| `radius` | `Move.radius = 120` | knob travel in pixels = the base circle's radius (6th value of `create.Joystick`) | M15.1 |
+| `deadzone` | `Move.deadzone = 5` | pixels from the center before it counts (default 10) | M15.1 |
+| `strength` | `if Move.strength == 100 then` | read only: whole number 0–100, percent of `radius` (100 at or past the edge; 0 inside `deadzone`) | M15.1 |
+| `direction.x`, `direction.y` | `Cat.move(Move.direction.x * 300 * dt, 0)` | read only: −1..1, right/up positive, already times the strength (a half push right = 0.5, 0) | M15.1 |
+| `angle` | `Arrow.rotation = Move.angle` | read only: degrees clockwise, 0 = up, 90 = right; `nil` inside `deadzone` | M15.1 |
+| `active` | `if Move.active then` | read only: `true` while a finger holds it | M15.1 |
+| `color`, `alpha`, `texture` | `Move.texture = load.texture("base.png")` | style the base (default: white circle, 30 % alpha) | M15.1 |
+| `knob.color`, `knob.texture`, `knob.size` | `Move.knob.size = 80` | the knob (default: white circle, 70 % alpha, diameter = `radius`) | M15.1 |
+| `fixed` | `Move.fixed = true` | not fixed by default (83b): it moves with the camera; `true` keeps it on the screen | M15.1 |
+| `visible` | `Move.visible = false` | hides it and lets go of its finger | M15.1 |
+
+`pressed`, `hold` and `released` run for a joystick like for any object (`func pressed("Move")`,
+or `func pressed()` in a class that `extends Joystick`).
+
 ---
 
 ## 6. Engine modules (always available)
@@ -412,10 +454,12 @@ Objects are drawn in creation order (newer on top), objects with `fixed = true` 
 
 | Your example | Proposed | Notes |
 |--------------|----------|-------|
-| `create.Square(name, x, y, width, height)` | same | a rectangle object; returns the object |
+| `create.Square(name, x, y, width, height)` | same | a rectangle object; returns the object; **every built-in kind may also be written in lowercase** (`create.square`, M15.1, §22.13) |
 | `create.Circle(name, x, y, radius)` | same | |
 | `create.Text(name, x, y, scale, color, "text")` | same | `color`: list, `"#hex"`, `RGB(...)` |
 | — (new, M14, user decision 52a) | `create.Picture(name, x, y, path)`, `create.Picture(name, x, y, path, width, height)` | an object showing a picture: `create.Picture("Cat", 0, 0, "pictures/cat.png")`; size = the picture's size unless width, height are given; §22.10 |
+| — (new, M15.1 part D) | `create.Scroll(name, x, y, width, height)` | a scrolling area (§5.3, §22.16); `create.scroll` too |
+| — (new, M15.1 part E) | `create.Joystick(name, x, y, width, height, radius)` | an on-screen joystick: the rectangle is its touch area, `radius` the knob travel (§5.4, §22.17); `create.joystick` too |
 | `create.class.Player("Player", 300, 300)` | same | §3.4 |
 | `create.shape.Square(...)` | same | |
 | `create.Animation("CatAnimation", cat1.png, ...)` | `create.Animation("CatAnimation", "cat1.png", "cat2.jpeg", ...)` | file names in quotes; §12 |
@@ -424,6 +468,8 @@ Objects are drawn in creation order (newer on top), objects with `fixed = true` 
 Your rule for `shape` and `class` is kept: `create.Square` makes a shape, `create.Player` makes an
 object of class `Player`; if a class has the name of a built-in kind (`class Square`), plain
 `create.Square` is a compile error asking for `create.shape.Square` or `create.class.Square`.
+The same holds for the lowercase spelling (§22.13): a class `square` **or** `Square` makes
+`create.square` unclear.
 
 Objects made by `create` are added to the current scene at once; `ready()` runs at once.
 
@@ -445,6 +491,8 @@ their names stop working at once. Using a destroyed object is an error: `object 
 |--------------|---------|
 | `Score = find.object("Счёт")` | the object, or `nil` if there is none |
 | `Enemies = find.class("Enemy")` | a list of all objects of that class (maybe empty) |
+| `find.objects("Enemy")` (M15.1) | a list of **every object with that name**, oldest first (index 0 is what the bare `Enemy` means); empty if none; a snapshot (§22.13) |
+| `Enemy[2]` (M15.1) | the short form of `find.objects("Enemy")[2]` (`find.objectAt("Enemy", 2)`); `Enemy[-1]` is the newest; out of range says how many objects exist |
 
 ### 6.4 `load` [M6, M9, M11, M12]
 
@@ -471,8 +519,13 @@ Your examples write some paths without quotes (`load.texture(/path/to/file.png)`
 | `camera.offset = 0, -100` | shift from the followed object |
 | `camera.x = 500`, `camera.y = 300` | move the camera (this stops following) |
 | `camera.stop` | stop following |
-| `camera.reset` | back to (0, 0), zoom 1, offset 0, not following |
+| `camera.reset` | back to (0, 0), zoom 1, offset 0, not following (and no shake) |
+| `camera.shake(50, 5, 1)` | the whole view shakes (§22.14); `camera.shake(0, 0, 0)` stops it |
 | `camera.limit.left = 0` (`right`, `top`, `bottom`) | the camera does not show anything beyond these lines; `nil` = no limit |
+
+`Camera` (capital C) is another spelling of the whole `camera` module: `Camera.zoom = 2`,
+`Camera.follow("Player")`, `Camera.limit.left = 0`, `Camera.zoom.smooth = 2, 1`, `Camera.shake(...)`
+(§22.14). Docs and errors keep writing `camera`.
 
 Note: `camera.smooth = 0.2` (a setting) and `camera.zoom.smooth = 3.2, 1` (a smooth change) do not
 clash: a smooth change always has the form `object.property.smooth` (§8).
@@ -537,8 +590,24 @@ Details in §22.3.
 ### 6.9 `screen` [M6; Android values M7]
 
 `screen.width`, `screen.height` (visible game area in game pixels), `screen.orientation`
-(`"portrait"` or `"landscape"`, read-only; set in the project settings), `screen.dpi` (physical
-dots per inch).
+(`"portrait"` or `"landscape"`, read-only: how the game is shown **now**; set in the project
+settings, or the phone's for **Auto** games), `screen.dpi` (physical dots per inch).
+
+[M15.1] **Auto orientation** (`display.orientation = "auto"`, Project settings → Orientation →
+Auto): the game turns with the phone (unless the phone's rotation lock is on), and its design size
+turns too: 720×1280 in portrait, 1280×720 in landscape; objects keep their pixel size, the origin
+stays at the center. `screen.width`, `screen.height` and `screen.orientation` change after a turn;
+there is **no callback** (answer 90b) and nothing moves by itself, so a game that places things at
+the edges reads `screen.*` when it needs them, e.g. in `update`:
+
+```
+func update(dt)
+    PauseButton.x = screen.width / 2 - 60      # always 60 px from the right edge
+    PauseButton.y = screen.height / 2 - 60
+end
+```
+
+Details in §22.15.
 
 ### 6.10 `device` and `hardware` [M7]
 
@@ -621,7 +690,8 @@ Details:
 
 - Inside every handler, the hidden parameter **`event`** (E11) tells what happened:
   `event.object` (the object of the first name, or `self` in a class), `event.other` (the other
-  object in a collision), `event.touch` (the finger: `x`, `y`, `id`). With repeated names
+  object in a collision), `event.touch` (the finger: `x`, `y`, `id`), `event.scrolled` (in
+  `released`: `true` when a `Scroll` took the finger, §22.16). With repeated names
   (`"Enemy"` used by many objects), `event.other` is the one that really touched; the bare name
   `Enemy` is just the oldest one.
 - A handler is not a normal function: it has no name you can call, and you may write several
@@ -843,6 +913,7 @@ volume are percentages.
 
 | Your example | Proposed | Meaning |
 |--------------|----------|---------|
+| `Cat.shake(10, 8, 0.5)` | same | shakes the picture of the object (§22.14) |
 | `self.jump(500)` | same | sets the upward speed to 500 game pixels per second (the same jump for heavy and light objects); error if the object is not `dynamic` |
 | `Player.x = 50` | same | puts the object there at once (teleport; may go through walls) |
 | `move.Player.x -= 5` | `Player.move(-5, 0)`; inside a class `move(-5, 0)` (E6) | moves by `dx`, `dy` and **stops at walls**. Dynamic and kinematic bodies: the engine casts the body's shape along the move and shortens it at the first solid surface in the way (it never presses into it, §22.6); for one physics step the speed along that axis is set so the body travels that far, and after the step the previous speed (falling, jumping) is restored, so the object does not keep sliding. A dynamic body slides along walls and pushes loose dynamic objects; a kinematic one stops at the first obstacle. Objects without a body: the same as `x += dx; y += dy` |
@@ -1879,6 +1950,206 @@ game's fish knocked the cat aside when it was caught).
   found int` with `usage: obj.body.sensor = true / false` and an example; `obj.sensor`,
   `obj.isSensor`, `obj.isTrigger`, `obj.trigger` point to `obj.body.sensor = true`, and
   `body.isSensor` / `body.isTrigger` / `body.trigger` say "did you mean 'sensor'".
+
+## 22.13 Implementation notes (M15.1 part A: `function`, many objects of one name, lowercase kinds)
+
+User answers 75b and 76a (`docs/m15.1.md` §15); `function` = `func` needs no decision.
+
+- **`function`** lexes as `func` (the same token): declarations, methods, handlers, function
+  literals and the type name. Messages and docs keep `func` (`murkapl.md` §2.3).
+- **Many objects with one name** (E2: names are tag-like). `find.objects("Enemy")` is a list of
+  every object with that name in the current scene, **oldest first**; empty if there is none.
+  It is a **snapshot**: objects made later are not added; destroyed ones stay in the list, and
+  `obj.exists` (read only) is `false` for them, so `for e in find.objects("Enemy") do if e.exists
+  then ... end end` skips the dead. Other ways to reach one object: keep the result of `create`,
+  `self`, `event.object` / `event.other`.
+- **`Enemy[i]`** on a bare known object name (a name from a scene or a `create.X("Enemy")`
+  call, not shadowed by a local, a parameter or a member) means `find.objects("Enemy")[i]`:
+  the compiler emits the call `find.objectAt("Enemy", i)`. `Enemy[0]` is the same object as the
+  bare `Enemy`; negative indexes count from the end. An index out of range is a run-time error
+  with the usage: "Enemy[9] is out of range: there are 3 objects named 'Enemy', so the index is
+  from 0 to 2 (0 is the oldest)" (also "there is 1 object ... only Enemy[0] exists" and "there
+  is no object named 'Enemy'"). A local variable or parameter named `Enemy` still indexes
+  itself. `Enemy[0] = x` and `Enemy[0] += x` are compile errors (an object is not a list slot; change a property: `Enemy[0].x = 5`).
+- **Lowercase kinds.** After `create.` and `create.shape.` the built-in kinds may be written
+  `Square`/`square`, `Circle`/`circle`, `Text`/`text`, `Picture`/`picture`,
+  `Animation`/`animation` (and `Scene`/`scene`, removed). Only these two spellings (`create.SQUARE`
+  says "did you mean create.Square"). **Class names stay exact** (`create.player` and
+  `create.Player` are two different classes). Errors and docs show the capitalized form
+  (`usage: create.Square(...)`). Clash rule: a class named `Square` makes both `create.Square` and
+  `create.square` a compile error; a class named `square` makes `create.square` one (and
+  `create.Square` still means the shape); the message names `create.shape.<kind>` and
+  `create.class.<ClassName>`. The scene editor's code reader (`scenecode`) recognises the
+  lowercase forms and never changes the spelling of an existing call (it edits arguments only;
+  new objects it writes use the capitalized form).
+- **Physics landing** (97a, `murka-physics`): dynamic bodies get Box2D `safetyFactor` 0.1
+  (default 0.5), also after `type = dynamic` changes a body's kind. Contacts start only within
+  the 2 px speculative distance and continuous collision runs only when a body moves more than
+  `safetyFactor` times its smallest extent per step, so a circle of radius 40 px (100 px/m)
+  landing from a jump sank up to 13 px; with 0.1 no landing (jumps 300 to 1200 px/s) went deeper
+  than 0.5 px. Regression test: `a_landing_circle_does_not_sink_into_the_floor`.
+
+## 22.14 Implementation notes (M15.1 part C: shake, `Camera` alias)
+
+User answers 77b, 78b, 79a (`docs/m15.1.md` §15).
+
+- **`obj.shake(magnitude, frequency, seconds)`** and **`camera.shake(magnitude, frequency,
+  seconds)`**; all three arguments are required (two arguments is the usual "takes 3 arguments"
+  error with usage and example). `magnitude`: pixels, at most 10000; `frequency`: shakes per
+  second, 0.1 to 60; `seconds`: how long, the strength fades linearly to 0. `magnitude` 0 or
+  `seconds` 0 stops the shake (then `frequency` may be 0); a new shake replaces the running one.
+- **Visual only.** The offset is added to what is drawn, after the physics pose (render
+  interpolation): `x`, `y`, bodies, `isTouching` and touch hit tests use the unshaken place.
+  Children are drawn with their parent, so they shake too. The `draw()` drawings of an object are
+  made in world coordinates and do not shake. The offset is smooth value noise (a separate curve
+  per axis, seeded per shake) sampled at `time * frequency`, so it looks the same at any frame
+  rate; each axis stays within the current strength.
+- **Time.** It runs on game time: it follows `game.timeScale`, stands still while `game.paused`,
+  and ends with the object (`destroy`) or the scene. `camera.reset` stops a camera shake.
+- **Camera.** The offset moves the view after `camera.limit` is applied (it still shakes at an
+  edge), in screen pixels (divided by `zoom`). `camera.x` and `camera.y` read the unshaken values,
+  following ignores the shake, and touches map through the view that was drawn. `fixed` objects and
+  `draw.fixed` drawings do not shake with the camera (79a); an object's own `shake` also works for
+  a `fixed` object. `camera.shake(0, 0, 0)` in a scene without a camera node does nothing.
+- **`Camera` = `camera`** (78b). The parser reads a bare `Camera` in an expression as `camera`
+  (`HostInfo::module_aliases`, `murka_lang::parse_with_aliases`), so every member works, tweens
+  included. Types keep the class meaning (`x is Camera`, `extends Camera`, `var c: Camera`). A
+  file that declares `class Camera`, `var Camera`, `global Camera` or `func Camera` keeps its own
+  meaning in that file. The scene node of kind `Camera` named `Camera` is still the scene's
+  camera: `Camera.zoom` controls it.
+- **`Camera` is a reserved object name.** `create.*("Camera", ...)` with a literal name is a
+  compile error, a name made at run time (also `obj.name = ...`) is a run-time error: "the name
+  'Camera' is the camera (camera.x, Camera.zoom, ...); choose another name, e.g. 'CameraTarget'".
+  A `.mscn` node named `Camera` of another kind than `Camera` is a scene load error with the same
+  text. The scene editor already refuses the name (it is a built-in name), and its code reader
+  reads `Camera.x = ...` lines like `camera.x = ...`, keeps the spelling of existing lines and
+  writes new camera lines in the same spelling.
+
+## 22.15 Implementation notes (M15.1 part F: orientation "auto")
+
+- `Orientation::Auto` in `manifest.rs`; a new auto project stores portrait numbers (720×1280).
+  `DisplaySettings::current_orientation(surface)` is landscape when the surface is wider than
+  tall, else portrait (a square counts as portrait); `DisplaySettings::design_size(surface)` is the
+  stored size with the shorter side across in portrait and the longer side across in landscape
+  (landscape numbers in an auto manifest turn the same way). Portrait and landscape games never
+  turn: on a desktop window made wider than tall a portrait game stays portrait and `expand`
+  shows more world, as before.
+- `World::design_size()` / `World::orientation()` use the current surface. Everything that fits
+  the design to the screen goes through them: `screen.width`/`height`, touch mapping
+  (`view_mapping`), text rasterizing (`pixels_per_unit`) and the frame's `DrawList.design_size`
+  (set before each frame is built and at once by `Engine::set_surface_size`, so a stopped game
+  drawn again after a turn still fits). Before the host reports a surface the stored size counts.
+- `screen.orientation` is the current one, never `"auto"`.
+- Android: the activity uses `fullUser` for auto (all four sides, the rotation lock respected,
+  answer 91a); rotation is in `configChanges`, so the activity is not recreated and the GL context
+  stays: `onSurfaceChanged` gives the new size and the next frame uses the turned design. JNI
+  `orientation(h)` returns 2 for auto. Export writes `android:screenOrientation = fullUser` (13).
+- Desktop: the `murka run` window is resizable; with auto, wider than tall = landscape. `murka run
+  --size 1280x720` / `--size 720x1280` start in either orientation (also for `--screenshot`).
+- The scene editor keeps showing the stored (portrait) frame; a portrait/landscape toggle for the
+  preview (§7 of `docs/m15.1.md`) is not built yet.
+
+## 22.16 Implementation notes (M15.1 part D: `Scroll`)
+
+User answers 80a–84a (`docs/m15.1.md` §6, §15).
+
+- **Kind.** `Scroll` extends `GameObject` (`ClassRegistry::SCROLL`, `NodeKind::Scroll`,
+  `murka-core::scroll`). `create.Scroll(name, x, y, width, height)` / `create.scroll(...)`;
+  a wrong argument count is a compile error with usage and example. A new scroll draws nothing
+  of itself: its `color` defaults to alpha 0 (the registry's per-class default,
+  `ClassRegistry::default_of`); a color with alpha or a `texture` draws a background (a
+  rectangle; `shape`, `rotation`, `scale` do not change the area). `type` on a scroll is an
+  error ("a scroll has no physics body").
+- **Members** are tree children of the scroll. `objects` is a list of rules: a name (live:
+  objects that get the name later join, by `create`, `create.class`, renaming or scene start)
+  or an object. The list is applied at once on assignment and again every frame (silently);
+  members that no longer match go back to the scene root at the place they were drawn. Members
+  keep their tree order (by creation). Not allowed as members: another `Scroll` ("scrolls do not
+  nest") and objects with a physics `type` (a body would fight the scroll); such an object stays
+  outside and the line that caused it (`objects = ...`, `create`, rename, `type = ...`) is a
+  run-time error with hints; at scene start it is a warning. Destroying the scroll destroys its
+  members (they are its children).
+- **Coordinates (81a).** A member's `x`, `y` are the same coordinates as everywhere and read the
+  place the member has when the scroll is at its start (`scroll` 0, 0); scrolling changes only
+  where it is drawn and touched. Moving the scroll moves its members. Members ignore the scroll's
+  `rotation` and `scale` (it is a translation only), and their own `fixed` (they are drawn in the
+  scroll's space).
+- **Range.** From the members' boxes (rotated, scaled): `scroll.maxY` = how far the lowest
+  member edge reaches below the area's bottom, `scroll.maxX` = how far the rightmost reaches past
+  the right edge; 0 for an axis the `direction` does not scroll. `scroll.x`/`y` are kept inside
+  0..max (setting a larger value stops at the end).
+- **Drawing.** After the scroll's own look and its `draw()` drawings, `DrawCmd::PushClip { rect }`
+  (the area in the scroll's space: world, or screen when `fixed`), then the members, then
+  `DrawCmd::PopClip`. The renderer makes the clip a GL scissor (framebuffer pixels, inside the
+  game area, nested clips intersected). Members' `draw.fixed` drawings are not clipped.
+- **Touches (82b).** Hit tests of members are limited to the area; the scroll itself counts as an
+  object under the finger, so it covers what is below it. A finger down inside a scroll presses
+  the member under it at once (`pressed`, then `hold`). When the finger moves farther than
+  `deadzone` from where it went down (along the scroll's axes), the scroll takes it: the pressed
+  member gets `released` with `event.scrolled == true`, `hold` stops, and from then on the
+  content follows the finger (movement counted from where it was taken; for a world scroll
+  divided by the camera zoom). One finger scrolls one scroll at a time. `event.scrolled` is
+  `false` in every other handler.
+- **Fling.** On lift, with `momentum`, the speed of the last 0.1 s continues and slows down
+  (e^(−t/0.35), stops under 8 px/s, at most 8000 px/s), stopping at the ends. A finger down on
+  the scroll stops it. It runs on real time (also while `game.paused`).
+- **Scenes.** In `.mscn` (`docs/mscn.md` §3.2) a `Scroll` node has `objects = ["A", "B"]`,
+  `deadzone`, `direction`, `momentum`, `scroll.x`, `scroll.y`; child nodes written inside a
+  `Scroll` block are members too. The scene code reader (`scenecode`) reads `create.Scroll` /
+  `create.scroll` and the `objects`, `direction` (bare word or quotes, spelling kept),
+  `deadzone`, `momentum`, `fixed` lines; the editor UI for them is part S.
+
+## 22.17 Implementation notes (M15.1 part E: `Joystick`)
+
+User answers 83b–88a (`docs/m15.1.md` §8, §15).
+
+- **Kind.** `Joystick` extends `GameObject` (`ClassRegistry::JOYSTICK`, `NodeKind::Joystick`,
+  `murka-core::joystick`). `create.Joystick(name, x, y, width, height, radius)` /
+  `create.joystick(...)`; a wrong argument count is a compile error with usage and example. The
+  registry gives the class its own `type` (choice `fixed` / `dynamic` / `following`, default
+  `fixed`), which replaces the inherited body type in place (`ClassInfo::overrides`,
+  `ClassRegistry::properties`): a joystick never has a physics body. `type = static` /
+  `kinematic` / `nil` / a bool, `body.*` and `collision` on a joystick are run-time errors with
+  hints. Its `color` defaults to white with alpha 30 (the base); `knob.color` to white with
+  alpha 70.
+- **Choice words.** `fixed` and `following` are new prelude constants (the text itself), like
+  `dynamic`. `fixed` is also the `fixed` property: the host lists it in
+  `HostInfo::member_words`, so inside a class (methods and class-body lines) a bare `fixed` is the
+  object's own property (engine-api §2.3: members before built-ins; other built-ins such as
+  `type` stay never hidden, `murkapl.md` §9.4). There `type = fixed` gives a bool, and the error
+  says to write `type = "fixed"`.
+- **Area and space.** The rectangle is upright (rotation ignored, like a scroll's area) and
+  invisible; `scale` makes the whole joystick bigger (area, radius, knob, deadzone). A `fixed`
+  joystick lives in screen coordinates, the others in the world (83b): they move with the
+  camera, and a finger held on a world joystick reads a new value when the camera moves under
+  it (the values are computed again after the frame's touch events).
+- **Fingers.** A finger that goes down with a free joystick as the topmost object under it is
+  taken by that joystick until it lifts (sliding out of the area keeps it; no `released` on
+  slide-off). The finger presses nothing else; a joystick that already holds a finger lets a
+  second finger through to what is below it. Each joystick holds one finger, so several work at
+  once; other fingers still press buttons. `pressed` / `hold` / `released` run for the joystick
+  when it has handlers; `released` sees the values already back at 0. Hiding (`visible = false`),
+  destroying or leaving the scene lets go (with `released` for a hidden one). `input(event)` sees
+  the raw events. Not allowed inside a `Scroll` (`objects` error: "a joystick keeps its finger").
+- **Values.** Base center `b` (the area's center for `fixed`; where the finger landed for
+  `dynamic`/`following`, dragged along when the finger is farther than `radius` for
+  `following`), finger `p`, `d = p − b`: inside `deadzone` (`|d| ≤ deadzone`) `strength` 0,
+  `direction` 0, 0, `angle` `nil`; else `strength = round(min(|d|, radius) / radius × 100)`, at
+  least 1, `direction = d / |d| × min(|d|, radius) / radius` (unrounded), `angle =
+  atan2(dx, dy)` in degrees 0..360 (clockwise from up). The knob is drawn at `b + d` cut to
+  `radius`. On lift everything goes back to 0, `active` to `false`, and a `dynamic`/`following`
+  joystick is hidden again.
+- **Drawing.** Base: a `Circle` of `radius` in `color` × `alpha` (a `Sprite` 2·radius wide with
+  `texture`); knob: a `Circle` of `knob.size / 2` (default `radius / 2`) in `knob.color`, or a
+  `Sprite` with `knob.texture`. Both are the joystick's own items, in its place in the drawing
+  order. Nothing is drawn for an untouched `dynamic`/`following` joystick.
+- **Scenes.** In `.mscn` (`docs/mscn.md` §3.2) a `Joystick` node has `size` (the area), `type`,
+  `radius`, `deadzone`, `knob.color`, `knob.texture`, `knob.size`. The scene code reader reads
+  `create.Joystick` / `create.joystick` (6 values) and the `type` (bare or quoted, spelling
+  kept), `deadzone`, `fixed`, `color`, `texture`, `knob.*` lines; panel keys `width`, `height`,
+  `radius`, `type`, `deadzone`, `knob.color`, `knob.picture`, `knob.size` (no Collision choice).
+  The `add` op writes `create.Joystick("Joystick1", x, y, 400, 400, 100)`; part S adds
+  `fixed = true` (answer 98a) and the editor UI.
 
 ## 23. Rejected alternatives
 

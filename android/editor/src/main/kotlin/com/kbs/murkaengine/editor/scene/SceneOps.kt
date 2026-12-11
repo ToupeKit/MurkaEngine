@@ -30,6 +30,21 @@ object SceneOps {
     fun set(index: Int, name: String, values: List<Pair<String, DataValue>>): String =
         inline(map("op" to str("set"), "index" to DataValue.Int(index.toLong()), "name" to str(name), "props" to props(values)))
 
+    /**
+     * The values "+ Add" sends for a new object of [kind] at ([x], [y]): a joystick is
+     * `fixed` (answer 98a, docs/m15.1.md §15: it stays on the screen when the camera moves;
+     * the panel's switch turns it off). Sizes come from Rust's defaults.
+     */
+    fun addValues(kind: ObjKind, x: Double, y: Double, picture: String? = null): List<Pair<String, DataValue>> {
+        val props = mutableListOf("x" to num(x), "y" to num(y))
+        if (picture != null) props += "picture" to DataValue.Str(picture)
+        if (kind == ObjKind.Joystick) props += "fixed" to DataValue.Bool(true)
+        return props
+    }
+
+    /** A scroll's member names (`objects`): nil when empty, so the line goes away. */
+    fun names(list: List<String>): DataValue = if (list.isEmpty()) DataValue.Nil else DataValue.ListValue(list.map(::str))
+
     fun add(kind: ObjKind, className: String?, name: String?, values: List<Pair<String, DataValue>>): String {
         val e = mutableListOf("op" to str("add"), "kind" to str(kind.name))
         if (className != null) e += "class" to str(className)
@@ -78,6 +93,8 @@ data class CopiedObject(
         private val KEYS = listOf(
             "width", "height", "radius", "scale", "text", "color", "picture",
             "rotation", "alpha", "visible", "flipX", "type", "fixed", "collision", "sensor",
+            // Scroll and Joystick (docs/m15.1.md §11).
+            "objects", "direction", "deadzone", "momentum", "knob.color", "knob.picture", "knob.size",
         )
 
         fun of(o: SceneObject): CopiedObject {
@@ -91,7 +108,9 @@ data class CopiedObject(
                 }
                 if (!o.props.containsKey(k)) continue
                 val v: DataValue? = when (k) {
-                    "color" -> o.color()?.let { SceneOps.color(it, withAlpha = it.a != 100.0) }
+                    "color", "knob.color" -> o.color(k)?.let { SceneOps.color(it, withAlpha = it.a != 100.0) }
+                    "objects" -> (o.props[k] as? List<*>)?.filterIsInstance<String>()?.let(SceneOps::names)
+                    "knob.picture" -> (o.props[k] as? String)?.let(DataValue::Str)
                     "type" -> (o.props[k] as? String)?.let(DataValue::Str) ?: DataValue.Nil
                     "picture" -> (o.props[k] as? String)?.let(DataValue::Str)
                     // `body.shape = "collision"` without a file is not a choice of the panel.

@@ -49,6 +49,10 @@ pub enum Lit {
     Collision(String),
     /// Two numbers (`Cat.size = 64, 64`).
     Pair([f64; 2]),
+    /// A choice word written bare (`Shop.direction = vertical`, `docs/m15.1.md` §8).
+    Word(String),
+    /// Names in quotes (`Shop.objects = "Skin1", "Skin2"`).
+    Names(Vec<String>),
 }
 
 impl Lit {
@@ -86,6 +90,10 @@ impl Lit {
                 Err(_) => DataValue::Str(p.clone()),
             },
             Lit::Pair([a, b]) => DataValue::List(vec![number_data(*a), number_data(*b)]),
+            Lit::Word(w) => DataValue::Str(w.clone()),
+            Lit::Names(names) => {
+                DataValue::List(names.iter().map(|n| DataValue::Str(n.clone())).collect())
+            }
         }
     }
 }
@@ -197,10 +205,22 @@ pub fn channels(values: &[f64]) -> Option<Color> {
 /// The literal value of `values` assigned to property `prop` (one value, or several on a
 /// line such as `Cat.size = 64, 64` and `Cat.color = 255, 0, 0`). `None` when it is code.
 pub fn property_value(prop: &str, values: &[Expr]) -> Option<Lit> {
+    if prop == "objects" {
+        // A comma list of names; one name; or a list literal.
+        let names: Option<Vec<String>> = match values {
+            [one] => match &one.kind {
+                ExprKind::List(items) => items.iter().map(|e| text(e).map(str::to_owned)).collect(),
+                ExprKind::Nil => Some(Vec::new()),
+                _ => text(one).map(|t| vec![t.to_owned()]),
+            },
+            many => many.iter().map(|e| text(e).map(str::to_owned)).collect(),
+        };
+        return names.map(Lit::Names);
+    }
     match values {
         [one] => single_value(prop, one),
         [a, b] if is_pair(prop) => Some(Lit::Pair([number(a)?, number(b)?])),
-        many if prop == "color" && (many.len() == 3 || many.len() == 4) => {
+        many if matches!(prop, "color" | "knob.color") && (many.len() == 3 || many.len() == 4) => {
             let nums: Option<Vec<f64>> = many.iter().map(number).collect();
             Some(Lit::Color(channels(&nums?)?, ColorForm::Values(many.len())))
         }
@@ -214,10 +234,11 @@ pub fn is_pair(prop: &str) -> bool {
 }
 
 fn single_value(prop: &str, e: &Expr) -> Option<Lit> {
-    if prop == "color" {
+    // A joystick's knob takes the same values as its base (`docs/m15.1.md` §8).
+    if matches!(prop, "color" | "knob.color") {
         return color(e).map(|(c, f)| Lit::Color(c, f));
     }
-    if prop == "texture" {
+    if matches!(prop, "texture" | "knob.texture") {
         return match &e.kind {
             ExprKind::Nil => Some(Lit::Nil),
             _ => load_texture(e).map(|(p, _)| Lit::Picture(p.to_owned())),
@@ -234,11 +255,31 @@ fn single_value(prop: &str, e: &Expr) -> Option<Lit> {
             .filter(|s| BODY_SHAPE_CHOICES.contains(s))
             .map(|s| Lit::Str(s.to_owned()));
     }
+    if prop == "direction" {
+        // Bare (`vertical`) or in quotes (`"vertical"`); the spelling is kept.
+        return match &e.kind {
+            ExprKind::Name(n) if crate::scroll::Direction::parse(n).is_some() => {
+                Some(Lit::Word(n.clone()))
+            }
+            ExprKind::Str(s) if crate::scroll::Direction::parse(s).is_some() => {
+                Some(Lit::Str(s.clone()))
+            }
+            _ => None,
+        };
+    }
     if prop == "type" {
+        // A joystick's type (`docs/m15.1.md` §8): bare or in quotes; the registry check of
+        // the object's class decides whether the word fits it.
         return match &e.kind {
             ExprKind::Nil => Some(Lit::Nil),
             ExprKind::Name(n) if matches!(n.as_str(), "dynamic" | "static" | "kinematic") => {
                 Some(Lit::Body(n.clone()))
+            }
+            ExprKind::Name(n) if matches!(n.as_str(), "fixed" | "following") => {
+                Some(Lit::Word(n.clone()))
+            }
+            ExprKind::Str(s) if crate::classdb::JOYSTICK_TYPES.contains(&s.as_str()) => {
+                Some(Lit::Str(s.clone()))
             }
             _ => None,
         };

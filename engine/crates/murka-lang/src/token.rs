@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use murka_i18n::t;
+
 use crate::source::Span;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,7 +139,9 @@ pub fn keyword(word: &str) -> Option<TokenKind> {
         "finally" => Finally,
         "for" => For,
         "from" => From,
-        "func" => Func,
+        // `function` is a full synonym of `func` (docs/m15.1.md §1); the canonical spelling in
+        // messages and docs stays `func`.
+        "func" | "function" => Func,
         "global" => Global,
         "if" => If,
         "import" => Import,
@@ -252,11 +256,11 @@ impl fmt::Display for TokenKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use TokenKind::*;
         let text = match self {
-            Ident(name) => return write!(f, "name '{name}'"),
-            Int(_) => "integer",
-            Float(_) => "float",
-            Str(_) => "string",
-            FString(_) => "f-string",
+            Ident(name) => return f.write_str(&t!(LangTokenName, name = name)),
+            Int(_) => return f.write_str(&t!(LangTokenInteger)),
+            Float(_) => return f.write_str(&t!(LangTokenFloat)),
+            Str(_) => return f.write_str(&t!(LangTokenString)),
+            FString(_) => return f.write_str(&t!(LangTokenFstring)),
             And => "'and'",
             As => "'as'",
             Break => "'break'",
@@ -330,8 +334,8 @@ impl fmt::Display for TokenKind {
             Arrow => "'->'",
             Semicolon => "';'",
             Dollar => "'$'",
-            Newline => "end of line",
-            Eof => "end of file",
+            Newline => return f.write_str(&t!(LangTokenEndOfLine)),
+            Eof => return f.write_str(&t!(LangTokenEndOfFile)),
         };
         f.write_str(text)
     }
