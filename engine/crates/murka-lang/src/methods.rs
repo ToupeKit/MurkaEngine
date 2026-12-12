@@ -302,7 +302,10 @@ fn list_push<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Runt
     let r = receiver(args)?;
     let items = list_mut(vm, r)?;
     check_list_len(items.len() + 1).map_err(err)?;
+    let before = items.capacity();
     items.push(args[1]);
+    let grown = items.capacity() - before;
+    vm.heap.note_growth(grown * std::mem::size_of::<Value>());
     Ok(Value::Nil)
 }
 
@@ -327,7 +330,11 @@ fn list_insert<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Ru
         }
     };
     check_list_len(len + 1).map_err(err)?;
-    list_mut(vm, r)?.insert(pos, args[2]);
+    let items = list_mut(vm, r)?;
+    let before = items.capacity();
+    items.insert(pos, args[2]);
+    let grown = items.capacity() - before;
+    vm.heap.note_growth(grown * std::mem::size_of::<Value>());
     Ok(Value::Nil)
 }
 
@@ -549,7 +556,10 @@ fn map_set<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, Runtim
     let r = map_ref(vm, args)?;
     let (key, key_value) = vm.heap.insert_key(args[1]).map_err(err)?;
     if let Some(m) = vm.heap.map_mut(r) {
+        let before = m.byte_size();
         m.insert(key, key_value, args[2]).map_err(err)?;
+        let grown = m.byte_size().saturating_sub(before);
+        vm.heap.note_growth(grown);
     }
     Ok(Value::Nil)
 }

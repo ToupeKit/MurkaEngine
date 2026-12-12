@@ -89,10 +89,12 @@ the phone, default key, passwords only in memory) §11, result sheet Install / S
 - Color: **Wallpaper colors** (Material You, default), Purple, Blue, Green, Red, Orange, Yellow, Gray.
   The whole scheme is generated from the chosen seed color (calm M3 tones, never raw saturated colors).
 - Theme: **System** (default), **Light**, **Dark**, **Black** (pure black / AMOLED dark).
-- App icon: **Saturn** (`примеры/icon.png`, default), **Kitten** (`icon2.png`), **Volumetric**
-  (`icon3.png`). Switched with `activity-alias` entries; make proper adaptive icons (foreground +
-  background, safe zone) from the PNGs. Warn before switching that the launcher may refresh and the
-  home-screen shortcut may disappear.
+- App icon, in this order: **Saturn with stars** (`примеры/saturn with stars.png`, default, the main
+  icon since 1.0), **Saturn** (`icon.png`), **Kitten** (`icon2.png`), **Volumetric** (`icon3.png`).
+  Switched with `activity-alias` entries; make proper adaptive icons (foreground + background, safe
+  zone) from the PNGs. Warn before switching that the launcher may refresh and the home-screen
+  shortcut may disappear. At start the editor re-applies the stored choice, so an update that adds
+  an icon (enabled by its manifest default) never leaves two launcher entries.
 - Changes apply immediately.
 
 ## Code editor (M13.2)

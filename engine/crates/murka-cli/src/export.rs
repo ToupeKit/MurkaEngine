@@ -271,7 +271,8 @@ fn read_secret(prompt: &str, env: &str) -> Result<Zeroizing<String>, String> {
         return Err(t!(CliSecretCannotHide, env = env));
     }
     let guard = EchoOff;
-    let mut line = Zeroizing::new(String::new());
+    // Reserved up front: a growing String leaves copies of the password in freed memory.
+    let mut line = Zeroizing::new(String::with_capacity(1024));
     let read = std::io::stdin().read_line(&mut line);
     drop(guard);
     eprintln!();
@@ -848,6 +849,11 @@ fn try_export(o: &ExportOptions) -> Result<(), String> {
             let export_dir = dir.join("export");
             std::fs::create_dir_all(&export_dir)
                 .map_err(|e| format!("{}: {e}", export_dir.display()))?;
+            // `export` may be a link in a project from someone else: the APK must not land
+            // (and replace a file) in a folder outside the project.
+            if !is_inside(&export_dir, &dir) {
+                return Err(t!(CoreVfsOutsideProject, path = "export"));
+            }
             let name = if o.aab {
                 aab_file_name(&manifest.name, &manifest.version, debug)
             } else {

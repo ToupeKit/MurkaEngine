@@ -127,7 +127,7 @@ fn collision(o: &CollisionOptions) -> Result<ExitCode, String> {
             if !target.to_ascii_lowercase().ends_with(".mcol") {
                 return Err(format!("'--write' needs a .mcol path, got '{target}'"));
             }
-            let file = o.dir.join(target_path.as_str());
+            let file = crate::project_file_for_write(&o.dir, target_path.as_str())?;
             if let Some(parent) = file.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;

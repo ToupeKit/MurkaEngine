@@ -64,6 +64,10 @@ pub struct GlyphBitmap {
     pub coverage: Vec<u8>,
 }
 
+/// The largest glyph bitmap side [`Font::rasterize`] makes: a glyph atlas page
+/// ([`super::PAGE_SIZE`]) cannot hold a bigger one.
+const MAX_GLYPH_SIDE: usize = super::PAGE_SIZE as usize;
+
 /// A font ready for layout and rasterization.
 pub struct Font {
     raster: fontdue::Font,
@@ -220,7 +224,26 @@ impl Font {
                 coverage: Vec::new(),
             };
         }
-        let (m, coverage) = self.raster.rasterize_indexed(glyph, px);
+        let empty = || GlyphBitmap {
+            width: 0,
+            height: 0,
+            xmin: 0,
+            ymin: 0,
+            coverage: Vec::new(),
+        };
+        // A damaged font can give a glyph a box far bigger than its em (coordinates up to
+        // ±32767 font units): fontdue would allocate width × height floats before drawing,
+        // gigabytes for one letter. Such a glyph could not go into the atlas anyway.
+        let size = self.raster.metrics_indexed(glyph, px);
+        if size.width > MAX_GLYPH_SIDE || size.height > MAX_GLYPH_SIDE {
+            return empty();
+        }
+        // fontdue indexes its outline data directly, like in `parse`.
+        let Ok((m, coverage)) = catch_unwind(AssertUnwindSafe(|| {
+            self.raster.rasterize_indexed(glyph, px)
+        })) else {
+            return empty();
+        };
         let width = u32::try_from(m.width).unwrap_or(0);
         let height = u32::try_from(m.height).unwrap_or(0);
         let consistent = coverage.len() == (width as usize) * (height as usize);
@@ -300,5 +323,18 @@ mod tests {
             format!("{:?}", FontData::new(vec![1, 2, 3])),
             "FontData(3 bytes)"
         );
+    }
+
+    #[test]
+    fn glyphs_larger_than_an_atlas_page_are_not_rasterized() {
+        let path = super::super::find_default_font_file().expect("NotoSans-Regular.ttf");
+        let font = Font::parse(FontData::new(std::fs::read(path).unwrap())).unwrap();
+        let w = font.glyph('W');
+        let normal = font.rasterize(w, 64.0);
+        assert!(normal.width > 0 && normal.height > 0);
+        // A glyph box this big (what a damaged font's coordinates give at a normal size)
+        // is refused before fontdue allocates it.
+        let huge = font.rasterize(w, 100_000.0);
+        assert_eq!((huge.width, huge.height, huge.coverage.len()), (0, 0, 0));
     }
 }

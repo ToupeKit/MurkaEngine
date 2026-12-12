@@ -81,6 +81,8 @@ data class UiMessage(val text: Message, val arg: String = "", val console: Boole
 
 enum class Message {
     SaveFailed, NotText, FileOpenFailed, FileExists, InvalidName, OpFailed, Saved, Imported,
+    /** A text file too big for the code editor ([ProjectFiles.MAX_TEXT_BYTES]). */
+    TooBig,
     RunError, RunCrashed, RunFailed, Recovered,
     /** Scene management needs project.mproj without unsaved changes (scene-editor.md §9). */
     MprojModified,
@@ -278,6 +280,12 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
             return
         }
         val bytes = try {
+            // A huge "text" file (a log, a data dump) would not fit in memory or in the editor.
+            val size = s.stat(path)?.size ?: 0L
+            if (size > ProjectFiles.MAX_TEXT_BYTES) {
+                message(Message.TooBig, ProjectPaths.name(path))
+                return
+            }
             s.read(path)
         } catch (e: IOException) {
             message(Message.FileOpenFailed, e.message ?: path)
@@ -664,19 +672,20 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
             return null
         }
         return try {
-            val data = withContext(Dispatchers.IO) {
-                app.contentResolver.openInputStream(request.uri)?.use { it.readBytes() }
-                    ?: throw IOException("cannot read the file")
-            }
-            val path = if (replace) {
-                if (cleanFolder.isNotEmpty()) s.createDirectory(cleanFolder)
-                val existing = s.list(cleanFolder).firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
-                val target = ProjectPaths.join(cleanFolder, existing?.name ?: cleanName)
-                s.write(target, data)
-                target
-            } else {
-                ProjectFiles.importFile(s, cleanFolder, cleanName, data)
-            }
+            // Streamed into the project: a big sound or video must never sit in memory whole.
+            val path = withContext(Dispatchers.IO) {
+                app.contentResolver.openInputStream(request.uri)?.use { data ->
+                    if (replace) {
+                        if (cleanFolder.isNotEmpty()) s.createDirectory(cleanFolder)
+                        val existing = s.list(cleanFolder).firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+                        val target = ProjectPaths.join(cleanFolder, existing?.name ?: cleanName)
+                        s.writeFrom(target, data)
+                        target
+                    } else {
+                        ProjectFiles.importFile(s, cleanFolder, cleanName, data)
+                    }
+                }
+            } ?: throw IOException("cannot read the file")
             if (cleanFolder.isNotEmpty()) expanded = expanded + cleanFolder
             afterTreeChange()
             message(Message.Imported, path)

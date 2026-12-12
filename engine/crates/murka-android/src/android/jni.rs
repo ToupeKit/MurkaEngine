@@ -260,7 +260,8 @@ unsafe fn open_player(
     unsafe {
         let manager = NonNull::new(AAssetManager_fromJava(env, asset_manager))
             .ok_or("create: AAssetManager_fromJava failed")?;
-        let global = jni!(env, NewGlobalRef, asset_manager);
+        // The local reference keeps the AssetManager alive during this call; the global
+        // one is taken only once the player exists, so no error or panic on the way leaks it.
         let assets = ApkAssets::new(manager);
         let device = DeviceInfo {
             model: string_at(env, device, 0),
@@ -341,6 +342,12 @@ unsafe fn open_player(
         let opened = vfs.and_then(|vfs| Host::open(vfs, config, output));
         match opened {
             Ok(mut host) => {
+                let global = jni!(env, NewGlobalRef, asset_manager);
+                if global.is_null() {
+                    // Out of memory (an exception is pending): without the reference the
+                    // Java AssetManager behind the VFS could be collected while it is read.
+                    return Err("create: NewGlobalRef failed".to_owned());
+                }
                 flush_log(&mut host, run_log.as_ref());
                 let audio = host
                     .take_mixer()
@@ -370,7 +377,6 @@ unsafe fn open_player(
                     log.borrow_mut().write("log", &e);
                     log.borrow_mut().write("error", &report.to_json());
                 }
-                jni!(env, DeleteGlobalRef, global);
                 Err(e)
             }
         }
@@ -780,7 +786,10 @@ extern "system" fn set_language(env: *mut JNIEnv, _class: jclass, code: jstring)
 /// an exported game took from its `game.index`, for the player's error screen). Any thread.
 extern "system" fn language(env: *mut JNIEnv, _class: jclass) -> jstring {
     // SAFETY: the JVM passes a valid env for the duration of the call.
-    unsafe { new_string(env, murka_i18n::lang().code()) }
+    unsafe {
+        let code = guard(env, "language", || Ok(murka_i18n::lang().code().to_owned()));
+        new_string(env, &code)
+    }
 }
 
 /// `exportClose(h)`: frees the handle (after `exportRun` returned); invalid afterwards.

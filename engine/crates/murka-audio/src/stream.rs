@@ -75,8 +75,10 @@ impl Drop for Worker {
 
 fn new_stream(data: Arc<EncodedSound>, looped: bool) -> (StreamSource, Job) {
     let channels = data.channels.clamp(1, 2);
-    let capacity =
-        ((f64::from(data.rate) * AHEAD_SECONDS) as usize * usize::from(channels)).max(1024);
+    // `load` refuses higher rates; the bound also keeps a hand-made `EncodedSound` from
+    // asking for gigabytes here.
+    let rate = data.rate.min(crate::decode::MAX_SAMPLE_RATE);
+    let capacity = ((f64::from(rate) * AHEAD_SECONDS) as usize * usize::from(channels)).max(1024);
     let (producer, consumer) = RingBuffer::new(capacity);
     let done = Arc::new(AtomicBool::new(false));
     let source = StreamSource {
@@ -109,14 +111,26 @@ fn run(rx: Receiver<Message>) {
         match message {
             Ok(Message::Start(mut job)) => {
                 // Fill the new buffer at once: the voice starts as soon as possible.
-                if fill(&mut job) {
+                if fill_guarded(&mut job) {
                     jobs.push(job);
                 }
             }
             Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        jobs.retain_mut(fill);
+        jobs.retain_mut(fill_guarded);
+    }
+}
+
+/// [`fill`], where a decoder panic on a malformed file ends that one stream (like a broken
+/// packet) instead of the worker thread, which every other playing music needs.
+fn fill_guarded(job: &mut Job) -> bool {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(job))) {
+        Ok(going) => going,
+        Err(_) => {
+            job.reader = None;
+            finish(job)
+        }
     }
 }
 

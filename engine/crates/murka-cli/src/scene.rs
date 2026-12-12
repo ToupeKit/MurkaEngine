@@ -151,7 +151,7 @@ fn edit_and_write(o: &SceneOptions, vfs: Rc<DirVfs>, op: &str) -> Result<String,
     match project.edit(&o.scene, &op) {
         Ok(result) => {
             for (path, text) in &result.files {
-                let file = o.dir.join(path);
+                let file = crate::project_file_for_write(&o.dir, path.as_str())?;
                 std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
             }
             Ok(result.to_json())

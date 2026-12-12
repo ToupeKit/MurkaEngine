@@ -7,12 +7,13 @@
 //! recorded on the nodes ([`ScriptSpec`]); the MurkaPL bindings create the instances.
 
 use murka_i18n::t;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::rc::Rc;
 
 pub use murka_lang::Severity;
+use murka_lang::ast::MAX_NESTING;
 use murka_lang::{Diagnostic, SourceId, SourceMap, render_diagnostics};
 
 use crate::classdb::{ClassKind, ClassRegistry, PropType};
@@ -21,6 +22,11 @@ use crate::node::NodeKind;
 use crate::tree::{NodeId, SceneTree, ScriptSpec};
 use crate::value::DataValue;
 use crate::vfs::{ResPath, Vfs};
+
+/// Most objects one instantiation may make, sub-scene instances included. Instances
+/// multiply (a scene with 20 instances of a scene with 20 instances of ...), so a few small
+/// hostile files could otherwise ask for billions of nodes.
+pub const MAX_SCENE_NODES: usize = 100_000;
 
 /// A parsed scene file and where its text is kept for diagnostics.
 #[derive(Debug)]
@@ -84,6 +90,10 @@ impl std::error::Error for SceneError {}
 pub struct SceneLibrary {
     sources: SourceMap,
     cache: HashMap<ResPath, Rc<LoadedScene>>,
+    /// The source of each file read so far: a file read again (after `scene.unload`, or a
+    /// broken file a game keeps trying) reuses it while its text is the same, so the map
+    /// does not grow with every read.
+    source_of: HashMap<ResPath, SourceId>,
 }
 
 impl SceneLibrary {
@@ -105,7 +115,19 @@ impl SceneLibrary {
             path: path.clone(),
             error,
         })?;
-        let source = self.sources.add(path.as_str(), text.clone());
+        let known = self
+            .source_of
+            .get(path)
+            .copied()
+            .filter(|&id| self.sources.get(id).is_some_and(|f| f.text == text));
+        let source = match known {
+            Some(id) => id,
+            None => {
+                let id = self.sources.add(path.as_str(), text.clone());
+                self.source_of.insert(path.clone(), id);
+                id
+            }
+        };
         let desc = parse_scene(source, &text).map_err(SceneError::Invalid)?;
         let loaded = Rc::new(LoadedScene {
             path: path.clone(),
@@ -171,6 +193,7 @@ pub fn instantiate(
         errors: Vec::new(),
         warnings: Vec::new(),
         created: Vec::new(),
+        depth: 0,
     };
     let root = b.node(&scene, &scene.desc.root);
     match root {
@@ -201,6 +224,9 @@ struct Builder<'a> {
     warnings: Vec<Diagnostic>,
     /// Every node made so far, to clean up after errors.
     created: Vec<NodeId>,
+    /// Blocks being built, counted across instances (each file alone is limited by its
+    /// parser; a chain of instances must not overflow the stack either).
+    depth: u32,
 }
 
 impl Builder<'_> {
@@ -269,8 +295,28 @@ impl Builder<'_> {
     }
 
     /// Builds one block (and its children). `Ok(None)` when the block had errors that
-    /// stop it from producing a node; errors are collected in `self.errors`.
+    /// stop it from producing a node; errors are collected in `self.errors`. Too deep or
+    /// too many nodes stop the whole instantiation (`Err`).
     fn node(
+        &mut self,
+        scene: &Rc<LoadedScene>,
+        desc: &NodeDesc,
+    ) -> Result<Option<NodeId>, SceneError> {
+        if self.depth >= MAX_NESTING {
+            self.error(
+                scene,
+                desc.pos.0,
+                t!(SceneMscnNestedTooDeep, limit = MAX_NESTING),
+            );
+            return Err(SceneError::Invalid(std::mem::take(&mut self.errors)));
+        }
+        self.depth += 1;
+        let made = self.node_inner(scene, desc);
+        self.depth -= 1;
+        made
+    }
+
+    fn node_inner(
         &mut self,
         scene: &Rc<LoadedScene>,
         desc: &NodeDesc,
@@ -301,6 +347,14 @@ impl Builder<'_> {
                     );
                     return Ok(None);
                 };
+                if self.created.len() >= MAX_SCENE_NODES {
+                    self.error(
+                        scene,
+                        at,
+                        t!(SceneLoadTooManyNodes, limit = MAX_SCENE_NODES),
+                    );
+                    return Err(SceneError::Invalid(std::mem::take(&mut self.errors)));
+                }
                 let id = self
                     .tree
                     .create(desc.name.clone(), kind)
@@ -329,12 +383,19 @@ impl Builder<'_> {
                 id
             }
         };
+        // The names among the children so far (an instance root already has its scene's
+        // children): a set, so a node with very many children is not O(n²).
+        let mut names: HashSet<String> = HashSet::new();
+        if !desc.children.is_empty() {
+            names.extend(
+                self.tree
+                    .children(id)
+                    .filter_map(|c| self.tree.get(c).map(|n| n.name().to_owned())),
+            );
+        }
         for child in &desc.children {
             if let Some(child_id) = self.node(scene, child)? {
-                let clash = self.tree.children(id).any(|c| {
-                    c != child_id && self.tree.get(c).is_some_and(|n| n.name() == child.name)
-                });
-                if clash {
+                if !names.insert(child.name.clone()) {
                     self.error(
                         scene,
                         child.pos.0,

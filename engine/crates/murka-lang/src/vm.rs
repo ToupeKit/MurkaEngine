@@ -1074,7 +1074,25 @@ impl<H> Vm<H> {
     /// written, to cut cycles (`[...]`) and very deep nesting (which would overflow the Rust
     /// stack).
     fn write_value(&self, out: &mut String, v: Value, quoted: bool, open: &mut Vec<GcRef>) {
+        self.write_capped(out, v, quoted, open, MAX_STRING_BYTES);
+    }
+
+    /// [`Vm::write_value`] that stops once `out` is longer than `cap` bytes. A list that holds
+    /// itself twice per level (`a = [a, a]` repeated) prints 2^depth items, so without the cap
+    /// `str()` or `print` would never return and could not be stopped by the script timeout.
+    /// A cut text is always longer than `cap`, so callers that check the string limit fail.
+    fn write_capped(
+        &self,
+        out: &mut String,
+        v: Value,
+        quoted: bool,
+        open: &mut Vec<GcRef>,
+        cap: usize,
+    ) {
         const MAX_DEPTH: usize = 64;
+        if out.len() > cap {
+            return;
+        }
         let r = match v {
             Value::Nil => return out.push_str("nil"),
             Value::Bool(b) => return out.push_str(if b { "true" } else { "false" }),
@@ -1083,8 +1101,8 @@ impl<H> Vm<H> {
             Value::Obj(r) => r,
         };
         match self.heap.get(r) {
-            Object::String(s) if quoted => write_quoted(out, s.as_str()),
-            Object::String(s) => out.push_str(s.as_str()),
+            Object::String(s) if quoted => write_quoted(out, s.as_str(), cap),
+            Object::String(s) => push_capped(out, s.as_str(), cap),
             Object::List(items) => {
                 if open.contains(&r) || open.len() >= MAX_DEPTH {
                     return out.push_str("[...]");
@@ -1092,10 +1110,13 @@ impl<H> Vm<H> {
                 open.push(r);
                 out.push('[');
                 for (i, &item) in items.iter().enumerate() {
+                    if out.len() > cap {
+                        break;
+                    }
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    self.write_value(out, item, true, open);
+                    self.write_capped(out, item, true, open, cap);
                 }
                 out.push(']');
                 open.pop();
@@ -1107,12 +1128,15 @@ impl<H> Vm<H> {
                 open.push(r);
                 out.push('{');
                 for (i, (k, val)) in m.iter().enumerate() {
+                    if out.len() > cap {
+                        break;
+                    }
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    self.write_value(out, k, true, open);
+                    self.write_capped(out, k, true, open, cap);
                     out.push_str(": ");
-                    self.write_value(out, val, true, open);
+                    self.write_capped(out, val, true, open, cap);
                 }
                 out.push('}');
                 open.pop();
@@ -2080,6 +2104,15 @@ impl<H> Vm<H> {
             // Safe point: every live value is on the stack, in a frame or in another root.
             if self.heap.gc_pending() {
                 self.collect_garbage();
+                // Collections follow allocated bytes, so this also catches straight-line code
+                // that never jumps back or calls but builds huge strings line after line
+                // (`t = big + "a"` repeated): the tick counter alone would not see it.
+                if self.deadline.is_some() {
+                    if let Err(raise) = self.check_deadline() {
+                        self.handle_raise(host, raise, entry_depth)?;
+                        continue;
+                    }
+                }
             }
             match self.step(host, entry_depth) {
                 Ok(None) => {}
@@ -3389,7 +3422,6 @@ impl<H> Vm<H> {
                 _ => {}
             }
         }
-        let name_text = self.as_str(name).unwrap_or("?").to_owned();
         if let Some(owner) = self.method_owner(object) {
             if let Some(method) = self.find_method(owner, name) {
                 let r = self.heap.alloc(Object::BoundMethod(BoundMethod {
@@ -3398,12 +3430,14 @@ impl<H> Vm<H> {
                 }));
                 return Ok(Value::Obj(r));
             }
+            let name_text = self.as_str(name).unwrap_or("?");
             if owner == MethodOwner::Map {
-                return Err(self.map_field_error(module, &name_text).into());
+                return Err(self.map_field_error(module, name_text).into());
             }
-            return Err(self.missing_builtin_method(owner, &name_text).into());
+            return Err(self.missing_builtin_method(owner, name_text).into());
         }
-        Ok(self.module_member(object, &name_text)?)
+        // Borrowed, not copied: `math.pi` and the like run here every time.
+        Ok(self.module_member(object, self.as_str(name).unwrap_or("?"))?)
     }
 
     /// True if `name` is an event of the host (`pressed`, `collision`): a class method of
@@ -3508,10 +3542,12 @@ impl<H> Vm<H> {
         name: Value,
         value: Value,
     ) -> Result<(), Raise> {
-        let name_text = self.as_str(name).unwrap_or("?").to_owned();
         let Some(r) = object.as_obj() else {
-            return Err(self.plain_field_error(object, &name_text).into());
+            let name_text = self.as_str(name).unwrap_or("?");
+            return Err(self.plain_field_error(object, name_text).into());
         };
+        // The name is read as text only for errors: copying it for every store to an
+        // instance field or an engine property would cost an allocation each time.
         match self.heap.get(r) {
             Object::Instance(inst) => {
                 let class = inst.class;
@@ -3529,7 +3565,7 @@ impl<H> Vm<H> {
                         }
                     }
                 }
-                Ok(self.set_instance_field(r, class, name, &name_text, value)?)
+                Ok(self.set_instance_field(r, class, name, value)?)
             }
             Object::Host(h) => {
                 let class = h.class;
@@ -3542,7 +3578,7 @@ impl<H> Vm<H> {
                     return Err(t!(
                         LangAssignMember,
                         kind = member_word(kind),
-                        name = name_text.as_str(),
+                        name = self.as_str(name).unwrap_or("?"),
                         target = self.describe(object)
                     )
                     .into());
@@ -3554,21 +3590,27 @@ impl<H> Vm<H> {
                 }
                 Err(self.missing_member(class, name, "property", true).into())
             }
-            Object::Map(_) => Err(self.map_field_error(module, &name_text).into()),
+            Object::Map(_) => Err(self
+                .map_field_error(module, self.as_str(name).unwrap_or("?"))
+                .into()),
             Object::BuiltinModule(m) => Err(t!(
                 LangAssignModuleReadOnly,
                 module = m.name.as_str(),
-                name = name_text.as_str()
+                name = self.as_str(name).unwrap_or("?")
             )
             .into()),
-            Object::Module(_) => Err(self.module_assign_error(r, &name_text).into()),
+            Object::Module(_) => Err(self
+                .module_assign_error(r, self.as_str(name).unwrap_or("?"))
+                .into()),
             Object::Class(c) => Err(t!(
                 LangAssignClassReadOnly,
                 class = c.name.as_str(),
-                name = name_text.as_str()
+                name = self.as_str(name).unwrap_or("?")
             )
             .into()),
-            _ => Err(self.plain_field_error(object, &name_text).into()),
+            _ => Err(self
+                .plain_field_error(object, self.as_str(name).unwrap_or("?"))
+                .into()),
         }
     }
 
@@ -3605,7 +3647,6 @@ impl<H> Vm<H> {
         instance: GcRef,
         class: GcRef,
         name: Value,
-        name_text: &str,
         value: Value,
     ) -> Result<(), String> {
         let c = self
@@ -3625,14 +3666,14 @@ impl<H> Vm<H> {
             return Err(t!(
                 LangAssignMember,
                 kind = member_word(kind),
-                name = name_text,
+                name = self.as_str(name).unwrap_or("?"),
                 target = c.name.as_str()
             ));
         };
         let value = match &c.fields[usize::from(slot)].lock {
-            Some(lock) => self
-                .check_lock(value, lock, c.module)
-                .map_err(|found| lock_error(&found, name_text, lock.name()))?,
+            Some(lock) => self.check_lock(value, lock, c.module).map_err(|found| {
+                lock_error(&found, self.as_str(name).unwrap_or("?"), lock.name())
+            })?,
             None => value,
         };
         if let Some(inst) = self.heap.instance_mut(instance) {
@@ -3722,15 +3763,16 @@ impl<H> Vm<H> {
             let name_text = self.as_str(name).unwrap_or("?");
             return Err(self.missing_builtin_method(owner, name_text).into());
         }
-        let name_text = self.as_str(name).unwrap_or("?").to_owned();
         let is_module = matches!(
             receiver.as_obj().map(|r| self.heap.get(r)),
             Some(Object::BuiltinModule(_))
         );
         if !is_module {
+            let name_text = self.as_str(name).unwrap_or("?").to_owned();
             return Err(self.method_not_found(host, receiver, &name_text));
         }
-        let member = self.module_member(receiver, &name_text)?;
+        // Borrowed, not copied: every `math.sin(a)` call runs here.
+        let member = self.module_member(receiver, self.as_str(name).unwrap_or("?"))?;
         self.fiber.stack[base] = member;
         self.call_value(host, argc)
     }
@@ -3852,10 +3894,14 @@ impl<H> Vm<H> {
             }
             Object::Map(_) => {
                 let (key, key_value) = self.heap.insert_key(index)?;
-                match self.heap.map_mut(r) {
-                    Some(m) => m.insert(key, key_value, value),
-                    None => Ok(()),
-                }
+                let Some(m) = self.heap.map_mut(r) else {
+                    return Ok(());
+                };
+                let before = m.byte_size();
+                m.insert(key, key_value, value)?;
+                let grown = m.byte_size().saturating_sub(before);
+                self.heap.note_growth(grown);
+                Ok(())
             }
             Object::String(_) => Err(t!(LangIndexStringImmutable)),
             _ => Err(t!(LangIndexCannotAssignType, ty = self.type_name(object))),
@@ -4146,9 +4192,26 @@ fn member_what(what: &str) -> String {
 }
 
 /// Writes a string in double quotes with escapes, as it appears inside lists and maps.
-fn write_quoted(out: &mut String, s: &str) {
+/// Appends `s`, but only up to just past `cap` bytes in all (see [`Vm::write_capped`]).
+fn push_capped(out: &mut String, s: &str, cap: usize) {
+    let room = (cap + 1).saturating_sub(out.len());
+    if s.len() <= room {
+        return out.push_str(s);
+    }
+    // Cut on a char boundary at or after `room`, so the text ends up longer than `cap`.
+    let mut end = room;
+    while !s.is_char_boundary(end) {
+        end += 1;
+    }
+    out.push_str(&s[..end]);
+}
+
+fn write_quoted(out: &mut String, s: &str, cap: usize) {
     out.push('"');
     for c in s.chars() {
+        if out.len() > cap {
+            return;
+        }
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
@@ -4226,6 +4289,85 @@ mod tests {
         let out = BufferSink::new();
         vm.set_output(Box::new(out.clone()));
         (vm, out)
+    }
+
+    /// No backward jump and no call, only big allocations: the timeout must still fire.
+    #[test]
+    fn timeout_stops_straight_line_code_that_allocates() {
+        let mut vm: Vm<()> = Vm::new(VmConfig {
+            script_timeout: Some(Duration::from_millis(100)),
+            ..VmConfig::default()
+        });
+        vm.set_output(Box::new(BufferSink::new()));
+        let src = format!("s = \"x\" * 4000000\n{}", "t = s + \"a\"\n".repeat(20_000));
+        let started = Instant::now();
+        match vm.run_source(&mut (), "m", &src) {
+            Err(MurkaError::Runtime(e)) => {
+                assert!(e.message.starts_with("script timeout"), "{}", e.message)
+            }
+            other => panic!("expected a timeout, got {other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    /// One allocation per round but megabytes of pushed items or map keys: the growth must
+    /// schedule collections, or the garbage piles up without bound.
+    #[test]
+    fn growing_containers_schedule_collections() {
+        for (name, body) in [
+            (
+                "list.push",
+                "var l = []\n for i in range(100000) do l.push(i) end",
+            ),
+            (
+                "list.insert",
+                "var l = []\n for i in range(100000) do l.insert(i, i) end",
+            ),
+            (
+                "map.set",
+                "var m = {}\n for i in range(30000) do m.set(i, i) end",
+            ),
+            (
+                "m[k] = v",
+                "var m = {}\n for i in range(30000) do m[i] = i end",
+            ),
+        ] {
+            let (mut vm, _) = vm();
+            let src = format!("for j in range(20) do\n {body}\nend");
+            vm.run_source(&mut (), "m", &src).unwrap();
+            let stats = vm.heap_stats();
+            assert!(stats.collections > 0, "{name}: {stats:?}");
+        }
+    }
+
+    /// `a = [a, a]` 64 times would print 2^64 items: the text must stop past the cap.
+    #[test]
+    fn display_of_a_shared_tree_stops_at_the_cap() {
+        let (mut vm, _) = vm();
+        let m = vm
+            .run_source(
+                &mut (),
+                "m",
+                "a = [\"кот\"]\nfor i in range(64) do\n a = [a, a]\nend\nb = [\"x\" * 5000]",
+            )
+            .unwrap();
+        for (name, quoted) in [("a", true), ("a", false), ("b", true)] {
+            let v = vm.module_var(m, name).unwrap();
+            let mut out = String::new();
+            vm.write_capped(&mut out, v, quoted, &mut Vec::new(), 1000);
+            assert!(
+                out.len() > 1000 && out.len() < 1100,
+                "{name}: {}",
+                out.len()
+            );
+        }
+        let s = vm.alloc_string("ыыы");
+        let mut out = String::new();
+        vm.write_capped(&mut out, s, false, &mut Vec::new(), 2);
+        assert_eq!(out, "ыы");
+        let mut out = String::new();
+        vm.write_capped(&mut out, s, false, &mut Vec::new(), 10);
+        assert_eq!(out, "ыыы");
     }
 
     #[test]

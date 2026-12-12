@@ -209,6 +209,7 @@ scene.load.fields_need_script = 'fields' needs a 'script' line on the same node
 scene.load.fields_no_script = 'fields' on a node without a script
 scene.load.duplicate_name = duplicate node name '{name}' under '{parent}'
 scene.load.instance_cycle = instance cycle: {chain}
+scene.load.too_many_nodes = the scene makes more than {limit} objects (sub-scene instances included)
 scene.load.cannot_read_scene = cannot read scene '{path}': {error}
 scene.load.scene_has_errors = scene '{path}' has errors
 scene.load.override_missing = override "{node}": no node at this path in '{path}' (kept in the file)

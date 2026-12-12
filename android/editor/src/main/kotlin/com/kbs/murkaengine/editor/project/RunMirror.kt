@@ -45,7 +45,8 @@ class RunMirror(val dir: File) {
                     if (same) {
                         kept++
                     } else {
-                        write(t, storage.read(e.path))
+                        // Streamed: a big sound or video must never sit in memory as a whole.
+                        copy(t, storage, e.path)
                         // The provider's time, so the next sync sees the file as unchanged.
                         if (e.lastModified > 0) t.setLastModified(e.lastModified)
                         copied++
@@ -69,6 +70,22 @@ class RunMirror(val dir: File) {
     private fun write(target: File, data: ByteArray) {
         val tmp = File(target.parentFile, ".${target.name}.mirror-tmp")
         FileOutputStream(tmp).use { it.write(data) }
+        replace(tmp, target)
+    }
+
+    /** Copies the project file [path] to [target] through a stream (never whole in memory). */
+    private suspend fun copy(target: File, storage: ProjectStorage, path: String) {
+        val tmp = File(target.parentFile, ".${target.name}.mirror-tmp")
+        try {
+            FileOutputStream(tmp).use { storage.readTo(path, it) }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+        replace(tmp, target)
+    }
+
+    private fun replace(tmp: File, target: File) {
         if (!tmp.renameTo(target)) {
             tmp.delete()
             throw IOException("cannot write ${target.name} in the run mirror")

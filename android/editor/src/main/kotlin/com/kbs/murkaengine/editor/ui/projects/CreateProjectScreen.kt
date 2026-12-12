@@ -146,6 +146,8 @@ fun CreateProjectScreen(app: EditorApplication, nav: Navigator) {
                 }
                 CreateResult.ProjectExists -> snackbar.showSnackbar(projectThere)
                 is CreateResult.Failed -> snackbar.showSnackbar(failed.format(r.message))
+                // Only zip imports answer this; a new project keeps existing files.
+                is CreateResult.FilesExist -> snackbar.showSnackbar(failed.format(r.paths.joinToString()))
             }
             creating = false
         }

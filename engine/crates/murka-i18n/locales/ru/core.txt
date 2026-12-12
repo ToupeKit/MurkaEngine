@@ -22,6 +22,8 @@ core.vfs.root_not_dir = '{path}' — не папка
 core.vfs.outside_project = '{path}' указывает за пределы папки проекта
 core.vfs.not_exist = '{path}' не существует
 core.vfs.not_dir = '{path}' — не папка
+core.vfs.not_file = '{path}' — не обычный файл
+core.vfs.too_large = '{path}' слишком большой ({mb} МБ, не больше {max} МБ)
 
 # Collision files (.mcol).
 core.mcol.picture_needs_res = для 'picture' нужен res("path") картинки, а указано: {found}
@@ -175,6 +177,7 @@ core.mproj.needs_text = '{path}': нужен текст, а указано: {fou
 core.mproj.int_range = '{path}': нужно от {min} до {max}, а указано: {found}
 core.mproj.needs_int = '{path}': нужно целое число, а указано: {found}
 core.mproj.float_min = '{path}': нужно не меньше {min}, а указано: {found}
+core.mproj.float_range_default = '{path}': нужно от {min} до {max}, а указано: {found}; используется {default}
 core.mproj.needs_number = '{path}': нужно число, а указано: {found}
 core.mproj.needs_bool = '{path}': нужно true или false, а указано: {found}
 core.mproj.needs_res = '{path}': нужен res("path"), а указано: {found}

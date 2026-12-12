@@ -181,7 +181,9 @@ impl<R: Read + Seek> ZipArchive<R> {
             )));
         }
         let method = entry.method;
-        let mut out = Vec::with_capacity(entry.size as usize);
+        // The listed size is only a hint until the data is read: reserve at most 16 MB up
+        // front, so a damaged entry claiming 4 GB cannot abort a 32-bit process.
+        let mut out = Vec::with_capacity((entry.size as usize).min(16 << 20));
         let raw = self.raw_reader(entry)?;
         match method {
             STORED => {

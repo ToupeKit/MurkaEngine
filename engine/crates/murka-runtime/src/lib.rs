@@ -73,13 +73,16 @@ impl Player {
     /// A GL context was made current on this thread (also after a lost context: the old
     /// renderer is dropped without touching GL and every texture is decoded again).
     pub fn surface_created(&mut self, gl: glow::Context) -> Result<(), RenderError> {
-        let renderer = Renderer::new(gl)?;
-        self.game.engine.world.device.gpu = renderer.gl_renderer();
-        if self.renderer.replace(renderer).is_some() {
+        // The old renderer's GL names died with its context: it goes even when the new
+        // one cannot be made, or `render` would keep using names of the lost context.
+        if self.renderer.take().is_some() {
             let problems = self.game.engine.world.requeue_textures();
             self.log
                 .extend(problems.into_iter().map(|p| format!("warning: {p}\n")));
         }
+        let renderer = Renderer::new(gl)?;
+        self.game.engine.world.device.gpu = renderer.gl_renderer();
+        self.renderer = Some(renderer);
         Ok(())
     }
 

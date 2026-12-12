@@ -32,13 +32,50 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0"
+        // The engine's ABIs only (CLAUDE.md). AndroidX brings x86/x86_64 libraries of its
+        // own; with them an x86 device (Chromebook, emulator with ARM translation) would
+        // install the x86 set, which has no libmurka.so, and the engine would be missing.
+        // Without them it installs the ARM set and runs it translated.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    // Release signing (pre-release audit, answer 104a). The key and its passwords never live
+    // in the repository: put these four lines in ~/.gradle/gradle.properties (outside the
+    // project) and keep the .jks file outside the project too:
+    //   murka.release.storeFile=/home/<you>/keys/murkaengine-release.jks
+    //   murka.release.storePassword=...
+    //   murka.release.keyAlias=murkaengine
+    //   murka.release.keyPassword=...
+    // Without them `assembleRelease` still works and produces an unsigned APK (never the
+    // debug key).
+    val releaseStore = providers.gradleProperty("murka.release.storeFile").orNull
+    signingConfigs {
+        if (releaseStore != null) {
+            create("release") {
+                storeFile = file(releaseStore)
+                storePassword = providers.gradleProperty("murka.release.storePassword").get()
+                keyAlias = providers.gradleProperty("murka.release.keyAlias").get()
+                keyPassword = providers.gradleProperty("murka.release.keyPassword").get()
+                // v3 as well as v2: lets a later key rotation keep updates working.
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
-            // Not shipped yet; R8 rules for Compose come with the first release build.
-            isMinifyEnabled = false
+            // R8 (answer 104a). libmurka.so reaches Kotlin only through NativeBridge, which
+            // player-core's consumer rules keep; Sora Editor reflects only on framework classes.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
+            // `-Pmurka.release.idSuffix=.r8test` installs a release build next to the editor
+            // (another package, own data) to test R8 on a phone without touching the editor.
+            providers.gradleProperty("murka.release.idSuffix").orNull?.let { applicationIdSuffix = it }
         }
     }
 

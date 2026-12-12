@@ -353,13 +353,7 @@ fn build(req: &ApkRequest, progress: &Progress, part: &Path) -> Result<ApkReport
     } = jar_sign::sign(&digests, prepared.signer.as_ref())?;
 
     // Pass 2: write.
-    let out = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(part)
-        .map_err(|e| ExportError::io(&part.display().to_string(), &e))?;
+    let out = apk::create_part(part)?;
     let mut zip = ZipWriter::new(BufWriter::new(out));
     let werr = |e: ZipError| apk::zip_write_error(e, files.len());
     zip.add_bytes(jar_sign::MANIFEST_NAME, true, NO_ALIGNMENT, &jar_manifest)
@@ -502,10 +496,13 @@ fn entry_digest<R: Read + std::io::Seek>(
     e: &ZipEntry,
 ) -> Result<[u8; 32], String> {
     let raw = zip.raw_reader(e).map_err(|err| err.to_string())?;
+    // One byte more than the listed size is enough to see a mismatch; a deflate bomb in a
+    // bundle from someone else must not make the check inflate gigabytes.
+    let limit = u64::from(e.size) + 1;
     let mut reader: Box<dyn Read + '_> = if e.method == STORED {
-        Box::new(raw)
+        Box::new(raw.take(limit))
     } else {
-        Box::new(flate2::read::DeflateDecoder::new(raw))
+        Box::new(flate2::read::DeflateDecoder::new(raw).take(limit))
     };
     let mut crc = crc32fast::Hasher::new();
     let mut sha = Sha256::new();

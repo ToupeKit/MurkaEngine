@@ -3,6 +3,7 @@ package com.kbs.murkaengine.player.core
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -46,6 +47,44 @@ class PlayerOptions(
 )
 
 /**
+ * The editor-run extras of the starting Intent ([PlayerActivity.EXTRA_EDITOR_RUN] and the
+ * others). They are only read when [trusted]: when no other app can start the activity, i.e.
+ * the editor's own non-exported declaration in its `:game` process. An exported game declares
+ * the activity as its exported launcher, so any app on the phone could start it with these
+ * extras: they would point the run log over the game's own files (its saves), move its saves
+ * or switch on editor-run behavior. There the extras are ignored and [NONE] is used.
+ */
+class RunExtras(
+    val editorRun: Boolean,
+    val projectDir: String?,
+    val saveDir: String?,
+    val logFile: String?,
+    val orientation: String?,
+    val physicsDebug: Boolean,
+    val language: String?,
+) {
+    companion object {
+        val NONE = RunExtras(false, null, null, null, null, false, null)
+
+        /** Reads the extras through [string] and [flag] only when [trusted]. */
+        fun read(trusted: Boolean, string: (String) -> String?, flag: (String) -> Boolean): RunExtras =
+            if (!trusted) {
+                NONE
+            } else {
+                RunExtras(
+                    editorRun = flag(PlayerActivity.EXTRA_EDITOR_RUN),
+                    projectDir = string(PlayerActivity.EXTRA_PROJECT_DIR),
+                    saveDir = string(PlayerActivity.EXTRA_SAVE_DIR),
+                    logFile = string(PlayerActivity.EXTRA_LOG_FILE),
+                    orientation = string(PlayerActivity.EXTRA_ORIENTATION),
+                    physicsDebug = flag(PlayerActivity.EXTRA_PHYSICS_DEBUG),
+                    language = string(PlayerActivity.EXTRA_LANGUAGE)?.takeIf { it.isNotEmpty() },
+                )
+            }
+    }
+}
+
+/**
  * Runs the game packed in the APK's `assets/game/` (docs/ARCHITECTURE.md §13).
  *
  * - Fullscreen and immersive, edge to edge and into display cutouts; the screen stays on.
@@ -72,7 +111,8 @@ class PlayerOptions(
  * [EXTRA_SAVE_DIR], [EXTRA_LOG_FILE], [EXTRA_ORIENTATION] and optionally
  * [EXTRA_PHYSICS_DEBUG] (collision outlines). A script error then shows the
  * error screen (message, place, hints, "Back to editor"), and the process ends with the
- * activity, so every run starts in a fresh process.
+ * activity, so every run starts in a fresh process. These extras are honored only where the
+ * activity is not exported ([RunExtras]); an exported game ignores every extra.
  */
 open class PlayerActivity : Activity() {
 
@@ -81,19 +121,26 @@ open class PlayerActivity : Activity() {
     private var root: FrameLayout? = null
     private var errorShown = false
     private var editorRun = false
+    private var extras = RunExtras.NONE
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         drawIntoCutouts()
+        val starter = intent
+        extras = RunExtras.read(
+            trusted = starter != null && !isExported(),
+            string = { starter?.getStringExtra(it) },
+            flag = { starter?.getBooleanExtra(it, false) ?: false },
+        )
         val options = options()
         editorRun = options.editorRun
         // The :game process loads its own libmurka.so: the engine's errors of an editor run
         // must be in the editor's language before the game compiles. Exported games have no
         // extra; their language comes from game.index (set by the engine on create).
-        intent?.getStringExtra(EXTRA_LANGUAGE)?.takeIf { it.isNotEmpty() }?.let { NativeBridge.setLanguage(it) }
+        extras.language?.let { NativeBridge.setLanguage(it) }
         // The editor knows the project's orientation: lock it before the first frame.
-        when (intent?.getStringExtra(EXTRA_ORIENTATION)) {
+        when (extras.orientation) {
             "landscape" -> applyOrientation(NativeBridge.ORIENTATION_LANDSCAPE)
             "portrait" -> applyOrientation(NativeBridge.ORIENTATION_PORTRAIT)
             "auto" -> applyOrientation(NativeBridge.ORIENTATION_AUTO)
@@ -155,8 +202,14 @@ open class PlayerActivity : Activity() {
         if (requestedOrientation != wanted) requestedOrientation = wanted
     }
 
-    /** The game could not be opened (a broken package): shows why instead of the game. */
+    /**
+     * The game could not be opened (a broken package) or the engine failed: shows why instead
+     * of the game. The text covers the game view, which stays attached so that onDestroy can
+     * still free the native player on its GL thread.
+     */
     fun showError(message: String) {
+        if (errorShown || isFinishing || isDestroyed) return
+        errorShown = true
         val text = TextView(this).apply {
             text = "The game cannot start:\n\n$message"
             setTextColor(Color.WHITE)
@@ -166,7 +219,13 @@ open class PlayerActivity : Activity() {
             val pad = (24 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
         }
-        setContentView(ScrollView(this).apply { addView(text) })
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(0x1d, 0x2b, 0x3a))
+            isFillViewport = true
+            addView(text)
+        }
+        root?.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            ?: setContentView(scroll)
     }
 
     /**
@@ -266,8 +325,24 @@ open class PlayerActivity : Activity() {
         back.requestFocus()
     }
 
+    /**
+     * Whether other apps may start this activity (an exported game's launcher). Unknown counts
+     * as exported, so the editor-run extras are never trusted by mistake.
+     */
+    private fun isExported(): Boolean = try {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getActivityInfo(componentName, PackageManager.ComponentInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getActivityInfo(componentName, 0)
+        }
+        info.exported
+    } catch (_: PackageManager.NameNotFoundException) {
+        true
+    }
+
     private fun options(): PlayerOptions {
-        val saves = intent?.getStringExtra(EXTRA_SAVE_DIR)?.let(::File) ?: File(filesDir, "saves")
+        val saves = extras.saveDir?.let(::File) ?: File(filesDir, "saves")
         val cpu = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             Build.SOC_MODEL.isNotBlank() && Build.SOC_MODEL != Build.UNKNOWN
         ) {
@@ -282,10 +357,10 @@ open class PlayerActivity : Activity() {
             device = arrayOf(Build.MODEL, Build.MANUFACTURER, Build.VERSION.RELEASE, cpu),
             ramMb = memory.totalMem / (1024 * 1024),
             dpi = physicalDpi(),
-            editorRun = intent?.getBooleanExtra(EXTRA_EDITOR_RUN, false) ?: false,
-            projectDir = intent?.getStringExtra(EXTRA_PROJECT_DIR),
-            logFile = intent?.getStringExtra(EXTRA_LOG_FILE),
-            physicsDebug = intent?.getBooleanExtra(EXTRA_PHYSICS_DEBUG, false) ?: false,
+            editorRun = extras.editorRun,
+            projectDir = extras.projectDir,
+            logFile = extras.logFile,
+            physicsDebug = extras.physicsDebug,
         )
     }
 
@@ -368,7 +443,7 @@ open class PlayerActivity : Activity() {
      * in it match.
      */
     private fun uiString(id: Int, vararg args: Any): String {
-        val tag = intent?.getStringExtra(EXTRA_LANGUAGE)?.takeIf { it.isNotEmpty() }
+        val tag = extras.language
             // The library may have failed to load (the error being shown): system language.
             ?: runCatching { NativeBridge.language() }.getOrNull()
         if (tag.isNullOrEmpty()) return getString(id, *args)

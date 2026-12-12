@@ -20,6 +20,12 @@ use symphonia::core::meta::MetadataOptions;
 /// `i16` is 1.7 MB; most effects are well under a second, most music loops are longer.
 pub const STREAM_THRESHOLD_SECONDS: f64 = 10.0;
 
+/// The highest sample rate a sound may have (studio formats stop at 384 kHz). A file's
+/// header can claim any `u32`: at 4 GHz the "10 s" decode limit, the music ring buffer
+/// (half a second of samples) and the resampling step per output frame would all be
+/// billions, so such a file is refused instead.
+pub const MAX_SAMPLE_RATE: u32 = 384_000;
+
 /// Why a file cannot be played.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecodeError {
@@ -126,6 +132,19 @@ pub fn load_with_threshold(
     extension: Option<&str>,
     threshold_seconds: f64,
 ) -> Result<Sound, DecodeError> {
+    // Sound files come from games of strangers; a decoder bug on a malformed file must be a
+    // load error, not the end of the game (or of the editor).
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        load_unguarded(bytes, extension, threshold_seconds)
+    }))
+    .unwrap_or_else(|_| Err(DecodeError::Broken("the decoder failed".to_owned())))
+}
+
+fn load_unguarded(
+    bytes: Vec<u8>,
+    extension: Option<&str>,
+    threshold_seconds: f64,
+) -> Result<Sound, DecodeError> {
     let bytes: Arc<[u8]> = Arc::from(bytes);
     let extension = extension.map(str::to_ascii_lowercase);
     let mut reader = Reader::open(Arc::clone(&bytes), extension.as_deref())?;
@@ -218,6 +237,11 @@ impl Reader {
             .sample_rate
             .filter(|&r| r > 0)
             .ok_or_else(|| DecodeError::Unsupported("unknown sample rate".to_owned()))?;
+        if rate > MAX_SAMPLE_RATE {
+            return Err(DecodeError::Unsupported(format!(
+                "sample rate {rate} Hz, at most {MAX_SAMPLE_RATE} Hz"
+            )));
+        }
         let source_channels = params.channels.as_ref().map_or(0, |c| c.count());
         let duration = track
             .num_frames

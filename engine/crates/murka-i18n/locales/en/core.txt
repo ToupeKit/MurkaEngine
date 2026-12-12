@@ -18,6 +18,8 @@ core.vfs.root_not_dir = '{path}' is not a directory
 core.vfs.outside_project = '{path}' points outside the project folder
 core.vfs.not_exist = '{path}' does not exist
 core.vfs.not_dir = '{path}' is not a directory
+core.vfs.not_file = '{path}' is not a regular file
+core.vfs.too_large = '{path}' is too large ({mb} MB, at most {max} MB)
 
 # Collision files (.mcol). shape, n: the shape's number (counted from 1); word: polygon, rect,
 # circle or capsule; found: what the file has there (a value or a type name); lines starting
@@ -172,6 +174,7 @@ core.mproj.needs_text = '{path}' needs a text, found {found}
 core.mproj.int_range = '{path}' must be between {min} and {max}, found {found}
 core.mproj.needs_int = '{path}' needs a whole number, found {found}
 core.mproj.float_min = '{path}' must be at least {min}, found {found}
+core.mproj.float_range_default = '{path}' must be between {min} and {max}, found {found}; {default} is used
 core.mproj.needs_number = '{path}' needs a number, found {found}
 core.mproj.needs_bool = '{path}' needs true or false, found {found}
 core.mproj.needs_res = '{path}' needs res("path"), found {found}

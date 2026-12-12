@@ -24,7 +24,13 @@ class EditorApplication : Application() {
         // The engine's errors and hints in the same language (also in the :game process,
         // where PlayerActivity sets it again from the run's extra).
         EngineBridge.setLanguage(AppLocale.code)
+        // Only in the editor's own process (not ":game"): after an update that adds a launcher
+        // icon, keep exactly the one the user chose (SettingsRepository.syncIcon).
+        if (!isGameProcess()) appScope.launch(Dispatchers.IO) { settings.syncIcon() }
     }
+
+    private fun isGameProcess(): Boolean =
+        android.os.Build.VERSION.SDK_INT >= 28 && getProcessName().endsWith(":game")
 
     val projects: ProjectRepository by lazy { ProjectRepository(this) }
     val settings: SettingsRepository by lazy { SettingsRepository(this) }

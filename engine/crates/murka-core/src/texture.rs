@@ -221,6 +221,23 @@ pub fn downscale(image: &Image, new_w: u32, new_h: u32) -> Image {
     }
 }
 
+/// An empty buffer for `len` bytes. A picture within the caps still needs up to 200 MB,
+/// which a 32-bit process (armeabi-v7a) may not find in one piece: that must be an error
+/// for this picture, not an abort of the whole process.
+fn reserved(len: usize) -> Result<Vec<u8>, String> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)
+        .map_err(|_| t!(CorePictureTooLarge))?;
+    Ok(v)
+}
+
+/// [`reserved`], filled with `len` zeros.
+fn zeroed(len: usize) -> Result<Vec<u8>, String> {
+    let mut v = reserved(len)?;
+    v.resize(len, 0);
+    Ok(v)
+}
+
 fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     // Palettes and gray become RGB(A), 16-bit channels become 8-bit.
@@ -233,11 +250,11 @@ fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     let size = reader
         .output_buffer_size()
         .ok_or_else(|| t!(CorePictureTooLarge))?;
-    let mut buf = vec![0; size];
+    let mut buf = zeroed(size)?;
     let frame = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
     let (width, height) = (frame.width, frame.height);
     let pixel_count = (width as usize) * (height as usize);
-    let mut pixels = Vec::with_capacity(pixel_count * 4);
+    let mut pixels = reserved(pixel_count * 4)?;
     for row in buf.chunks(frame.line_size).take(height as usize) {
         match frame.color_type {
             png::ColorType::Rgba => pixels.extend_from_slice(&row[..width as usize * 4]),
@@ -297,7 +314,7 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Image, String> {
         return Err(t!(CorePictureIncomplete));
     }
     // JPEG has no transparency: every alpha is 255, nothing to premultiply.
-    let mut pixels = Vec::with_capacity(pixel_count * 4);
+    let mut pixels = reserved(pixel_count * 4)?;
     for p in rgb.chunks_exact(3) {
         pixels.extend_from_slice(&[p[0], p[1], p[2], 255]);
     }

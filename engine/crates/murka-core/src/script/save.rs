@@ -217,6 +217,39 @@ mod tests {
     }
 
     #[test]
+    fn odd_keys_and_extreme_values_read_back() {
+        // A value the game could save must never make the next start see a damaged file
+        // (that would move every save aside).
+        let dir = std::env::temp_dir().join(format!("murka-save-odd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = SaveStore::new(Some(dir.clone()));
+        let values = [
+            ("", DataValue::Int(i64::MIN)),
+            ("end", DataValue::Int(i64::MAX)),
+            ("a\nb\t\"c\"\\\0\u{7}\u{2028}", DataValue::Float(-0.0)),
+            ("ключ.1", DataValue::Float(f64::MAX)),
+            ("tiny", DataValue::Float(f64::MIN_POSITIVE / 2.0)),
+            (
+                "map",
+                DataValue::Map(vec![
+                    ("".into(), DataValue::Str("\u{0}\r".into())),
+                    ("nil".into(), DataValue::Nil),
+                ]),
+            ),
+        ];
+        for (k, v) in &values {
+            s.set(k, v.clone());
+        }
+        s.flush().unwrap();
+        let mut again = SaveStore::new(Some(dir.clone()));
+        for (k, v) in &values {
+            assert_eq!(again.get(k).as_ref(), Some(v), "{k:?}");
+        }
+        assert!(again.load_error.is_none(), "{:?}", again.load_error);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn damaged_file_is_kept_before_the_first_write() {
         let dir = std::env::temp_dir().join(format!("murka-save-backup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

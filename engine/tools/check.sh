@@ -2,7 +2,7 @@
 # Milestone gate (docs/ARCHITECTURE.md §15): formatting, lints, tests and cross builds for both
 # Android ABIs. Every milestone must pass it.
 #
-# Needs: rustup targets aarch64-linux-android and armv7-linux-androideabi, cargo-ndk, and an
+# Needs: rustup targets aarch64-linux-android and armv7-linux-androideabi, cargo-ndk, cargo-deny, and an
 # NDK (ANDROID_NDK_HOME, defaulting to NDK 27.2 under ~/Android/Sdk).
 #
 #   tools/check.sh                 the gate (fast: no Gradle)
@@ -48,19 +48,27 @@ if [ ! -d "$ANDROID_NDK_HOME" ]; then
     echo "error: NDK not found at $ANDROID_NDK_HOME (set ANDROID_NDK_HOME)" >&2
     exit 1
 fi
+if ! cargo deny --version >/dev/null 2>&1; then
+    echo "error: cargo-deny not found; install it with: sudo pacman -S cargo-deny" >&2
+    exit 1
+fi
+
+# Licenses, sources and RustSec advisories of every dependency (deny.toml; docs/audit-1.0.md).
+step "cargo deny check"
+cargo deny --locked check
 
 step "cargo fmt --check"
 cargo fmt --all --check
 
 step "cargo clippy (desktop)"
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
 
 step "cargo test (desktop)"
-cargo test --workspace
+cargo test --locked --workspace
 
 if [ "$strict" = 1 ]; then
     step "message catalogue complete (murka-i18n --features strict)"
-    cargo test -p murka-i18n --features strict
+    cargo test --locked -p murka-i18n --features strict
 fi
 
 # Exported games carry assets/NOTICES.txt (docs/export.md §15): every third-party crate linked
@@ -88,7 +96,7 @@ fi
 # murka-cli is the desktop runner (winit/glutin/cpal later); it is never built for Android.
 step "cargo build (arm64-v8a, armeabi-v7a)"
 cargo ndk --platform "$ANDROID_API" -t arm64-v8a -t armeabi-v7a \
-    build --workspace --exclude murka-cli
+    build --locked --workspace --exclude murka-cli
 
 if [ "$android_apk" = 1 ]; then
     step "gradle :player:assembleDebug"

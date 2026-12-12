@@ -171,26 +171,53 @@ pub fn render_diagnostics(diagnostics: &[Diagnostic], sources: &SourceMap) -> St
     diagnostics.iter().map(|d| d.render(sources)).collect()
 }
 
-/// Appends the source line and a caret underline, if the source is available.
+/// Longest part of a source line a snippet shows. A file may be one huge line (a minified
+/// or hostile project); copying all of it twice for each of up to [`MAX_ERRORS`] errors
+/// could take gigabytes.
+const MAX_SNIPPET_CHARS: usize = 200;
+
+/// Appends the source line and a caret underline, if the source is available. A long line
+/// is cut to a window around the column, marked with `...`.
 fn write_snippet(out: &mut String, sources: &SourceMap, loc: SourceLoc, len: u32) {
     let Some(text) = sources.get(loc.source).and_then(|f| f.line_text(loc.line)) else {
         return;
     };
     let number = loc.line.to_string();
     let width = number.len().max(4) + 1;
-    let _ = writeln!(out, "{number:>width$} | {text}");
+    // Columns are 1-based character positions; the column after the last char is valid.
+    let col = usize::try_from(loc.col).unwrap_or(usize::MAX).max(1);
+    let total = text.chars().count();
+    let (first, end) = if total > MAX_SNIPPET_CHARS {
+        let first = (col - 1)
+            .saturating_sub(MAX_SNIPPET_CHARS / 2)
+            .min(total - MAX_SNIPPET_CHARS);
+        (first, first + MAX_SNIPPET_CHARS)
+    } else {
+        (0, total)
+    };
+    let byte_at = |chars: usize| {
+        text.char_indices()
+            .nth(chars)
+            .map_or(text.len(), |(b, _)| b)
+    };
+    let (lead, trail) = (
+        if first > 0 { "..." } else { "" },
+        if end < total { "..." } else { "" },
+    );
+    let shown = &text[byte_at(first)..byte_at(end)];
+    let _ = writeln!(out, "{number:>width$} | {lead}{shown}{trail}");
     // Keep tabs in the padding so the carets line up under tab-indented code.
-    let mut pad = String::new();
-    let mut line_chars = 0u32;
-    for (i, c) in text.chars().enumerate() {
-        line_chars += 1;
-        if (i as u64) + 1 < u64::from(loc.col) {
+    let mut pad = " ".repeat(lead.len());
+    for (i, c) in shown.chars().enumerate() {
+        if first + i + 1 < col {
             pad.push(if c == '\t' { '\t' } else { ' ' });
         }
     }
-    let available = (line_chars + 1).saturating_sub(loc.col).max(1);
-    let carets = len.clamp(1, available);
-    let carets = "^".repeat(usize::try_from(carets).unwrap_or(1));
+    let available = (end + 1).saturating_sub(col).max(1);
+    let carets = usize::try_from(len)
+        .unwrap_or(usize::MAX)
+        .clamp(1, available);
+    let carets = "^".repeat(carets);
     let _ = writeln!(out, "{:width$} | {pad}{carets}", "");
 }
 
@@ -341,6 +368,42 @@ mod tests {
         let d = Diagnostic::error(id, Span::new(1, 2, 3, 1), "boom");
         let text = d.render(&sources);
         assert!(text.ends_with("     | \t^^^^^\n"), "{text:?}");
+    }
+
+    /// A one-line file of megabytes: each snippet shows a window, not the whole line.
+    #[test]
+    fn long_lines_are_cut_to_a_window_around_the_column() {
+        let mut sources = SourceMap::new();
+        let line = format!("{}é bad {}", "a".repeat(1_000_000), "b".repeat(1_000_000));
+        let id = sources.add("t.murka", &line);
+        let d = Diagnostic::error(id, Span::new(1, 1_000_003, 1, 1_000_006), "boom");
+        let text = d.render(&sources);
+        assert!(text.len() < 1000, "{}", text.len());
+        let lines: Vec<&str> = text.lines().collect();
+        let src = lines[1].split_once(" | ").unwrap().1;
+        let carets = lines[2].split_once(" | ").unwrap().1;
+        assert!(src.starts_with("...a") && src.ends_with("b..."), "{src}");
+        // The carets stand under `bad`, counted in characters.
+        let at = carets.chars().position(|c| c == '^').unwrap();
+        let under: String = src.chars().skip(at).take(3).collect();
+        assert_eq!(under, "bad");
+        assert!(carets.ends_with("^^^"));
+        // Near the start and at the end of the line.
+        let d = Diagnostic::error(id, Span::new(1, 1, 1, 2), "boom");
+        let text = d.render(&sources);
+        assert!(
+            text.contains("    1 | aaa") && text.contains("     | ^\n"),
+            "{text}"
+        );
+        let end = line.chars().count() as u32 + 1;
+        let d = Diagnostic::error(id, Span::new(1, end, 1, end + 1), "boom");
+        let text = d.render(&sources);
+        assert!(text.len() < 1000, "{}", text.len());
+        let lines: Vec<&str> = text.lines().collect();
+        let src = lines[1].split_once(" | ").unwrap().1;
+        let carets = lines[2].split_once(" | ").unwrap().1;
+        assert!(src.starts_with("...b") && src.ends_with('b'), "{src}");
+        assert_eq!(carets.chars().count(), src.chars().count() + 1);
     }
 
     #[test]

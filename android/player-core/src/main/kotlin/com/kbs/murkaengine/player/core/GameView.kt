@@ -81,7 +81,7 @@ class GameView(
         }
         queueEvent {
             if (handle != 0L) {
-                for (n in 0 until count) NativeBridge.touch(handle, phase, ids[n], xs[n], ys[n])
+                native("touch") { for (n in 0 until count) NativeBridge.touch(handle, phase, ids[n], xs[n], ys[n]) }
             }
         }
         return true
@@ -91,7 +91,7 @@ class GameView(
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (!isGameKey(keyCode)) return super.onKeyDown(keyCode, event)
         if (event.repeatCount == 0) {
-            queueEvent { if (handle != 0L) NativeBridge.key(handle, keyCode) }
+            queueEvent { if (handle != 0L) native("key") { NativeBridge.key(handle, keyCode) } }
         }
         return true
     }
@@ -139,32 +139,65 @@ class GameView(
                     )
                 }
             } catch (e: RuntimeException) {
-                Log.e(TAG, "the game cannot start", e)
-                stopped = true
-                val message = e.message ?: e.toString()
-                activity.runOnUiThread {
-                    if (options.editorRun) activity.showErrorScreen(null, message) else activity.showError(message)
-                }
+                fail("the game cannot start", e)
+                return
+            } catch (e: LinkageError) {
+                // libmurka.so cannot be loaded (a broken package): say so instead of crashing.
+                fail("the engine library cannot be loaded", e)
                 return
             }
-            val wanted = NativeBridge.orientation(handle)
-            activity.runOnUiThread { activity.applyOrientation(wanted) }
+            native("orientation") {
+                val wanted = NativeBridge.orientation(handle)
+                activity.runOnUiThread { activity.applyOrientation(wanted) }
+            }
         }
-        if (handle != 0L) NativeBridge.surfaceCreated(handle)
+        if (handle != 0L) native("surfaceCreated") { NativeBridge.surfaceCreated(handle) }
+    }
+
+    /**
+     * The game cannot go on (GL thread): it stops for good and the activity shows [e]'s message.
+     * The native player stays until [destroyGame] frees it.
+     */
+    private fun fail(what: String, e: Throwable) {
+        Log.e(TAG, what, e)
+        stopped = true
+        val message = e.message ?: e.toString()
+        activity.runOnUiThread {
+            if (options.editorRun) activity.showErrorScreen(null, message) else activity.showError(message)
+        }
+    }
+
+    /**
+     * Runs a native call of a running game (GL thread). An error from libmurka.so (a Rust
+     * panic arrives as [RuntimeException]) stops the game with its message on the screen
+     * instead of an uncaught exception that would kill the whole process.
+     */
+    private inline fun native(what: String, call: () -> Unit) {
+        if (stopped) return
+        try {
+            call()
+        } catch (e: RuntimeException) {
+            fail("NativeBridge.$what failed", e)
+        }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         appliedFrameRate = -1 // the frame rate hint belongs to the (possibly new) Surface
-        if (handle != 0L) NativeBridge.surfaceChanged(handle, width, height)
+        if (handle != 0L) native("surfaceChanged") { NativeBridge.surfaceChanged(handle, width, height) }
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        if (handle == 0L) {
-            // No game (it failed to open): GLSurfaceView swaps anyway, so show black.
+        if (handle == 0L || stopped) {
+            // No game (it failed to open or stopped on an engine error): GLSurfaceView swaps
+            // anyway, so show black (the error screen covers it).
             GLES30.glClearColor(0f, 0f, 0f, 1f)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
             return
         }
+        native("drawFrame") { frame() }
+    }
+
+    private fun frame() {
         when (NativeBridge.drawFrame(handle)) {
             NativeBridge.FRAME_EXIT -> if (!exitPosted) {
                 exitPosted = true
@@ -204,20 +237,20 @@ class GameView(
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         // Runs on the GL thread before GLSurfaceView releases the EGL surface.
-        queueEvent { if (handle != 0L) NativeBridge.surfaceDestroyed(handle) }
+        queueEvent { if (handle != 0L) native("surfaceDestroyed") { NativeBridge.surfaceDestroyed(handle) } }
         super.surfaceDestroyed(holder)
     }
 
     /** Activity.onPause: game time stops and saves are written, then the GL thread pauses. */
     fun pauseGame() {
-        queueEvent { if (handle != 0L) NativeBridge.pause(handle) }
+        queueEvent { if (handle != 0L) native("pause") { NativeBridge.pause(handle) } }
         onPause()
     }
 
     /** Activity.onResume. */
     fun resumeGame() {
         onResume()
-        queueEvent { if (handle != 0L) NativeBridge.resume(handle) }
+        queueEvent { if (handle != 0L) native("resume") { NativeBridge.resume(handle) } }
     }
 
     /**
@@ -227,7 +260,8 @@ class GameView(
      */
     fun backPressed() {
         queueEvent {
-            val handled = handle != 0L && NativeBridge.back(handle)
+            var handled = false
+            if (handle != 0L) native("back") { handled = NativeBridge.back(handle) }
             if (!handled) activity.runOnUiThread { activity.finish() }
         }
     }
@@ -243,6 +277,9 @@ class GameView(
             if (handle != 0L) {
                 try {
                     NativeBridge.destroy(handle)
+                } catch (e: RuntimeException) {
+                    // Freed or not, the handle is never used again; the activity is going.
+                    Log.e(TAG, "NativeBridge.destroy failed", e)
                 } finally {
                     handle = 0L
                 }

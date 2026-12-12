@@ -149,6 +149,35 @@ object ProjectZip {
         return Plan(planned, total, name, keys)
     }
 
+    /**
+     * Copies the picked zip into the editor's cache, at most [room] bytes: a file bigger than
+     * the room left on the phone fails with [ImportProblem.NoRoom] instead of filling the disk.
+     */
+    fun copyLimited(input: InputStream, out: OutputStream, room: Long): Long {
+        val buf = ByteArray(1 shl 16)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) return total
+            total += n
+            if (total > room) throw ImportProblem.NoRoom(total, room.coerceAtLeast(0))
+            out.write(buf, 0, n)
+        }
+    }
+
+    /**
+     * Planned files that already exist in [storage], a folder the user picked that holds other
+     * files ([existingTop]: the names directly in it). An import never overwrites them.
+     */
+    suspend fun conflicts(plan: Plan, storage: ProjectStorage, existingTop: Set<String>): List<String> {
+        val result = ArrayList<String>()
+        for (f in plan.files) {
+            if (f.path.substringBefore('/') !in existingTop) continue
+            if (storage.stat(f.path) != null) result += f.path
+        }
+        return result
+    }
+
     /** Reads at most [declared] bytes; more data means a lying zip ([ImportProblem.Inflates]). */
     fun limited(input: InputStream, declared: Long, name: String): InputStream = object : FilterInputStream(input) {
         private var count = 0L

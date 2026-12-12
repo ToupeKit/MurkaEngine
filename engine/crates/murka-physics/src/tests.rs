@@ -579,3 +579,64 @@ fn push_out_works_for_circles_and_capsules_both_ways() {
         );
     }
 }
+
+// Audit A4: a body handle of another world is not valid in this one (Box2D's body ids name
+// only the world's slot, so they must not reach another world's bodies).
+#[test]
+fn a_handle_of_another_world_is_not_valid() {
+    let mut a = world();
+    let mut b = world();
+    let in_a = body(&mut a, BodyKind::Dynamic, [0.0, 0.0], 1);
+    let in_b = body(&mut b, BodyKind::Dynamic, [0.0, 0.0], 2);
+    assert!(a.is_valid(in_a) && b.is_valid(in_b));
+    assert!(!b.is_valid(in_a));
+    assert!(!a.is_valid(in_b));
+    assert_eq!(b.transform(in_a), None);
+    b.set_velocity(in_a, [100.0, 0.0]);
+    b.destroy_body(in_a);
+    assert!(a.is_valid(in_a));
+    assert_eq!(a.velocity(in_a), Some([0.0, 0.0]));
+    // A dropped world's slot is reused by the next one: its old handles stay invalid.
+    drop(a);
+    let mut c = world();
+    let in_c = body(&mut c, BodyKind::Dynamic, [0.0, 0.0], 3);
+    if in_c.0.world0 == in_a.0.world0 {
+        // Same slot and the same body index and generation: only the world check differs.
+        assert!(c.is_valid(in_c));
+    }
+    assert!(!b.is_valid(in_c));
+}
+
+// Audit A4: extreme `pixelsPerMeter` and materials stay finite inside Box2D (release builds
+// have no Box2D asserts to stop NaN or infinity).
+#[test]
+fn extreme_scales_and_materials_stay_finite() {
+    for ppm in [f64::MIN_POSITIVE, 1.0e-300, 1.0e300, f64::MAX] {
+        let mut w = PhysicsWorld::new(WorldSettings {
+            pixels_per_meter: ppm,
+            gravity: [0.0, -1.0e7],
+        })
+        .unwrap();
+        let floor = body(&mut w, BodyKind::Static, [0.0, -1.0e7], 1);
+        w.add_shape(floor, &boxed([1.0e7, 1.0e7]));
+        let b = body(&mut w, BodyKind::Dynamic, [1.0e7, 1.0e7], 2);
+        let mut s = boxed([1.0e7, 1.0]);
+        s.density = 1.0e300;
+        s.friction = 1.0e300;
+        s.restitution = f64::MAX;
+        assert!(w.add_shape(b, &s));
+        w.set_material(b, 1.0e300, 1.0e300);
+        w.set_velocity(b, [1.0e300, -1.0e300]);
+        for _ in 0..30 {
+            w.step(DT);
+        }
+        let (p, r) = w.transform(b).unwrap();
+        let v = w.velocity(b).unwrap();
+        assert!(
+            p.iter().chain(&v).all(|x| x.is_finite()) && r.is_finite(),
+            "ppm {ppm}: {p:?} {r} {v:?}"
+        );
+        let (f, e) = w.material(b).unwrap();
+        assert!(f.is_finite() && e.is_finite());
+    }
+}

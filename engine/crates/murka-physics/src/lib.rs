@@ -37,6 +37,18 @@ pub const LINEAR_SLOP: f64 = 0.005;
 /// asserts reject non-finite and absurd values.
 const MAX_COORD: f64 = 1.0e7;
 
+/// The range of [`WorldSettings::pixels_per_meter`] that keeps every value Box2D computes
+/// finite in `f32`. Release builds compile Box2D's asserts out, so a scale such as
+/// `f64::MIN_POSITIVE` (which `project.mproj` accepts) would send infinite positions, and a
+/// huge one zero-size shapes (NaN masses), silently into the solver. Box2D is tuned for
+/// objects of 0.1–10 m, far inside this range.
+const MIN_PIXELS_PER_METER: f64 = 0.1;
+const MAX_PIXELS_PER_METER: f64 = 1.0e5;
+
+/// The largest density, friction and restitution passed to Box2D: an `f32` of a huge `f64`
+/// is infinite, and an infinite mass or friction turns contacts into NaN.
+const MAX_MATERIAL: f64 = 1.0e4;
+
 /// Box2D `safetyFactor` of dynamic bodies (the default is 0.5). Contacts start only within
 /// the speculative distance and continuous collision only runs when a body moves further
 /// than `safetyFactor` times its smallest extent in one step, so a landing body sank up to
@@ -330,7 +342,9 @@ impl PhysicsWorld {
     pub fn new(settings: WorldSettings) -> Result<PhysicsWorld, PhysicsError> {
         install_assert_handler();
         let ppm = if settings.pixels_per_meter.is_finite() && settings.pixels_per_meter > 0.0 {
-            settings.pixels_per_meter
+            settings
+                .pixels_per_meter
+                .clamp(MIN_PIXELS_PER_METER, MAX_PIXELS_PER_METER)
         } else {
             100.0
         };
@@ -518,8 +532,13 @@ impl PhysicsWorld {
     }
 
     pub fn is_valid(&self, body: Body) -> bool {
-        // SAFETY: validity check of an id by value; never dereferences anything.
-        body.0.index1 != 0 && unsafe { ffi::b2Body_IsValid(body.0) }
+        // A body id does not name its world's generation, only the slot: a handle of another
+        // (or an earlier, dropped) world must not reach a body of this one, nor a world that
+        // another thread owns.
+        body.0.index1 != 0
+            && i32::from(body.0.world0) + 1 == i32::from(self.id.index1)
+            // SAFETY: validity check of an id by value; never dereferences anything.
+            && unsafe { ffi::b2Body_IsValid(body.0) }
     }
 
     pub fn set_kind(&mut self, body: Body, kind: BodyKind) {
@@ -625,9 +644,9 @@ impl PhysicsWorld {
         };
         // SAFETY: returns a plain struct of defaults.
         let mut def = unsafe { ffi::b2DefaultShapeDef() };
-        def.density = positive_or(settings.density, 1.0) as f32;
-        def.material.friction = positive_or(settings.friction, 0.0) as f32;
-        def.material.restitution = positive_or(settings.restitution, 0.0) as f32;
+        def.density = material(settings.density, 1.0);
+        def.material.friction = material(settings.friction, 0.0);
+        def.material.restitution = material(settings.restitution, 0.0);
         def.isSensor = settings.sensor;
         def.enableSensorEvents = true;
         def.enableContactEvents = true;
@@ -763,8 +782,8 @@ impl PhysicsWorld {
     /// Changes the friction and bounciness (restitution) of every shape of a body; its
     /// contacts keep going (no new begin events).
     pub fn set_material(&mut self, body: Body, friction: f64, restitution: f64) {
-        let friction = positive_or(friction, 0.0) as f32;
-        let restitution = positive_or(restitution, 0.0) as f32;
+        let friction = material(friction, 0.0);
+        let restitution = material(restitution, 0.0);
         for shape in self.shapes(body) {
             // SAFETY: the shape id came from the valid body just now.
             unsafe {
@@ -1055,6 +1074,12 @@ fn positive_or(v: f64, default: f64) -> f64 {
     } else {
         default
     }
+}
+
+/// A density, friction or restitution for Box2D: finite, not negative, at most
+/// [`MAX_MATERIAL`].
+fn material(v: f64, default: f64) -> f32 {
+    positive_or(v, default).min(MAX_MATERIAL) as f32
 }
 
 fn gravity_scale(v: f64) -> f32 {

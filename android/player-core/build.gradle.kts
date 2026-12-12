@@ -83,7 +83,8 @@ abstract class CargoNdkBuild : DefaultTask() {
         val cargoBin = File(home, ".cargo/bin")
         val args = mutableListOf("ndk", "--platform", platform.get().toString())
         abis.get().forEach { args += listOf("-t", it) }
-        args += listOf("-o", out.absolutePath, "build", "-p", "murka-android")
+        // --locked: build exactly the reviewed Cargo.lock, never resolve new versions silently.
+        args += listOf("-o", out.absolutePath, "build", "--locked", "-p", "murka-android")
         if (release.get()) args += "--release"
         exec.exec {
             workingDir = workspace.get().asFile

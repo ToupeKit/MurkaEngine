@@ -183,6 +183,7 @@ scene.load.fields_need_script = 'fields' потребує рядок 'script' у
 scene.load.fields_no_script = 'fields' у вузлі без скрипта
 scene.load.duplicate_name = повторювана назва вузла '{name}' у '{parent}'
 scene.load.instance_cycle = цикл екземплярів: {chain}
+scene.load.too_many_nodes = сцена створює понад {limit} об'єктів (разом з екземплярами інших сцен)
 scene.load.cannot_read_scene = не вдається прочитати сцену '{path}': {error}
 scene.load.scene_has_errors = у сцені '{path}' є помилки
 scene.load.override_missing = перевизначення "{node}": у '{path}' немає вузла за цим шляхом (залишено у файлі)

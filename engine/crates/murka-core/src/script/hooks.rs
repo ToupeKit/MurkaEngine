@@ -634,6 +634,29 @@ impl ScriptHooks {
                 }
             }
         }
+        // Two-name class handlers are rare, and this runs for every new contact: walk the
+        // tree (a fresh list of every object) only when an object's class has one. Answers
+        // are kept per class for this contact only.
+        let mut has_pair: HashMap<murka_lang::GcRef, bool> = HashMap::new();
+        let mut class_has_pair = |vm: &Vm<World>, class: Value| -> bool {
+            let Some(key) = class.as_obj() else {
+                return false;
+            };
+            *has_pair.entry(key).or_insert_with(|| {
+                vm.class_handlers(class)
+                    .iter()
+                    .any(|h| h.decl.event == "collision" && h.decl.filters.len() == 2)
+            })
+        };
+        let any_pair = w
+            .script
+            .objects
+            .values()
+            .filter_map(|e| e.class)
+            .any(|class| class_has_pair(&self.vm, class));
+        if !any_pair {
+            return;
+        }
         for id in w.tree.tree_order() {
             let Some((class, root)) = w
                 .script
@@ -643,6 +666,9 @@ impl ScriptHooks {
             else {
                 continue;
             };
+            if !class_has_pair(&self.vm, class) {
+                continue;
+            }
             for h in self.vm.class_handlers(class) {
                 if h.decl.event != "collision" || h.decl.filters.len() != 2 {
                     continue;

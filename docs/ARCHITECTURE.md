@@ -1397,12 +1397,13 @@ the time of writing (2026-11); the coder pins minor versions in `Cargo.toml`. `d
 (cargo-deny) enforces an allowlist for **transitive** dependencies too: MIT, Apache-2.0, Zlib,
 BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, BSL-1.0, CC0-1.0, Unlicense.
 
+`glam` and `indexmap` were planned here but are not used (pre-release audit 2026-12-12: math uses
+`[f64; 2]`; `indexmap` is only a transitive build-time dependency of the desktop runner).
+
 | Dependency | Version | License | Used in | Purpose |
 |------------|---------|---------|---------|---------|
 | Box2D (C, vendored) | 3.2.0 | MIT | murka-box2d-sys | physics |
 | `cc` | 1.x | MIT OR Apache-2.0 | murka-box2d-sys (build) | compile Box2D (+ `find-msvc-tools`, `jobserver`, `shlex`, `libc`: MIT OR Apache-2.0, already in the tree) |
-| `glam` | 0.34 | MIT OR Apache-2.0 | core, render, physics | vector/matrix math (has 3D types too) |
-| `indexmap` | 2.x | Apache-2.0 OR MIT | murka-lang | insertion-ordered maps |
 | `log` | 0.4 | MIT OR Apache-2.0 | all | logging facade |
 | `png` | 0.18 | MIT OR Apache-2.0 | murka-core, murka-cli | PNG decoding; PNG writing for `--screenshot` |
 | `zune-jpeg` | 0.5 | MIT OR Apache-2.0 OR Zlib | murka-core | JPEG decoding |

@@ -185,6 +185,7 @@
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
     <string name="theme_black">Black</string>
+    <string name="icon_saturn_stars">Saturn with stars</string>
     <string name="icon_saturn">Saturn</string>
     <string name="icon_kitten">Kitten</string>
     <string name="icon_volumetric">Volumetric</string>
@@ -220,9 +221,7 @@
     <string name="about_use_audio">Sound and music</string>
     <string name="about_use_text">Text and fonts</string>
     <string name="about_use_graphics">Graphics</string>
-    <string name="about_use_math">Math</string>
     <string name="about_use_images">Pictures</string>
-    <string name="about_use_language">MurkaPL</string>
 
     <!-- Code editor (M13.2) -->
     <string name="workspace_ai_unavailable">AI assistant is not available yet</string>
@@ -278,6 +277,7 @@
     <string name="msg_save_failed">Could not save: %1$s</string>
     <string name="msg_not_text">“%1$s” is not a text file. The code editor opens scripts and other text files.</string>
     <string name="msg_open_failed">Could not open the file: %1$s</string>
+    <string name="msg_too_big">“%1$s” is too big for the code editor (at most 4 MB).</string>
     <string name="msg_exists">“%1$s” already exists</string>
     <string name="msg_invalid_name">“%1$s” cannot be a file name</string>
     <string name="msg_op_failed">That did not work: %1$s</string>
@@ -647,7 +647,7 @@
     <string name="export_abi">Processor type (ABI)</string>
     <string name="export_abi_both">Both</string>
     <string name="export_abi_missing">This MurkaEngine has no engine for %1$s</string>
-    <string name="export_abi_note_v7">Google Play needs arm64-v8a, and many new phones run only 64-bit apps.</string>
+    <string name="export_abi_note_v7">Google Play needs arm64-v8a, and many new phones run only 64-bit apps. On phones that run both, Android 17 warns that the game is not compatible. Choose Both.</string>
     <string name="export_abi_note_v7_here">This phone runs only 64-bit apps: an armeabi-v7a APK will not install on it.</string>
     <string name="export_build_type">Build type</string>
     <string name="export_build_vm">Bytecode VM</string>
@@ -790,6 +790,7 @@
     <string name="zip_import_no_room">Not enough space: the project needs %1$s, %2$s are free.</string>
     <string name="zip_import_inflates">The zip is damaged: %1$s holds more data than it says.</string>
     <string name="zip_import_exists">The chosen folder already holds a project.</string>
+    <string name="zip_import_files_exist">The chosen folder already has files with the names of files in the zip (%1$s). Choose an empty folder.</string>
     <!-- Engine bridge: failures that happen before the engine can answer -->
     <string name="engine_library_missing">The engine library is missing: %1$s</string>
     <string name="engine_library_failed">The engine library cannot be loaded: %1$s</string>

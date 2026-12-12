@@ -1,6 +1,5 @@
 package com.kbs.murkaengine.editor.ui.projects
 
-import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -79,6 +77,9 @@ import kotlinx.coroutines.launch
 
 /** Highest `versionCode` Google Play accepts. */
 private const val MAX_VERSION_CODE = 2_100_000_000L
+
+/** The icon preview is decoded at most this many pixels a side (an icon is 512). */
+private const val ICON_PREVIEW_SIDE = 512
 
 /**
  * Settings of one project, stored in its project.mproj (export buttons come in M15).
@@ -112,10 +113,8 @@ fun ProjectSettingsScreen(app: EditorApplication, nav: Navigator, projectId: Str
         iconBitmap = if (path == null || entry == null) {
             null
         } else {
-            runCatching {
-                val bytes = app.projects.storageFor(entry).read(path)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
+            // Decoded off the main thread and scaled down: a project's icon may be any picture.
+            com.kbs.murkaengine.editor.ui.collision.PictureDecode.load(app.projects.storageFor(entry), path, ICON_PREVIEW_SIDE)
         }
     }
 

@@ -65,6 +65,7 @@ import com.kbs.murkaengine.editor.collision.CollisionFiles
 import com.kbs.murkaengine.editor.collision.NewCollision
 import com.kbs.murkaengine.editor.collision.NewCollisionTarget
 import com.kbs.murkaengine.editor.project.ProjectFiles
+import com.kbs.murkaengine.editor.project.ProjectStorage
 import com.kbs.murkaengine.editor.ui.components.icon
 import com.kbs.murkaengine.editor.ui.workspace.ImportDialog
 import com.kbs.murkaengine.editor.workspace.WorkspaceSession
@@ -88,6 +89,14 @@ object PictureDecode {
     /** The picture [path] of the project, at most [maxSide] a side; null when unreadable. */
     suspend fun load(session: WorkspaceSession, path: String, maxSide: Int): ImageBitmap? = withContext(Dispatchers.IO) {
         val storage = session.storage ?: return@withContext null
+        load(storage, path, maxSide)
+    }
+
+    /**
+     * The picture [path] of [storage], at most [maxSide] a side (off the main thread; a huge
+     * picture from a stranger's project is never decoded at full size); null when unreadable.
+     */
+    suspend fun load(storage: ProjectStorage, path: String, maxSide: Int): ImageBitmap? = withContext(Dispatchers.IO) {
         try {
             val bytes = storage.read(path)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

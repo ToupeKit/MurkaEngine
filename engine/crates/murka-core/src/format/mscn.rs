@@ -2,6 +2,8 @@
 //! registry needed) and the canonical writer.
 
 use murka_i18n::t;
+use std::collections::HashSet;
+
 use murka_lang::ast::MAX_NESTING;
 use murka_lang::token::TokenKind;
 use murka_lang::{Diagnostic, SourceId, Span};
@@ -205,13 +207,15 @@ impl SceneParser {
     fn scene(&mut self) -> PResult<SceneDesc> {
         let version = header(&mut self.c, "mscn", MSCN_VERSION)?;
         let mut resources: Vec<ResourceDecl> = Vec::new();
+        // Duplicate checks use sets: a hostile file with many entries must not cost O(n²).
+        let mut seen: HashSet<String> = HashSet::new();
         while self.c.is_ident("resource") && matches!(self.c.peek_at(1), TokenKind::Ident(_)) {
             self.c.bump();
             let (name, span) = self.c.expect_ident(&t!(SceneExpectResourceName))?;
             self.c.expect(&TokenKind::Assign)?;
             let (value, _) = self.c.value(Some(&self.locals))?;
             self.c.expect_line_end()?;
-            if self.locals.contains(&name) {
+            if !seen.insert(name.clone()) {
                 self.error(span, t!(SceneMscnDuplicateResource, name = &name));
             }
             self.locals.push(name.clone());
@@ -286,6 +290,10 @@ impl SceneParser {
         };
         let mut saw_fields = false;
         let mut class_span = None;
+        let mut property_names = HashSet::new();
+        let mut field_names = HashSet::new();
+        let mut override_paths = HashSet::new();
+        let mut child_names = HashSet::new();
         loop {
             let span = self.c.span();
             match self.c.peek().clone() {
@@ -331,7 +339,12 @@ impl SceneParser {
                         node.script = Some(path);
                     } else if matches!(next, TokenKind::Assign | TokenKind::Dot) {
                         let prop = self.property(true)?;
-                        self.push_unique(&mut node.properties, prop, Kind::Property);
+                        self.push_unique(
+                            &mut node.properties,
+                            &mut property_names,
+                            prop,
+                            Kind::Property,
+                        );
                     } else if word == "fields" {
                         if saw_fields {
                             self.error(span, t!(SceneMscnOneFieldsNode));
@@ -339,19 +352,19 @@ impl SceneParser {
                         saw_fields = true;
                         let fields = self.fields_block()?;
                         for f in fields {
-                            self.push_unique(&mut node.fields, f, Kind::Field);
+                            self.push_unique(&mut node.fields, &mut field_names, f, Kind::Field);
                         }
                     } else if word == "override" {
                         let o = self.override_block()?;
                         if !is_instance {
                             self.error(span, t!(SceneMscnOverrideOutsideInstance));
-                        } else if node.overrides.iter().any(|x| x.path == o.path) {
+                        } else if !override_paths.insert(o.path.clone()) {
                             self.error(span, t!(SceneMscnDuplicateOverride, path = &o.path));
                         }
                         node.overrides.push(o);
                     } else if word == "node" || word == "instance" {
                         let child = self.block(depth + 1)?;
-                        if node.children.iter().any(|c| c.name == child.name) {
+                        if !child_names.insert(child.name.clone()) {
                             self.error(
                                 child.pos.0,
                                 t!(
@@ -370,7 +383,12 @@ impl SceneParser {
                 }
                 TokenKind::Str(_) if self.c.peek_at(1) == &TokenKind::Assign => {
                     let prop = self.property(true)?;
-                    self.push_unique(&mut node.properties, prop, Kind::Property);
+                    self.push_unique(
+                        &mut node.properties,
+                        &mut property_names,
+                        prop,
+                        Kind::Property,
+                    );
                 }
                 _ => return Err(self.c.expected(&t!(SceneExpectPropertyNodeEnd))),
             }
@@ -381,8 +399,15 @@ impl SceneParser {
         Ok(node)
     }
 
-    fn push_unique(&mut self, list: &mut Vec<PropertyDesc>, prop: PropertyDesc, kind: Kind) {
-        if list.iter().any(|p| p.name == prop.name) {
+    /// Appends `prop` to `list`; `names` holds the names already in `list`.
+    fn push_unique(
+        &mut self,
+        list: &mut Vec<PropertyDesc>,
+        names: &mut HashSet<String>,
+        prop: PropertyDesc,
+        kind: Kind,
+    ) {
+        if !names.insert(prop.name.clone()) {
             let what = match kind {
                 Kind::Property => t!(SceneMscnKindProperty),
                 Kind::Field => t!(SceneMscnKindField),
@@ -449,6 +474,8 @@ impl SceneParser {
             fields: Vec::new(),
             pos: Pos(start),
         };
+        let mut property_names = HashSet::new();
+        let mut field_names = HashSet::new();
         loop {
             let span = self.c.span();
             match self.c.peek().clone() {
@@ -465,12 +492,12 @@ impl SceneParser {
                         self.error(span, t!(SceneMscnOneFieldsOverride));
                     }
                     for f in self.fields_block()? {
-                        self.push_unique(&mut o.fields, f, Kind::Field);
+                        self.push_unique(&mut o.fields, &mut field_names, f, Kind::Field);
                     }
                 }
                 TokenKind::Ident(_) | TokenKind::Str(_) => {
                     let prop = self.property(true)?;
-                    self.push_unique(&mut o.properties, prop, Kind::Property);
+                    self.push_unique(&mut o.properties, &mut property_names, prop, Kind::Property);
                 }
                 TokenKind::Eof => {
                     return Err(self.c.error(

@@ -23,6 +23,11 @@ pub const MPROJ_VERSION: u32 = 1;
 /// Where the manifest lives in a project.
 pub const MANIFEST_FILE: &str = "project.mproj";
 
+/// The `physics.pixelsPerMeter` range the physics accepts (murka-physics clamps to the same
+/// bounds: Box2D is tuned for objects of 0.1–10 m).
+pub const MIN_PIXELS_PER_METER: f64 = 0.1;
+pub const MAX_PIXELS_PER_METER: f64 = 1.0e5;
+
 /// `display.orientation`. `Auto` games rotate with the phone and their design size turns
 /// with it (`docs/m15.1.md` §7): see [`DisplaySettings::design_size`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -602,7 +607,23 @@ impl Manifest {
                                 m.physics.tick_rate = t as u32;
                             }
                         } else if let Some(p) = r.float(e, &what, value, f64::MIN_POSITIVE) {
-                            m.physics.pixels_per_meter = p;
+                            if (MIN_PIXELS_PER_METER..=MAX_PIXELS_PER_METER).contains(&p) {
+                                m.physics.pixels_per_meter = p;
+                            } else {
+                                // The physics would clamp it anyway; say so instead of
+                                // silently simulating another scale.
+                                r.warn(
+                                    e,
+                                    t!(
+                                        CoreMprojFloatRangeDefault,
+                                        path = what,
+                                        min = MIN_PIXELS_PER_METER,
+                                        max = MAX_PIXELS_PER_METER,
+                                        found = p,
+                                        default = m.physics.pixels_per_meter
+                                    ),
+                                );
+                            }
                         }
                     }
                 }
@@ -865,6 +886,35 @@ mod tests {
         assert_eq!(m.scene("Main").unwrap().file, None);
         let (m, _) = parse("mproj 1\nname = \"G\"\nmainScene = \"A\"\nscenes = {A: {}}\ndisplay = {orientation: \"landscape\"}\n").unwrap();
         assert_eq!((m.display.width, m.display.height), (1280, 720));
+    }
+
+    #[test]
+    fn pixels_per_meter_outside_the_physics_range_warns_and_keeps_the_default() {
+        let base = "mproj 1\nname = \"G\"\nmainScene = \"Main\"\nscenes = {Main: {}}\n";
+        for (value, kept) in [("0.1", 0.1), ("100000", 1.0e5), ("32.5", 32.5)] {
+            let (m, warnings) =
+                parse(&format!("{base}physics = {{pixelsPerMeter: {value}}}\n")).unwrap();
+            assert!(warnings.is_empty(), "{value}: {warnings:?}");
+            assert_eq!(m.physics.pixels_per_meter, kept);
+        }
+        for value in ["0.05", "1e-300", "100001", "1e300"] {
+            let (m, warnings) =
+                parse(&format!("{base}physics = {{pixelsPerMeter: {value}}}\n")).unwrap();
+            assert_eq!(m.physics.pixels_per_meter, 100.0, "{value}");
+            assert_eq!(warnings.len(), 1, "{value}");
+            let message = &warnings[0].message;
+            assert!(
+                message.contains("physics.pixelsPerMeter")
+                    && message.contains("0.1")
+                    && message.contains("100000")
+                    && message.contains("100 is used"),
+                "{message}"
+            );
+        }
+        // Zero and negative stay errors, as before.
+        assert!(
+            first_error(&format!("{base}physics = {{pixelsPerMeter: 0}}\n")).contains("at least")
+        );
     }
 
     #[test]

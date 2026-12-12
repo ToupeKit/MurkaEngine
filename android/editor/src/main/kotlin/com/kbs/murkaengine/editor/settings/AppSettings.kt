@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.kbs.murkaengine.editor.export.AbiChoice
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /** Seed colors of the app settings (docs/editor-ui.md); the scheme is generated from them. */
@@ -29,8 +30,12 @@ enum class SeedColor(val argb: Long?) {
 
 enum class ThemeMode { System, Light, Dark, Black }
 
-/** Launcher icons, each an `activity-alias` in the manifest (only one is enabled). */
+/**
+ * Launcher icons, each an `activity-alias` in the manifest (only one is enabled). The order is
+ * the order of the choices in the app settings; [SaturnStars] is the main icon.
+ */
 enum class AppIcon(val aliasClass: String) {
+    SaturnStars("com.kbs.murkaengine.editor.LauncherSaturnStars"),
     Saturn("com.kbs.murkaengine.editor.LauncherSaturn"),
     Kitten("com.kbs.murkaengine.editor.LauncherKitten"),
     Volumetric("com.kbs.murkaengine.editor.LauncherVolumetric"),
@@ -39,7 +44,7 @@ enum class AppIcon(val aliasClass: String) {
 data class AppSettings(
     val seed: SeedColor = defaultSeed(),
     val theme: ThemeMode = ThemeMode.System,
-    val icon: AppIcon = AppIcon.Saturn,
+    val icon: AppIcon = AppIcon.SaturnStars,
     /** Scene editor (docs/scene-editor.md §6.5): the grid is shown. */
     val sceneGrid: Boolean = true,
     /** Scene editor: moving, resizing and rotating snap. */
@@ -90,7 +95,7 @@ class SettingsRepository(private val context: Context) {
         AppSettings(
             seed = seed,
             theme = ThemeMode.entries.firstOrNull { it.name == p[themeKey] } ?: ThemeMode.System,
-            icon = AppIcon.entries.firstOrNull { it.name == p[iconKey] } ?: AppIcon.Saturn,
+            icon = AppIcon.entries.firstOrNull { it.name == p[iconKey] } ?: AppIcon.SaturnStars,
             sceneGrid = p[gridKey] ?: true,
             sceneSnap = p[snapKey] ?: true,
             sceneGridSize = p[gridSizeKey]?.takeIf { it in AppSettings.GRID_SIZES } ?: 32,
@@ -158,14 +163,31 @@ class SettingsRepository(private val context: Context) {
      * shortcuts (the UI warns first).
      */
     suspend fun setIcon(icon: AppIcon) {
+        applyIcon(icon)
+        context.settingsStore.edit { it[iconKey] = icon.name }
+    }
+
+    /**
+     * At start: makes the launcher aliases match the stored choice. Needed after an update that
+     * adds an icon: a new alias is enabled by its manifest default, next to the one the user
+     * chose earlier, and the launcher would show two entries. Changes nothing when they match.
+     */
+    suspend fun syncIcon() {
+        val stored = context.settingsStore.data.first()[iconKey] ?: return
+        val icon = AppIcon.entries.firstOrNull { it.name == stored } ?: return
+        applyIcon(icon)
+    }
+
+    /** The chosen alias is enabled before the others are disabled; unchanged ones are left alone. */
+    private fun applyIcon(icon: AppIcon) {
         val pm = context.packageManager
-        fun set(alias: AppIcon, enabled: Boolean) = pm.setComponentEnabledSetting(
-            ComponentName(context.packageName, alias.aliasClass),
-            if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            PackageManager.DONT_KILL_APP,
-        )
+        fun set(alias: AppIcon, enabled: Boolean) {
+            val component = ComponentName(context.packageName, alias.aliasClass)
+            val state = if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            if (pm.getComponentEnabledSetting(component) == state) return
+            pm.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
+        }
         set(icon, true)
         AppIcon.entries.filter { it != icon }.forEach { set(it, false) }
-        context.settingsStore.edit { it[iconKey] = icon.name }
     }
 }

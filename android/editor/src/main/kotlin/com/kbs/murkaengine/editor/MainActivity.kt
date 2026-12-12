@@ -20,7 +20,7 @@ import com.kbs.murkaengine.editor.ui.theme.isDark
 
 /**
  * The editor's only activity. The launcher reaches it through one of the icon aliases
- * (`LauncherSaturn`, `LauncherKitten`, `LauncherVolumetric` in the manifest).
+ * (`LauncherSaturnStars`, `LauncherSaturn`, `LauncherKitten`, `LauncherVolumetric` in the manifest).
  */
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

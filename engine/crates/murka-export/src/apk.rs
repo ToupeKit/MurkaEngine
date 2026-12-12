@@ -28,6 +28,10 @@ pub const RESOURCES_ENTRY: &str = "resources.arsc";
 /// The minimum Android version of the player (AAudio needs API 26).
 pub const MIN_SDK: u32 = 26;
 const MANIFEST_LIMIT: u64 = 4 << 20;
+/// The largest icon file read (a picture of 512 × 512 pixels is well below 1 MB).
+const MAX_ICON_BYTES: u64 = 64 << 20;
+/// The largest key file read: keystores are a few kilobytes.
+const MAX_KEY_FILE_BYTES: u64 = 16 << 20;
 const LIB_NAME: &str = "libmurka.so";
 
 fn template_error(path: &Path, e: impl std::fmt::Display) -> ExportError {
@@ -212,17 +216,25 @@ pub(crate) fn open_signer(key: &KeySource) -> Result<Box<dyn Signer>, ExportErro
             store_password,
             key_password,
         } => {
-            let bytes = std::fs::read(path).map_err(|e| {
+            let unreadable = |error: String| {
                 ExportError::new(
                     ErrorKind::Io,
                     t!(
                         ExportKeyFileUnreadable,
                         path = path.display().to_string(),
-                        error = e.to_string()
+                        error = error
                     ),
                 )
                 .hint(t!(ExportKeyFileUnreadableHint))
-            })?;
+            };
+            // Bounded: a wrongly chosen huge file (or a device) must not fill the memory.
+            let mut bytes = Vec::new();
+            File::open(path)
+                .and_then(|f| f.take(MAX_KEY_FILE_BYTES + 1).read_to_end(&mut bytes))
+                .map_err(|e| unreadable(e.to_string()))?;
+            if bytes.len() as u64 > MAX_KEY_FILE_BYTES {
+                return Err(unreadable(t!(ExportKeyUnknownFile)));
+            }
             keys::open_signer(
                 &bytes,
                 alias.as_deref(),
@@ -273,6 +285,25 @@ pub(crate) fn part_path(output: &Path) -> PathBuf {
     let mut name = output.as_os_str().to_owned();
     name.push(".part");
     PathBuf::from(name)
+}
+
+/// Creates the half-written `<output>.part` as a new file. A leftover `.part` (or a link with
+/// that name, which a project from someone else may carry in its `export/` folder) is removed
+/// first and the file is opened with `create_new`, so the export never writes through a link
+/// into a file elsewhere.
+pub(crate) fn create_part(part: &Path) -> Result<File, ExportError> {
+    let io = |e: std::io::Error| ExportError::io(&part.display().to_string(), &e);
+    match std::fs::remove_file(part) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io(e)),
+    }
+    File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(part)
+        .map_err(io)
 }
 
 /// What both export formats check and open before writing anything.
@@ -351,14 +382,29 @@ pub(crate) fn read_icon(
     let Some(path) = &manifest.icon else {
         return Ok(None);
     };
-    let file = project.join(path.as_str());
-    std::fs::read(&file).map(Some).map_err(|e| {
+    let bad = |error: String| {
         ExportError::new(
             ErrorKind::BadProject,
-            t!(ExportIconBad, path = path.as_str(), error = e.to_string()),
+            t!(ExportIconBad, path = path.as_str(), error = error),
         )
         .hint(t!(ExportIconReadHint))
-    })
+    };
+    // Like the game files (pack.rs): a link may not lead out of the project, or a project from
+    // someone else could ship any picture of this computer as its icon, or `/dev/zero`.
+    let root = std::fs::canonicalize(project).map_err(|e| bad(e.to_string()))?;
+    let file =
+        std::fs::canonicalize(project.join(path.as_str())).map_err(|e| bad(e.to_string()))?;
+    if !file.starts_with(&root) {
+        return Err(bad(t!(CoreVfsOutsideProject, path = path.as_str())));
+    }
+    let mut bytes = Vec::new();
+    File::open(&file)
+        .and_then(|f| f.take(MAX_ICON_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| bad(e.to_string()))?;
+    if bytes.len() as u64 > MAX_ICON_BYTES {
+        return Err(bad(t!(CorePictureTooLarge)));
+    }
+    Ok(Some(bytes))
 }
 
 /// Each chosen ABI with its engine library.
@@ -441,13 +487,7 @@ fn build(req: &ApkRequest, progress: &Progress, part: &Path) -> Result<ApkReport
     let mut done = 0u64;
     progress.set(Stage::Packing, 0, total);
 
-    let out = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(part)
-        .map_err(|e| ExportError::io(&part.display().to_string(), &e))?;
+    let out = create_part(part)?;
     let mut zip = ZipWriter::new(BufWriter::new(out));
     let werr = |e: ZipError| zip_write_error(e, files.len());
 

@@ -54,7 +54,9 @@ import java.io.File
 import java.util.UUID
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -148,24 +150,36 @@ fun ImportProjectDialog(app: EditorApplication, uri: Uri, onImported: (String) -
     var done by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(uri) {
+        val file = File(File(context.cacheDir, "import"), UUID.randomUUID().toString() + ".zip")
+        var opened: ZipFile? = null
         try {
             val result = withContext(Dispatchers.IO) {
-                val dir = File(context.cacheDir, "import").apply { mkdirs() }
-                val file = File(dir, UUID.randomUUID().toString() + ".zip")
-                zipFile = file
-                context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { input.copyTo(it) } }
-                    ?: throw java.io.IOException("cannot open the file")
+                file.parentFile?.mkdirs()
+                // The copy may not fill the phone: a huge file stops at the room left.
+                val room = file.parentFile!!.usableSpace - ProjectZip.FREE_SPACE_MARGIN
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    file.outputStream().use { ProjectZip.copyLimited(input, it, room) }
+                } ?: throw java.io.IOException("cannot open the file")
                 val z = try {
                     ZipFile(file)
                 } catch (e: ZipException) {
                     if ("path" in e.message.orEmpty()) throw e else throw ProjectZip.ImportProblem.NotZip()
                 }
-                zip = z
+                opened = z
                 ProjectZip.plan(z, context.filesDir.usableSpace)
             }
+            // Only now owned by the dialog (closed and deleted in onDispose).
+            zipFile = file
+            zip = opened
             plan = result
             if (name.isEmpty()) name = result.gameName?.takeIf { it.isNotBlank() } ?: displayZipName(context, uri)
         } catch (e: Exception) {
+            // Also when the dialog left during the copy (cancelled): nothing may stay behind.
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { opened?.close() }
+                file.delete()
+            }
+            if (e is CancellationException) throw e
             problem = importProblemText(context, e)
         }
     }
@@ -213,6 +227,10 @@ fun ImportProjectDialog(app: EditorApplication, uri: Uri, onImported: (String) -
                 is CreateResult.Created -> onImported(r.id)
                 CreateResult.ProjectExists -> problem = resources.getString(R.string.zip_import_exists)
                 is CreateResult.Failed -> problem = resources.getString(R.string.zip_import_failed, r.message)
+                is CreateResult.FilesExist -> problem = resources.getString(
+                    R.string.zip_import_files_exist,
+                    r.paths.take(3).joinToString(", ") + if (r.paths.size > 3) ", …" else "",
+                )
             }
             importing = false
         }

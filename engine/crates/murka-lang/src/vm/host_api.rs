@@ -86,7 +86,7 @@ impl<H> Vm<H> {
             )));
         };
         let sym = self.intern(name);
-        self.set_instance_field(r, class, sym, name, value)
+        self.set_instance_field(r, class, sym, value)
             .map_err(RuntimeError::new)
     }
 

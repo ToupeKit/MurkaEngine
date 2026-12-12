@@ -17,6 +17,10 @@ const RES_XML_START_ELEMENT_TYPE: u16 = 0x0102;
 const RES_XML_CDATA_TYPE: u16 = 0x0104;
 
 const UTF8_FLAG: u32 = 1 << 8;
+/// The most bytes all decoded strings of a pool may take together. Many offsets may point at
+/// one long string, so a small hostile manifest (`murka apk-check` of an APK from anyone)
+/// could otherwise decode to gigabytes. Real manifests hold a few kilobytes of text.
+const MAX_DECODED_STRINGS: usize = 64 << 20;
 const SORTED_FLAG: u32 = 1 << 0;
 const NO_INDEX: u32 = 0xffff_ffff;
 
@@ -62,12 +66,19 @@ pub const PLACEHOLDER_PACKAGE: &str = "com.kbs.murkaengine.player";
 /// prefix (they name classes, not the app).
 pub const KNOWN_CLASSES: [&str; 1] = ["com.kbs.murkaengine.player.core.PlayerActivity"];
 
+// Offsets come from the file: checked additions, so one near `usize::MAX` (reachable on
+// 32-bit Android) is "out of bounds", not an overflow panic.
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]))
+    Some(u16::from_le_bytes([
+        *b.get(at)?,
+        *b.get(at.checked_add(1)?)?,
+    ]))
 }
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        b.get(at..at.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 fn bad(what: &str) -> String {
@@ -117,10 +128,15 @@ impl StringPool {
         let data = &raw[strings_start..end];
         let utf8 = flags & UTF8_FLAG != 0;
         let mut strings = Vec::with_capacity(count);
+        let mut decoded = 0usize;
         for i in 0..count {
             let offset = u32_at(raw, header_size + 4 * i).ok_or_else(|| bad("string offset"))?;
             let s = decode_string(data, offset as usize, utf8)
                 .ok_or_else(|| bad(&format!("string {i}")))?;
+            decoded = decoded.saturating_add(s.len());
+            if decoded > MAX_DECODED_STRINGS {
+                return Err(bad("string pool too large"));
+            }
             strings.push(s);
         }
         Ok(StringPool {
@@ -223,16 +239,18 @@ fn decode_string(data: &[u8], at: usize, utf8: bool) -> Option<String> {
     if utf8 {
         let (_, at) = utf8_length(data, at)?;
         let (bytes, at) = utf8_length(data, at)?;
-        let s = data.get(at..at + bytes)?;
+        let s = data.get(at..at.checked_add(bytes)?)?;
         Some(String::from_utf8_lossy(s).into_owned())
     } else {
         let mut len = u16_at(data, at)? as usize;
-        let mut at = at + 2;
+        let mut at = at.checked_add(2)?;
         if len & 0x8000 != 0 {
             len = ((len & 0x7fff) << 16) | u16_at(data, at)? as usize;
-            at += 2;
+            at = at.checked_add(2)?;
         }
-        let bytes = data.get(at..at + 2 * len)?;
+        // Checked: a 31-bit length times two overflows `usize` on 32-bit Android.
+        let end = len.checked_mul(2).and_then(|n| at.checked_add(n))?;
+        let bytes = data.get(at..end)?;
         let units: Vec<u16> = bytes
             .as_chunks::<2>()
             .0
@@ -704,4 +722,55 @@ pub(crate) fn package_derived_text(value: &str) -> String {
         "its manifest has the value \"{value}\", made from the placeholder package; \
          two exported games would conflict on install"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A string pool chunk: `count` offsets, all `offset`, then `data`.
+    fn pool(utf8: bool, count: u32, offset: u32, data: &[u8]) -> Vec<u8> {
+        let strings_start = 28 + 4 * count;
+        let size = strings_start as usize + data.len();
+        let mut raw = Vec::with_capacity(size);
+        raw.extend_from_slice(&RES_STRING_POOL_TYPE.to_le_bytes());
+        raw.extend_from_slice(&28u16.to_le_bytes());
+        raw.extend_from_slice(&(size as u32).to_le_bytes());
+        raw.extend_from_slice(&count.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&(if utf8 { UTF8_FLAG } else { 0 }).to_le_bytes());
+        raw.extend_from_slice(&strings_start.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        for _ in 0..count {
+            raw.extend_from_slice(&offset.to_le_bytes());
+        }
+        raw.extend_from_slice(data);
+        raw
+    }
+
+    #[test]
+    fn many_offsets_to_one_long_string_are_refused() {
+        // One string of 0x7fff bytes, referenced 2100 times: 68 MB decoded from 40 KB.
+        let mut data = vec![0xff, 0xff, 0xff, 0xff];
+        data.extend(std::iter::repeat_n(b'a', 0x7fff));
+        data.push(0);
+        let e = StringPool::parse(&pool(true, 2100, 0, &data)).unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+        // A few references are fine.
+        let p = StringPool::parse(&pool(true, 3, 0, &data)).unwrap();
+        assert_eq!(p.strings.len(), 3);
+        assert_eq!(p.strings[2].len(), 0x7fff);
+    }
+
+    #[test]
+    fn huge_lengths_and_offsets_are_errors_not_panics() {
+        // UTF-16 length 0x7fffffff (two units), far beyond the data.
+        let data = [0xff, 0xff, 0xff, 0xff, b'a', 0];
+        assert!(StringPool::parse(&pool(false, 1, 0, &data)).is_err());
+        // An offset near u32::MAX.
+        assert!(StringPool::parse(&pool(false, 1, u32::MAX - 1, &data)).is_err());
+        assert!(StringPool::parse(&pool(true, 1, u32::MAX, &data)).is_err());
+        assert_eq!(u16_at(&[1, 2], usize::MAX), None);
+        assert_eq!(u32_at(&[1, 2, 3, 4], usize::MAX - 2), None);
+    }
 }

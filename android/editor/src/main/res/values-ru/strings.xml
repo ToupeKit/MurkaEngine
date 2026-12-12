@@ -187,6 +187,7 @@
     <string name="theme_light">Светлая</string>
     <string name="theme_dark">Тёмная</string>
     <string name="theme_black">Чёрная</string>
+    <string name="icon_saturn_stars">Сатурн со звёздами</string>
     <string name="icon_saturn">Сатурн</string>
     <string name="icon_kitten">Котёнок</string>
     <string name="icon_volumetric">Объёмный</string>
@@ -222,9 +223,7 @@
     <string name="about_use_audio">Звук и музыка</string>
     <string name="about_use_text">Текст и шрифты</string>
     <string name="about_use_graphics">Графика</string>
-    <string name="about_use_math">Математика</string>
     <string name="about_use_images">Картинки</string>
-    <string name="about_use_language">MurkaPL</string>
 
     <!-- Code editor -->
     <string name="workspace_ai_unavailable">ИИ-помощник пока недоступен</string>
@@ -280,6 +279,7 @@
     <string name="msg_save_failed">Не удалось сохранить: %1$s</string>
     <string name="msg_not_text">«%1$s» — не текстовый файл. Редактор кода открывает скрипты и другие текстовые файлы.</string>
     <string name="msg_open_failed">Не удалось открыть файл: %1$s</string>
+    <string name="msg_too_big">Файл «%1$s» слишком большой для редактора кода (не больше 4 МБ).</string>
     <string name="msg_exists">«%1$s» уже существует</string>
     <string name="msg_invalid_name">«%1$s» не может быть именем файла</string>
     <string name="msg_op_failed">Не получилось: %1$s</string>
@@ -669,7 +669,7 @@
     <string name="export_abi">Тип процессора (ABI)</string>
     <string name="export_abi_both">Оба</string>
     <string name="export_abi_missing">В этой сборке MurkaEngine нет движка для %1$s</string>
-    <string name="export_abi_note_v7">Google Play требует arm64-v8a, а многие новые телефоны запускают только 64-битные приложения.</string>
+    <string name="export_abi_note_v7">Google Play требует arm64-v8a, а многие новые телефоны запускают только 64-битные приложения. На телефонах, где работают оба типа, Android 17 предупреждает, что игра несовместима. Выберите «Оба».</string>
     <string name="export_abi_note_v7_here">Этот телефон запускает только 64-битные приложения: APK для armeabi-v7a на него не установится.</string>
     <string name="export_build_type">Тип сборки</string>
     <string name="export_build_vm">Байт-код (VM)</string>
@@ -820,6 +820,7 @@
     <string name="zip_import_no_room">Недостаточно места: проекту нужно %1$s, свободно %2$s.</string>
     <string name="zip_import_inflates">Архив повреждён: %1$s содержит больше данных, чем указано.</string>
     <string name="zip_import_exists">В выбранной папке уже есть проект.</string>
+    <string name="zip_import_files_exist">В выбранной папке уже есть файлы с такими же именами, как в архиве (%1$s). Выберите пустую папку.</string>
     <!-- Engine bridge -->
     <string name="engine_library_missing">Библиотека движка не найдена: %1$s</string>
     <string name="engine_library_failed">Не удаётся загрузить библиотеку движка: %1$s</string>

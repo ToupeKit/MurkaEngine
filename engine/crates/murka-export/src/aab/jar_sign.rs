@@ -403,9 +403,13 @@ pub fn verify(
     let block = files
         .iter()
         .find(|(n, _)| {
+            // `get`, not slicing: a name with a multi-byte character where the .SF name ends
+            // must not panic.
             n.len() > base.len()
-                && n[..base.len()] == *base
-                && [".RSA", ".DSA", ".EC"].contains(&n[base.len()..].to_ascii_uppercase().as_str())
+                && n.get(..base.len()) == Some(base)
+                && n.get(base.len()..).is_some_and(|ext| {
+                    [".RSA", ".DSA", ".EC"].contains(&ext.to_ascii_uppercase().as_str())
+                })
         })
         .map(|(_, b)| b)
         .ok_or_else(|| format!("{sf_name} has no signature block ({base}.RSA)"))?;
@@ -504,6 +508,23 @@ impl<R> Sha256Reader<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_name_with_a_multibyte_character_does_not_panic() {
+        // "META-INF/A" ends inside the two bytes of "Ä": slicing there used to panic.
+        let mut files = BTreeMap::new();
+        files.insert(
+            MANIFEST_NAME.to_owned(),
+            b"Manifest-Version: 1.0\r\n\r\n".to_vec(),
+        );
+        files.insert(
+            "META-INF/A.SF".to_owned(),
+            b"Signature-Version: 1.0\r\n".to_vec(),
+        );
+        files.insert("META-INF/\u{c4}.RSA".to_owned(), vec![0x30, 0]);
+        let e = verify(&BTreeMap::new(), &files).unwrap_err();
+        assert!(e.contains("no signature block"), "{e}");
+    }
 
     #[test]
     fn base64_matches_rfc_4648() {

@@ -2,6 +2,7 @@ package com.kbs.murkaengine.editor.ui.export
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.text.format.Formatter
@@ -71,8 +72,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The authority of the editor's FileProvider (AndroidManifest.xml, res/xml/file_paths.xml). */
-const val FILES_AUTHORITY = "com.kbs.murkaengine.files"
+/**
+ * The authority of the editor's FileProvider (AndroidManifest.xml `${applicationId}.files`,
+ * res/xml/file_paths.xml). It follows the package name, so a test build with another
+ * application id can be installed next to the editor.
+ */
+fun filesAuthority(context: Context): String = context.packageName + ".files"
 
 /** A sheet that the user closes (results). */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -155,7 +160,7 @@ fun ExportDoneSheet(app: EditorApplication, result: ApkResult, onDismiss: () -> 
     }
 
     fun share() {
-        val uri = FileProvider.getUriForFile(context, FILES_AUTHORITY, result.file)
+        val uri = FileProvider.getUriForFile(context, filesAuthority(context), result.file)
         val send = Intent(Intent.ACTION_SEND)
             .setType(result.format.mime)
             .putExtra(Intent.EXTRA_STREAM, uri)

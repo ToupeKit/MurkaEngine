@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.kbs.murkaengine.editor.engine.EngineBridge
+import com.kbs.murkaengine.editor.engine.GuardedHandle
 import com.kbs.murkaengine.editor.scene.SceneView
 import com.kbs.murkaengine.editor.workspace.WorkspaceSession
 import kotlinx.coroutines.CoroutineScope
@@ -82,7 +83,8 @@ class CollisionEditorState(val session: WorkspaceSession, val path: String) {
     private val messageChannel = Channel<CollisionMessage>(Channel.BUFFERED)
     val messages = messageChannel.receiveAsFlow()
 
-    private var traceHandle = 0L
+    /** The open Auto trace (guarded: a late [trace] after [releaseTrace] does nothing). */
+    private var traceHandle: GuardedHandle? = null
 
     private fun say(m: CollisionMessage) {
         messageChannel.trySend(m)
@@ -220,27 +222,26 @@ class CollisionEditorState(val session: WorkspaceSession, val path: String) {
         // Not cancellable: a handle made after the sheet closed would otherwise be lost.
         val open = withContext(NonCancellable) { EngineBridge.collisionTraceOpen(dir, picture) }
         traceHandle = open.handle
-        return if (open.handle == 0L) (open.error ?: AppStrings.get(R.string.collision_cannot_trace)) else null
+        return if (open.handle == null) (open.error ?: AppStrings.get(R.string.collision_cannot_trace)) else null
     }
 
     /** The outlines at [detail] (0–100) of the open trace. */
     suspend fun trace(detail: Int): McolTrace? {
-        val h = traceHandle
-        if (h == 0L) return null
+        val h = traceHandle ?: return null
         return McolJson.trace(EngineBridge.collisionTrace(h, detail))
     }
 
     suspend fun closeTrace() {
         val h = traceHandle
-        traceHandle = 0L
-        if (h != 0L) EngineBridge.collisionTraceClose(h)
+        traceHandle = null
+        if (h != null) EngineBridge.collisionTraceClose(h)
     }
 
     /** Frees the trace without waiting (the screen left while the Auto sheet was open). */
     fun releaseTrace() {
         val h = traceHandle
-        traceHandle = 0L
-        if (h != 0L) background.launch { EngineBridge.collisionTraceClose(h) }
+        traceHandle = null
+        if (h != null) background.launch { EngineBridge.collisionTraceClose(h) }
     }
 
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -287,13 +288,14 @@ object NewCollision {
         var model = McolModel(picture, width, height, emptyList())
         if (picture != null && trace) {
             val open = EngineBridge.collisionTraceOpen(dir, picture)
-            if (open.handle != 0L) {
+            val handle = open.handle
+            if (handle != null) {
                 try {
-                    McolJson.trace(EngineBridge.collisionTrace(open.handle, 50))?.let { t ->
+                    McolJson.trace(EngineBridge.collisionTrace(handle, 50))?.let { t ->
                         model = McolEdit.applyTrace(model, t.outlines, t.width, t.height, replace = true)
                     }
                 } finally {
-                    EngineBridge.collisionTraceClose(open.handle)
+                    EngineBridge.collisionTraceClose(handle)
                 }
             }
         }

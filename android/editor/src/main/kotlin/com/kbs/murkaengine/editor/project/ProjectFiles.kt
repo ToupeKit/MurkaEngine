@@ -1,12 +1,16 @@
 package com.kbs.murkaengine.editor.project
 
 import java.io.IOException
+import java.io.InputStream
 
 /** A file or folder in the file tree of the drawer; [depth] 0 = in the project folder. */
 data class TreeItem(val entry: FileEntry, val depth: Int)
 
 /** File operations of the drawer and resource import, on top of [ProjectStorage]. */
 object ProjectFiles {
+    /** The largest text file the code editor opens (scripts and scenes are far smaller). */
+    const val MAX_TEXT_BYTES = 4L shl 20
+
     /** Files the code editor opens (text); everything else is a resource. */
     private val textExtensions = setOf("murka", "mpl", "mscn", "mproj", "mcol", "txt", "md", "json", "csv", "xml")
 
@@ -105,11 +109,15 @@ object ProjectFiles {
     }
 
     /** Copies [data] to `<folder>/<name>` without overwriting: returns the path used. */
-    suspend fun importFile(storage: ProjectStorage, folder: String, name: String, data: ByteArray): String {
+    suspend fun importFile(storage: ProjectStorage, folder: String, name: String, data: ByteArray): String =
+        importFile(storage, folder, name, data.inputStream())
+
+    /** Streams [data] to `<folder>/<name>` without overwriting: returns the path used. */
+    suspend fun importFile(storage: ProjectStorage, folder: String, name: String, data: InputStream): String {
         if (folder.isNotEmpty()) storage.createDirectory(folder)
         val unique = uniqueName(name, storage.list(folder).map { it.name }.toSet())
         val path = ProjectPaths.join(folder, unique)
-        storage.write(path, data)
+        storage.writeFrom(path, data)
         return path
     }
 }

@@ -249,6 +249,8 @@ impl Cursor {
             TokenKind::LBrace => {
                 self.bump();
                 let mut entries: Vec<(String, DataValue)> = Vec::new();
+                // A set, so a map with very many keys (a save) is not O(n²) to read.
+                let mut keys: std::collections::HashSet<String> = Default::default();
                 loop {
                     self.skip_newlines();
                     if self.eat(&TokenKind::RBrace) {
@@ -262,7 +264,7 @@ impl Cursor {
                         }
                         _ => return Err(self.expected(&t!(SceneExpectMapKey))),
                     };
-                    if entries.iter().any(|(k, _)| *k == key) {
+                    if !keys.insert(key.clone()) {
                         return Err(
                             self.error(key_span, t!(SceneSyntaxDuplicateMapKey, key = &key))
                         );

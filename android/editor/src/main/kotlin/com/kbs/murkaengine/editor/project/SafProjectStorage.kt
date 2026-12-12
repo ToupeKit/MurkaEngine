@@ -49,6 +49,10 @@ class SafProjectStorage(
                 while (c.moveToNext()) {
                     val id = c.getString(0) ?: continue
                     val name = c.getString(1) ?: continue
+                    // The folder's app names the documents: a name that is not one plain path
+                    // part ("a/../../x", "..") could make a path leave the project, or the run
+                    // mirror write outside its folder. Such a document is skipped.
+                    if (!ProjectPaths.isValidName(name)) continue
                     add(
                         Child(
                             id, name, c.getString(2) ?: "",

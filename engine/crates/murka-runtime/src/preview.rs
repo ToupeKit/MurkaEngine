@@ -406,14 +406,16 @@ impl ScenePreview {
 
     /// A GL context is current (a second call means the old one was lost).
     pub fn surface_created(&mut self, gl: glow::Context) -> Result<(), RenderError> {
-        let renderer = Renderer::new(gl)?;
-        if self.renderer.replace(renderer).is_some() {
+        // The old renderer's GL names died with its context: it goes even when the new
+        // one cannot be made (see `Player::surface_created`).
+        if self.renderer.take().is_some() {
             if let Some(engine) = self.engine.as_mut() {
                 let problems = engine.world.requeue_textures();
                 self.log
                     .extend(problems.into_iter().map(|p| format!("warning: {p}\n")));
             }
         }
+        self.renderer = Some(Renderer::new(gl)?);
         Ok(())
     }
 

@@ -42,6 +42,9 @@ sealed interface CreateResult {
 
     /** The picked folder already holds a project.mproj; nothing was written. */
     data object ProjectExists : CreateResult
+
+    /** A zip import into a picked folder would overwrite files already there ([paths]). */
+    data class FilesExist(val paths: List<String>) : CreateResult
     data class Failed(val message: String) : CreateResult
 }
 
@@ -220,8 +223,8 @@ class ProjectRepository(private val context: Context) {
     /**
      * Imports a project zip (docs/export.md §14) as a new project (always a new id) named
      * [name] (made unique in the list). A folder target is the project folder itself, like
-     * [create]; one that already holds a project.mproj is refused. A failed import removes
-     * what it wrote.
+     * [create]; one that already holds a project.mproj, or files of the same names as files
+     * of the zip, is refused. A failed import removes what it wrote.
      */
     suspend fun importZip(
         zip: java.util.zip.ZipFile,
@@ -247,6 +250,9 @@ class ProjectRepository(private val context: Context) {
                     storage = SafProjectStorage(resolver, target.treeUri, treeId)
                     if (storage.stat(MprojDocument.FILE_NAME) != null) return@withLock CreateResult.ProjectExists
                     existingTop = storage.list("").map { it.name }.toSet()
+                    // Never overwrite the user's own files in the picked folder.
+                    val clashes = com.kbs.murkaengine.editor.export.ProjectZip.conflicts(plan, storage, existingTop)
+                    if (clashes.isNotEmpty()) return@withLock CreateResult.FilesExist(clashes)
                 }
             }
             storage.createDirectory("")

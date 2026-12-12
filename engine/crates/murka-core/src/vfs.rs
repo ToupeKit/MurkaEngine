@@ -142,6 +142,13 @@ pub trait Vfs {
     /// The entries of a directory, sorted by path.
     fn list(&self, dir: &ResPath) -> io::Result<Vec<DirEntry>>;
 
+    /// Where a directory really is, when several project paths can name the same one
+    /// (symlinks in a folder on disk). Walks of the whole project use it to list every real
+    /// directory once, so symlink loops end. `None`: every path is its own directory.
+    fn real_dir(&self, _dir: &ResPath) -> Option<PathBuf> {
+        None
+    }
+
     /// Reads a UTF-8 text file. A leading BOM is kept (the lexer drops it).
     fn read_to_string(&self, path: &ResPath) -> io::Result<String> {
         String::from_utf8(self.read(path)?).map_err(|_| {
@@ -166,6 +173,9 @@ impl<T: Vfs + ?Sized> Vfs for std::rc::Rc<T> {
     }
     fn read_to_string(&self, path: &ResPath) -> io::Result<String> {
         (**self).read_to_string(path)
+    }
+    fn real_dir(&self, dir: &ResPath) -> Option<PathBuf> {
+        (**self).real_dir(dir)
     }
 }
 
@@ -214,9 +224,48 @@ impl DirVfs {
     }
 }
 
+/// The largest file [`DirVfs`] reads. Project files are read whole into memory; a huge
+/// (or endless) file from a stranger's project must be an error, not an allocation that
+/// takes the process down (on 32-bit Android a few hundred MB are already out of reach).
+pub const MAX_FILE_SIZE: u64 = 256 * 1024 * 1024;
+
 impl Vfs for DirVfs {
     fn read(&self, path: &ResPath) -> io::Result<Vec<u8>> {
-        fs::read(self.resolve(path)?)
+        use io::Read as _;
+        let real = self.resolve(path)?;
+        // A FIFO or device in the project folder would block (already in `open`) or never
+        // end: look before opening.
+        let meta = fs::metadata(&real)?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                t!(CoreVfsNotFile, path = path.as_str()),
+            ));
+        }
+        let too_large = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                t!(
+                    CoreVfsTooLarge,
+                    path = path.as_str(),
+                    mb = meta.len() / (1024 * 1024),
+                    max = MAX_FILE_SIZE / (1024 * 1024)
+                ),
+            )
+        };
+        if meta.len() > MAX_FILE_SIZE {
+            return Err(too_large());
+        }
+        // The size can change between the check and the read: never read past the cap.
+        let file = fs::File::open(&real)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(usize::try_from(meta.len()).map_err(|_| too_large())?)
+            .map_err(|_| too_large())?;
+        file.take(MAX_FILE_SIZE + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > MAX_FILE_SIZE {
+            return Err(too_large());
+        }
+        Ok(data)
     }
 
     fn exists(&self, path: &ResPath) -> bool {
@@ -249,6 +298,10 @@ impl Vfs for DirVfs {
         }
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
+    }
+
+    fn real_dir(&self, dir: &ResPath) -> Option<PathBuf> {
+        self.resolve(dir).ok()
     }
 }
 
@@ -402,6 +455,11 @@ impl Vfs for OverlayVfs {
             .into_iter()
             .map(|(path, is_dir)| DirEntry { path, is_dir })
             .collect())
+    }
+
+    fn real_dir(&self, dir: &ResPath) -> Option<PathBuf> {
+        // Folders only in the overlay have no real place (and cannot loop).
+        self.base.real_dir(dir)
     }
 }
 

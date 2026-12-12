@@ -24,6 +24,15 @@ const LOCAL_KEY_ID: &str = "1.2.840.113549.1.9.21";
 /// Key derivation iterations of new files (the JDK's default too).
 pub const ITERATIONS: u32 = 10_000;
 
+/// How deep bags inside bags and constructed OCTET STRINGs may nest. Real files nest at most
+/// once; without a limit a small hostile file recurses until the stack overflows, which aborts
+/// the process (the editor) instead of returning an error.
+const MAX_NESTING: usize = 8;
+/// Encrypted parts of the AuthenticatedSafe that are decrypted. keytool and OpenSSL write one;
+/// each costs a key derivation of up to 10 million iterations, so a file with thousands of
+/// them would keep the export busy for hours.
+const MAX_ENCRYPTED_PARTS: usize = 4;
+
 fn malformed(e: der::DerError) -> ExportError {
     bad_file(&t!(ExportKeyWhyPkcs12Damaged, error = e.to_string()))
 }
@@ -42,13 +51,20 @@ fn pbe_error(e: PbeError) -> ExportError {
 
 /// The bytes of an OCTET STRING, also in its constructed (BER) form.
 fn octet_string(tlv: &Tlv) -> der::Result<Vec<u8>> {
+    octet_string_at(tlv, 0)
+}
+
+fn octet_string_at(tlv: &Tlv, depth: usize) -> der::Result<Vec<u8>> {
     match tlv.tag {
         der::OCTET_STRING | der::CONTEXT_0_PRIMITIVE => Ok(tlv.body.to_vec()),
         0x24 | der::CONTEXT_0 => {
+            if depth >= MAX_NESTING {
+                return Err(der::DerError("an OCTET STRING nests too deep".into()));
+            }
             let mut out = Vec::new();
             let mut r = tlv.reader();
             while !r.is_empty() {
-                out.extend(octet_string(&r.next()?)?);
+                out.extend(octet_string_at(&r.next()?, depth + 1)?);
             }
             Ok(out)
         }
@@ -140,7 +156,10 @@ struct Bag {
     local_id: Option<Vec<u8>>,
 }
 
-fn parse_bags(safe_contents: &[u8], out: &mut Vec<Bag>) -> Result<(), ExportError> {
+fn parse_bags(safe_contents: &[u8], out: &mut Vec<Bag>, depth: usize) -> Result<(), ExportError> {
+    if depth >= MAX_NESTING {
+        return Err(malformed(der::DerError("bags nest too deep".into())));
+    }
     let seq = Reader::new(safe_contents)
         .expect(der::SEQUENCE, "SafeContents")
         .map_err(malformed)?;
@@ -196,7 +215,7 @@ fn parse_bags(safe_contents: &[u8], out: &mut Vec<Bag>) -> Result<(), ExportErro
             }
             // Bags inside bags (rare, but allowed).
             "1.2.840.113549.1.12.10.1.6" => {
-                parse_bags(value.raw, out)?;
+                parse_bags(value.raw, out, depth + 1)?;
                 continue;
             }
             _ => continue,
@@ -234,15 +253,20 @@ pub(crate) fn read(file: &[u8], password: &str) -> Result<Vec<StoreEntry>, Expor
         .expect(der::SEQUENCE, "AuthenticatedSafe")
         .map_err(malformed)?;
     let mut r = auth.reader();
+    let mut encrypted_parts = 0;
     while !r.is_empty() {
         let ci = r.expect(der::SEQUENCE, "ContentInfo").map_err(malformed)?;
         let (kind, inner) = content_info(&ci).map_err(malformed)?;
         match kind.as_str() {
             DATA => {
                 let safe = octet_string(&inner).map_err(malformed)?;
-                parse_bags(&safe, &mut bags)?;
+                parse_bags(&safe, &mut bags, 0)?;
             }
             ENCRYPTED_DATA => {
+                encrypted_parts += 1;
+                if encrypted_parts > MAX_ENCRYPTED_PARTS {
+                    return Err(bad_file(&t!(ExportKeyWhyTooManyEntries)));
+                }
                 let mut e = inner.reader();
                 e.small_uint("version").map_err(malformed)?;
                 let eci = e
@@ -254,7 +278,7 @@ pub(crate) fn read(file: &[u8], password: &str) -> Result<Vec<StoreEntry>, Expor
                 let Some(data) = ec.next().ok() else { continue };
                 let data = octet_string(&data).map_err(malformed)?;
                 let plain = pbe::decrypt(&alg, password, &data).map_err(pbe_error)?;
-                parse_bags(&plain, &mut bags)?;
+                parse_bags(&plain, &mut bags, 0)?;
             }
             // Public-key encrypted parts cannot be opened with a password.
             _ => continue,
@@ -389,4 +413,89 @@ pub(crate) fn write(
         &der::seq(&[&der::oid(DATA), &der::explicit0(&der::octets(&auth_safe))]),
         &mac_data,
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAFE_CONTENTS_BAG: &str = "1.2.840.113549.1.12.10.1.6";
+
+    /// A PFX without MAC whose AuthenticatedSafe holds `parts`.
+    fn pfx(parts: &[Vec<u8>]) -> Vec<u8> {
+        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let auth_safe = der::seq(&refs);
+        der::seq(&[
+            &der::uint(3),
+            &der::seq(&[&der::oid(DATA), &der::explicit0(&der::octets(&auth_safe))]),
+        ])
+    }
+
+    fn data_part(safe_contents: &[u8]) -> Vec<u8> {
+        der::seq(&[
+            &der::oid(DATA),
+            &der::explicit0(&der::octets(safe_contents)),
+        ])
+    }
+
+    #[test]
+    fn deeply_nested_bags_are_an_error_not_a_stack_overflow() {
+        let mut contents = der::seq(&[]);
+        for _ in 0..3000 {
+            contents = der::seq(&[&der::seq(&[
+                &der::oid(SAFE_CONTENTS_BAG),
+                &der::explicit0(&contents),
+            ])]);
+        }
+        let e = read(&pfx(&[data_part(&contents)]), "pw").unwrap_err();
+        assert_eq!(e.kind, ErrorKind::UnsupportedKey, "{e}");
+        assert!(e.message.contains("nest"), "{e}");
+
+        // One level of nesting, as real files may have, still works.
+        let once = der::seq(&[&der::seq(&[
+            &der::oid(SAFE_CONTENTS_BAG),
+            &der::explicit0(&der::seq(&[])),
+        ])]);
+        assert!(read(&pfx(&[data_part(&once)]), "pw").unwrap().is_empty());
+    }
+
+    #[test]
+    fn deeply_nested_octet_strings_are_an_error() {
+        let mut s = der::octets(b"x");
+        for _ in 0..3000 {
+            s = der::tlv(0x24, &s);
+        }
+        let tlv = Reader::new(&s).next().unwrap();
+        let e = octet_string(&tlv).unwrap_err();
+        assert!(e.0.contains("nests too deep"), "{e}");
+        let shallow = der::tlv(0x24, &der::tlv(0x24, &der::octets(b"ab")));
+        let tlv = Reader::new(&shallow).next().unwrap();
+        assert_eq!(octet_string(&tlv).unwrap(), b"ab");
+    }
+
+    #[test]
+    fn too_many_encrypted_parts_are_refused() {
+        let pbe = Pbes2 {
+            salt: [1; 16],
+            iv: [2; 16],
+            iterations: 1,
+        };
+        let encrypted = der::seq(&[
+            &der::oid(ENCRYPTED_DATA),
+            &der::explicit0(&der::seq(&[
+                &der::uint(0),
+                &der::seq(&[
+                    &der::oid(DATA),
+                    &pbe.algorithm(),
+                    &der::tlv(der::CONTEXT_0_PRIMITIVE, &pbe.encrypt("pw", &der::seq(&[]))),
+                ]),
+            ])),
+        ]);
+        let parts = vec![encrypted.clone(); MAX_ENCRYPTED_PARTS];
+        assert!(read(&pfx(&parts), "pw").unwrap().is_empty());
+        let parts = vec![encrypted; MAX_ENCRYPTED_PARTS + 1];
+        let e = read(&pfx(&parts), "pw").unwrap_err();
+        assert_eq!(e.kind, ErrorKind::UnsupportedKey, "{e}");
+        assert_eq!(e.message, bad_file(&t!(ExportKeyWhyTooManyEntries)).message);
+    }
 }

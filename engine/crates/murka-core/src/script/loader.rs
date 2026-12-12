@@ -1,5 +1,7 @@
 //! MurkaPL sources from the project's [`Vfs`].
 
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use murka_lang::SourceLoader;
@@ -9,6 +11,9 @@ use crate::vfs::{ResPath, Vfs};
 /// Limits of the project listing (a project is a folder the user made; keep a mistake cheap).
 const MAX_LISTED_FILES: usize = 10_000;
 const MAX_LIST_DEPTH: usize = 32;
+/// Most directory entries looked at, matching or not: a second guard (for a VFS without
+/// [`Vfs::real_dir`]) against folders that repeat without end.
+const MAX_VISITED_ENTRIES: usize = 100_000;
 
 /// Reads module sources (project-relative paths) through the project's VFS. Diagnostics
 /// name files by their project-relative path.
@@ -25,33 +30,62 @@ impl VfsLoader {
 /// Every file under `dir` whose extension is one of `extensions`, sorted. Hidden entries
 /// (`.murka/`, editor data) are skipped.
 pub(crate) fn list_files(vfs: &dyn Vfs, extensions: &[&str]) -> Vec<ResPath> {
-    let mut out = Vec::new();
-    walk(vfs, &ResPath::root(), 0, extensions, &mut out);
+    let mut walk = Walk {
+        vfs,
+        extensions,
+        out: Vec::new(),
+        budget: MAX_VISITED_ENTRIES,
+        seen: HashSet::new(),
+    };
+    walk.dir(&ResPath::root(), 0);
+    let mut out = walk.out;
     out.sort();
     out
 }
 
-fn walk(vfs: &dyn Vfs, dir: &ResPath, depth: usize, extensions: &[&str], out: &mut Vec<ResPath>) {
-    let Ok(entries) = vfs.list(dir) else {
-        return;
-    };
-    for entry in entries {
-        if out.len() >= MAX_LISTED_FILES {
+struct Walk<'a> {
+    vfs: &'a dyn Vfs,
+    extensions: &'a [&'a str],
+    out: Vec<ResPath>,
+    /// Entries that may still be looked at.
+    budget: usize,
+    /// Real directories listed so far ([`Vfs::real_dir`]): one reached again through a
+    /// symlink is skipped, so loops end at once.
+    seen: HashSet<PathBuf>,
+}
+
+impl Walk<'_> {
+    fn dir(&mut self, dir: &ResPath, depth: usize) {
+        if self.budget == 0 {
             return;
         }
-        if entry.path.file_name().starts_with('.') {
-            continue;
-        }
-        if entry.is_dir {
-            if depth < MAX_LIST_DEPTH {
-                walk(vfs, &entry.path, depth + 1, extensions, out);
+        if let Some(real) = self.vfs.real_dir(dir) {
+            if !self.seen.insert(real) {
+                return;
             }
-        } else if entry
-            .path
-            .extension()
-            .is_some_and(|e| extensions.contains(&e))
-        {
-            out.push(entry.path);
+        }
+        let Ok(entries) = self.vfs.list(dir) else {
+            return;
+        };
+        for entry in entries {
+            if self.out.len() >= MAX_LISTED_FILES || self.budget == 0 {
+                return;
+            }
+            self.budget -= 1;
+            if entry.path.file_name().starts_with('.') {
+                continue;
+            }
+            if entry.is_dir {
+                if depth < MAX_LIST_DEPTH {
+                    self.dir(&entry.path, depth + 1);
+                }
+            } else if entry
+                .path
+                .extension()
+                .is_some_and(|e| self.extensions.contains(&e))
+            {
+                self.out.push(entry.path);
+            }
         }
     }
 }

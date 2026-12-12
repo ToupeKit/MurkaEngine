@@ -423,11 +423,12 @@ private fun <T> ChoiceButton(
 
 /** The background of a launcher icon: a color or (Volumetric) a picture. */
 private fun iconBackground(icon: AppIcon): Pair<Color?, Int?> = when (icon) {
-    AppIcon.Saturn, AppIcon.Kitten -> Color(0xFFD5BAE4) to null
+    AppIcon.SaturnStars, AppIcon.Saturn, AppIcon.Kitten -> Color(0xFFD5BAE4) to null
     AppIcon.Volumetric -> null to R.drawable.ic_launcher_volumetric_background
 }
 
 private fun iconForeground(icon: AppIcon): Int? = when (icon) {
+    AppIcon.SaturnStars -> R.drawable.ic_launcher_saturn_stars_foreground
     AppIcon.Saturn -> R.drawable.ic_launcher_saturn_foreground
     AppIcon.Kitten -> R.drawable.ic_launcher_kitten_foreground
     AppIcon.Volumetric -> null

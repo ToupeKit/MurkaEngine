@@ -116,6 +116,7 @@ internal fun messageText(m: UiMessage): String = when (m.text) {
     Message.SaveFailed -> stringResource(R.string.msg_save_failed, m.arg)
     Message.NotText -> stringResource(R.string.msg_not_text, m.arg)
     Message.FileOpenFailed -> stringResource(R.string.msg_open_failed, m.arg)
+    Message.TooBig -> stringResource(R.string.msg_too_big, m.arg)
     Message.FileExists -> stringResource(R.string.msg_exists, m.arg)
     Message.InvalidName -> stringResource(R.string.msg_invalid_name, m.arg)
     Message.OpFailed -> stringResource(R.string.msg_op_failed, m.arg)

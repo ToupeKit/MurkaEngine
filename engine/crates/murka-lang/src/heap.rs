@@ -542,6 +542,16 @@ impl Heap {
         self.pending
     }
 
+    /// Counts `bytes` a list or map gained after it was allocated (`push`, a new key). Only
+    /// counted bytes schedule collections, so without this a loop that fills a fresh list
+    /// each time (one allocation, megabytes of items) would pile up garbage without bound.
+    pub fn note_growth(&mut self, bytes: usize) {
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.bytes > self.next_gc {
+            self.pending = true;
+        }
+    }
+
     pub fn alloc(&mut self, object: Object) -> GcRef {
         self.bytes = self.bytes.saturating_add(SLOT_BYTES + object.extra_bytes());
         if self.config.stress || self.bytes > self.next_gc {

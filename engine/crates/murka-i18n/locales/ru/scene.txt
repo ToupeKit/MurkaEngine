@@ -183,6 +183,7 @@ scene.load.fields_need_script = 'fields' требует строку 'script' в
 scene.load.fields_no_script = 'fields' в узле без скрипта
 scene.load.duplicate_name = повторяющееся имя узла '{name}' в '{parent}'
 scene.load.instance_cycle = цикл экземпляров: {chain}
+scene.load.too_many_nodes = сцена создаёт больше {limit} объектов (вместе с экземплярами других сцен)
 scene.load.cannot_read_scene = не удаётся прочитать сцену '{path}': {error}
 scene.load.scene_has_errors = в сцене '{path}' есть ошибки
 scene.load.override_missing = переопределение "{node}": в '{path}' нет узла по этому пути (оставлено в файле)

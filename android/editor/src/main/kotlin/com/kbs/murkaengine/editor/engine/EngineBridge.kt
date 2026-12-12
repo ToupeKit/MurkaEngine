@@ -135,8 +135,12 @@ object EngineBridge {
         }
     }
 
-    /** A picture traced once by [collisionTraceOpen]: a handle, or why there is none. */
-    class TraceOpen(val handle: Long, val error: String?)
+    /**
+     * A picture traced once by [collisionTraceOpen]: a handle, or why there is none. The handle
+     * is guarded: a [collisionTrace] that runs after [collisionTraceClose] (the Auto panel
+     * closed meanwhile) answers "closed" instead of using freed memory.
+     */
+    class TraceOpen(val handle: GuardedHandle?, val error: String?)
 
     /**
      * Decodes and traces [picture] of [projectDir] (pass `WorkspaceSession.rustProjectDir()`).
@@ -146,33 +150,37 @@ object EngineBridge {
     suspend fun collisionTraceOpen(projectDir: File, picture: String): TraceOpen = collisionLock.withLock {
         withContext(Dispatchers.Default) {
             try {
-                TraceOpen(NativeBridge.collisionTraceOpen(projectDir.absolutePath, picture), null)
+                val raw = NativeBridge.collisionTraceOpen(projectDir.absolutePath, picture)
+                TraceOpen(GuardedHandle(raw, NativeBridge::collisionTraceClose), null)
             } catch (e: UnsatisfiedLinkError) {
-                TraceOpen(0L, AppStrings.get(R.string.engine_library_missing, e.message.orEmpty()))
+                TraceOpen(null, AppStrings.get(R.string.engine_library_missing, e.message.orEmpty()))
             } catch (e: ExceptionInInitializerError) {
-                TraceOpen(0L, AppStrings.get(R.string.engine_library_failed, (e.cause?.message ?: e.message).orEmpty()))
+                TraceOpen(null, AppStrings.get(R.string.engine_library_failed, (e.cause?.message ?: e.message).orEmpty()))
             } catch (e: NoClassDefFoundError) {
-                TraceOpen(0L, AppStrings.get(R.string.engine_library_failed, e.message.orEmpty()))
+                TraceOpen(null, AppStrings.get(R.string.engine_library_failed, e.message.orEmpty()))
             } catch (e: RuntimeException) {
-                TraceOpen(0L, e.message ?: e.toString())
+                TraceOpen(null, e.message ?: e.toString())
             }
         }
     }
 
     /** The outlines and pieces of an open trace at [detail] (0..100), as raw JSON. */
-    suspend fun collisionTrace(handle: Long, detail: Int): String = collisionLock.withLock {
+    suspend fun collisionTrace(handle: GuardedHandle, detail: Int): String = collisionLock.withLock {
         withContext(Dispatchers.Default) {
-            native { NativeBridge.collisionTrace(handle, detail.coerceIn(0, 100)) }
+            native {
+                handle.use { NativeBridge.collisionTrace(it, detail.coerceIn(0, 100)) }
+                    ?: failure("the trace is closed")
+            }
         }
     }
 
-    /** Frees a trace handle (0 is ignored); the caller forgets its copy. */
-    suspend fun collisionTraceClose(handle: Long) {
-        if (handle == 0L) return
+    /** Frees a trace handle (once; a closed one is ignored). */
+    suspend fun collisionTraceClose(handle: GuardedHandle) {
+        if (handle.isClosed) return
         collisionLock.withLock {
             withContext(Dispatchers.Default) {
                 native {
-                    NativeBridge.collisionTraceClose(handle)
+                    handle.close()
                     ""
                 }
             }
@@ -193,8 +201,12 @@ object EngineBridge {
     private val exportLock = Mutex()
     private val keyLock = Mutex()
 
-    /** A running export's handle, for [exportProgress] and [exportCancel] from other coroutines. */
-    class ExportHandle internal constructor(internal val value: Long)
+    /**
+     * A running export's handle, for [exportProgress] and [exportCancel] from other coroutines.
+     * Those may run after the export freed the native handle (the poll and Cancel live on the
+     * main thread, the export ends on an IO thread): the guard turns them into no-ops then.
+     */
+    class ExportHandle internal constructor(internal val guard: GuardedHandle)
 
     /**
      * Runs one export: [onStart] gets the handle (poll [exportProgress], call [exportCancel]),
@@ -210,12 +222,12 @@ object EngineBridge {
         withContext(Dispatchers.IO) {
             try {
                 native {
-                    val handle = NativeBridge.exportCreate()
+                    val handle = GuardedHandle(NativeBridge.exportCreate(), NativeBridge::exportClose)
                     try {
                         onStart(ExportHandle(handle))
-                        NativeBridge.exportRun(handle, request, storePassword, keyPassword)
+                        NativeBridge.exportRun(handle.raw, request, storePassword, keyPassword)
                     } finally {
-                        NativeBridge.exportClose(handle)
+                        handle.close()
                     }
                 }
             } finally {
@@ -227,14 +239,15 @@ object EngineBridge {
 
     /** `stage * 10000 + permille` of a running export (0 when it cannot be read). */
     fun exportProgress(handle: ExportHandle): Int = try {
-        NativeBridge.exportProgress(handle.value)
+        handle.guard.use { NativeBridge.exportProgress(it) } ?: 0
     } catch (_: RuntimeException) {
         0
     }
 
+    /** Asks the export to stop; nothing happens when it already finished (handle freed). */
     fun exportCancel(handle: ExportHandle) {
         try {
-            NativeBridge.exportCancel(handle.value)
+            handle.guard.use { NativeBridge.exportCancel(it) }
         } catch (_: RuntimeException) {
             // Already finished.
         }

@@ -217,8 +217,8 @@ impl Renderer {
 
     /// Uploads one texture (premultiplied RGBA8), replacing an older one with the same id.
     pub fn upload_texture(&mut self, id: TextureId, image: &Image) -> Result<(), RenderError> {
-        let expected = (image.width as usize) * (image.height as usize) * 4;
-        if image.pixels.len() != expected || image.width == 0 || image.height == 0 {
+        let expected = buffer_len(image.width, image.height, 4);
+        if expected != Some(image.pixels.len()) || image.width == 0 || image.height == 0 {
             return Err(RenderError(format!(
                 "texture {} has {} bytes for {}×{} pixels",
                 id.0,
@@ -265,12 +265,12 @@ impl Renderer {
     /// `(c, c, c, c)` through the swizzle RRRR, so the sprite shader sees premultiplied white
     /// with alpha `c`. The texture is made on its first upload.
     pub fn upload_coverage(&mut self, up: &CoverageUpload) -> Result<(), RenderError> {
-        let (w, h) = (up.width as usize, up.height as usize);
         let fits = up.width > 0
             && up.height > 0
             && u64::from(up.y) + u64::from(up.rows) <= u64::from(up.height)
-            && up.pixels.len() == w * up.rows as usize;
-        if !fits {
+            && buffer_len(up.width, up.rows, 1) == Some(up.pixels.len());
+        let whole_len = buffer_len(up.width, up.height, 1);
+        let Some(whole_len) = whole_len.filter(|_| fits) else {
             return Err(RenderError(format!(
                 "coverage texture {}: {} bytes for rows {}+{} of {}×{}",
                 up.id.0,
@@ -280,7 +280,7 @@ impl Renderer {
                 up.width,
                 up.height
             )));
-        }
+        };
         let known = self
             .textures
             .get(&up.id)
@@ -291,7 +291,7 @@ impl Renderer {
             let pixels = if whole {
                 &up.pixels
             } else {
-                zeros = vec![0u8; w * h];
+                zeros = vec![0u8; whole_len];
                 &zeros
             };
             // SAFETY: the context is current (module contract); `pixels` has exactly
@@ -459,8 +459,12 @@ impl Renderer {
 
     /// Reads the framebuffer back as RGBA8 rows from the top (for screenshots and tests).
     pub fn read_pixels(&self, width: u32, height: u32) -> Vec<u8> {
+        // A size whose buffer does not fit in memory (32-bit) reads nothing.
+        let Some(len) = buffer_len(width, height, 4) else {
+            return Vec::new();
+        };
         let row = width as usize * 4;
-        let mut pixels = vec![0u8; row * height as usize];
+        let mut pixels = vec![0u8; len];
         // SAFETY: the context is current (module contract); the buffer has room for
         // width × height RGBA8 pixels with PACK_ALIGNMENT 4 (rows of 4-byte pixels need no
         // padding).
@@ -502,6 +506,17 @@ impl Renderer {
             gl.delete_program(self.program);
         }
     }
+}
+
+/// The bytes of a `width` × `height` image of `bytes_per_pixel`, or `None` when that does
+/// not fit in `usize`. The GL upload reads exactly this many bytes from the slice it gets,
+/// so the length check before it must not wrap around on 32-bit targets (where
+/// 65536 × 65536 × 1 is already 0).
+fn buffer_len(width: u32, height: u32, bytes_per_pixel: u32) -> Option<usize> {
+    let len = u64::from(width)
+        .checked_mul(u64::from(height))?
+        .checked_mul(u64::from(bytes_per_pixel))?;
+    usize::try_from(len).ok()
 }
 
 fn to_i32(v: impl Into<u64>) -> i32 {
@@ -703,6 +718,23 @@ mod tests {
         let full = quad_indices(MAX_QUADS_PER_BATCH);
         let last = u16::from_ne_bytes([full[full.len() - 2], full[full.len() - 1]]);
         assert_eq!(last, 65_535);
+    }
+
+    // Audit A4: the length checks before `tex_image_2d` must not wrap on 32-bit targets.
+    #[test]
+    fn buffer_lengths_never_wrap() {
+        assert_eq!(buffer_len(2, 3, 4), Some(24));
+        assert_eq!(buffer_len(0, 3, 4), Some(0));
+        assert_eq!(buffer_len(u32::MAX, u32::MAX, 4), None);
+        let big = buffer_len(65_536, 65_536, 1);
+        if usize::BITS == 32 {
+            assert_eq!(big, None);
+        } else {
+            assert_eq!(big, Some(1 << 32));
+        }
+        // What the old `usize` product gave on 32-bit: a wrapped 0 that an empty slice
+        // would have matched.
+        assert_eq!((65_536u32.wrapping_mul(65_536)).wrapping_mul(4), 0);
     }
 
     #[test]

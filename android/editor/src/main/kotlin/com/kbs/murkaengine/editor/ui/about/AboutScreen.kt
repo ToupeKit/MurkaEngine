@@ -64,11 +64,9 @@ private val engineComponents = listOf(
     Component("fontdue", "MIT, Apache-2.0, Zlib", R.string.about_use_text, "https://github.com/mooman219/fontdue"),
     Component("ttf-parser", "MIT, Apache-2.0", R.string.about_use_text, "https://github.com/harfbuzz/ttf-parser"),
     Component("glow", "MIT, Apache-2.0, Zlib", R.string.about_use_graphics, "https://github.com/grovesNL/glow"),
-    Component("glam", "MIT, Apache-2.0", R.string.about_use_math, "https://github.com/bitshifter/glam-rs"),
     Component("png", "MIT, Apache-2.0", R.string.about_use_images, "https://github.com/image-rs/image-png"),
     Component("zune-jpeg, zune-core", "MIT, Apache-2.0, Zlib", R.string.about_use_images, "https://github.com/etemesi254/zune-image"),
     Component("rtrb", "MIT, Apache-2.0", R.string.about_use_audio, "https://github.com/mgeier/rtrb"),
-    Component("indexmap", "Apache-2.0, MIT", R.string.about_use_language, "https://github.com/indexmap-rs/indexmap"),
     Component("jni-sys, libc, log", "MIT, Apache-2.0", R.string.about_use_android, "https://crates.io"),
 )
 
@@ -99,7 +97,7 @@ fun AboutScreen(nav: Navigator) {
     ScreenScaffold(title = stringResource(R.string.about_title), onBack = nav::back, snackbarHostState = snackbar) { padding ->
         FormColumn(padding) {
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                AppIconImage(AppIcon.Saturn, 88.dp, CircleShape)
+                AppIconImage(AppIcon.SaturnStars, 88.dp, CircleShape)
                 Spacer(Modifier.height(12.dp))
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
                 Text(

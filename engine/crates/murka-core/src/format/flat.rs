@@ -2,6 +2,8 @@
 //! later, save files (`msave 1`), `docs/mscn.md` §8.
 
 use murka_i18n::t;
+use std::collections::HashSet;
+
 use murka_lang::token::TokenKind;
 use murka_lang::{Diagnostic, SourceId};
 
@@ -33,6 +35,8 @@ pub fn parse_flat(
     let mut c = Cursor::new(source, text)?;
     let version = header(&mut c, header_word, max_version).map_err(|d| vec![d])?;
     let mut entries: Vec<PropertyDesc> = Vec::new();
+    // A set, so a file with very many keys (a save) is not O(n²) to read.
+    let mut names: HashSet<String> = HashSet::new();
     let mut errors = Vec::new();
     while !c.at(&TokenKind::Eof) {
         let entry = (|| {
@@ -48,7 +52,7 @@ pub fn parse_flat(
         })();
         match entry {
             Ok(e) => {
-                if entries.iter().any(|x| x.name == e.name) {
+                if !names.insert(e.name.clone()) {
                     errors.push(c.error(e.pos.0, t!(SceneFlatDuplicateSetting, name = &e.name)));
                 }
                 entries.push(e);

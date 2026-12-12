@@ -437,7 +437,11 @@ impl DirLoader {
                 if depth < MAX_LIST_DEPTH {
                     self.list_dir(&entry.path(), &path, depth + 1, out);
                 }
-            } else if name.ends_with(".murka") || name.ends_with(".mpl") {
+            } else if (kind.is_file() || kind.is_symlink())
+                && (name.ends_with(".murka") || name.ends_with(".mpl"))
+            {
+                // Not FIFOs, sockets or devices: listed files are read when the project is
+                // compiled.
                 out.push(path);
             }
         }
@@ -462,7 +466,13 @@ impl SourceLoader for DirLoader {
             ));
         }
         // Check the size first so a huge file is never read into memory.
-        let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
+        let meta = std::fs::metadata(&file).map_err(|e| e.to_string())?;
+        // Only regular files: a FIFO or device named `x.murka` reports size 0 and would block
+        // the read (or never end) instead of failing.
+        if !meta.is_file() {
+            return Err(t!(CliScriptNotAFile, path = real.display().to_string()));
+        }
+        let size = meta.len();
         if size > self.max_bytes {
             return Err(t!(CliScriptTooLarge, size = size, limit = self.max_bytes));
         }
@@ -867,6 +877,28 @@ fn run_screenshot(o: &RunOptions, out: &Path) -> ExitCode {
     }
 }
 
+/// The path of project file `rel` under `root` for writing (`murka scene --write`,
+/// `murka collision --write`): the file, or for a new one its nearest existing folder, must
+/// resolve inside the project, so a link in a project from someone else cannot redirect the
+/// write to a file elsewhere (`scenes/main.mscn` → `~/.bashrc`).
+pub(crate) fn project_file_for_write(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let outside = || t!(CoreVfsOutsideProject, path = rel);
+    let real_root = root
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", root.display()))?;
+    let file = root.join(rel);
+    let existing = file
+        .ancestors()
+        .find(|p| p.symlink_metadata().is_ok())
+        .ok_or_else(outside)?;
+    // A dangling link fails here too: its target is unknown.
+    let real = existing.canonicalize().map_err(|_| outside())?;
+    if !real.starts_with(&real_root) {
+        return Err(outside());
+    }
+    Ok(file)
+}
+
 /// Writes RGBA8 rows (from the top) as a PNG file.
 pub(crate) fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
     if pixels.len() != (width as usize) * (height as usize) * 4 {
@@ -1221,6 +1253,67 @@ mod tests {
             project: false,
         };
         assert_eq!(loader.display_name("a/b.murka"), "games/demo/a/b.murka");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifos_named_like_scripts_are_neither_listed_nor_read() {
+        let dir = std::env::temp_dir().join(format!("murka-cli-fifo-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.murka"), "print(1)").unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join("pipe.murka"))
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            std::fs::remove_dir_all(&dir).unwrap();
+            eprintln!("SKIPPED: mkfifo not available");
+            return;
+        }
+        let mut loader = DirLoader {
+            root: dir.clone(),
+            max_bytes: 1 << 20,
+            project: true,
+        };
+        let listed = loader.list();
+        // Would block forever before the fix.
+        let read = loader.load("pipe.murka");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(listed, vec!["main.murka"]);
+        assert!(read.unwrap_err().contains("not a file"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_writes_do_not_follow_links_out_of_the_project() {
+        let base =
+            std::env::temp_dir().join(format!("murka-cli-write-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("game");
+        std::fs::create_dir_all(dir.join("scenes")).unwrap();
+        let victim = base.join("victim.txt");
+        std::fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("scenes/main.mscn")).unwrap();
+        std::os::unix::fs::symlink(&base, dir.join("out")).unwrap();
+        std::os::unix::fs::symlink(base.join("nothing"), dir.join("dangling.mscn")).unwrap();
+        std::fs::write(dir.join("scenes/ok.mscn"), "").unwrap();
+        std::os::unix::fs::symlink("ok.mscn", dir.join("scenes/inner.mscn")).unwrap();
+
+        let to_victim = project_file_for_write(&dir, "scenes/main.mscn");
+        let through_folder = project_file_for_write(&dir, "out/new/x.mcol");
+        let dangling = project_file_for_write(&dir, "dangling.mscn");
+        let existing = project_file_for_write(&dir, "scenes/ok.mscn");
+        let new_file = project_file_for_write(&dir, "collisions/new.mcol");
+        let inner_link = project_file_for_write(&dir, "scenes/inner.mscn");
+        std::fs::remove_dir_all(&base).unwrap();
+
+        for e in [to_victim, through_folder, dangling] {
+            assert!(e.unwrap_err().contains("outside the project"));
+        }
+        assert_eq!(existing, Ok(dir.join("scenes/ok.mscn")));
+        assert_eq!(new_file, Ok(dir.join("collisions/new.mcol")));
+        assert_eq!(inner_link, Ok(dir.join("scenes/inner.mscn")));
     }
 
     #[test]

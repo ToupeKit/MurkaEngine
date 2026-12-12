@@ -38,3 +38,13 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+
+[advisories]
+# Every RustSec advisory fails the check, except the ones listed here with a reason.
+ignore = [
+    # ttf-parser 0.25.1 is unmaintained and has no successor release. It parses TTF files for
+    # murka-core (kerning) and fontdue. It is `forbid(unsafe_code)`, so a hostile font can only
+    # panic, and font loading/rasterizing runs under catch_unwind (pre-release audit 2026-12-12,
+    # docs/audit-1.0.md, answer 102a). Re-evaluate `skrifa` after 1.0.
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained, no fix; safe Rust, panics are caught; skrifa after 1.0" },
+]

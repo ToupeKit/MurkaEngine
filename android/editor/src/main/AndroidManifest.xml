@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
     The MurkaEngine editor (docs/ARCHITECTURE.md §13.1, docs/editor-ui.md).
-    MainActivity has no launcher entry of its own: the launcher icon is one of three
+    MainActivity has no launcher entry of its own: the launcher icon is one of four
     activity-aliases (App settings → App icon), exactly one of them enabled at a time.
     Changing the enabled alias at run time (SettingsRepository.setIcon) makes the launcher
     show the other icon.
@@ -31,11 +31,11 @@
         android:name="com.kbs.murkaengine.editor.EditorApplication"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
-        android:icon="@mipmap/ic_launcher_saturn"
+        android:icon="@mipmap/ic_launcher_saturn_stars"
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
         tools:targetApi="33"
-        android:roundIcon="@mipmap/ic_launcher_saturn"
+        android:roundIcon="@mipmap/ic_launcher_saturn_stars"
         android:supportsRtl="true"
         android:theme="@style/Theme.Murka.Editor">
 
@@ -58,7 +58,7 @@
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.kbs.murkaengine.files"
+            android:authorities="${applicationId}.files"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
@@ -67,8 +67,21 @@
         </provider>
 
         <activity-alias
-            android:name="com.kbs.murkaengine.editor.LauncherSaturn"
+            android:name="com.kbs.murkaengine.editor.LauncherSaturnStars"
             android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_saturn_stars"
+            android:roundIcon="@mipmap/ic_launcher_saturn_stars"
+            android:targetActivity="com.kbs.murkaengine.editor.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name="com.kbs.murkaengine.editor.LauncherSaturn"
+            android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_saturn"
             android:roundIcon="@mipmap/ic_launcher_saturn"

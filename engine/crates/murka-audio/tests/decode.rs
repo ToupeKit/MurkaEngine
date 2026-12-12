@@ -101,3 +101,40 @@ fn long_sounds_are_streamed() {
             .is_some()
     );
 }
+
+/// A 16-bit mono RIFF/WAVE file with any header rate.
+fn wav_with_rate(rate: u32, frames: usize) -> Vec<u8> {
+    let data = [0x00u8, 0x20].repeat(frames);
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&rate.wrapping_mul(2).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    b.extend_from_slice(&data);
+    b
+}
+
+// Audit A4: a header rate of billions of Hz would make the music ring buffer (half a second
+// of samples) gigabytes and the mixer's resampling loop billions of steps per frame.
+#[test]
+fn absurd_sample_rates_are_refused() {
+    for rate in [decode::MAX_SAMPLE_RATE + 1, 4_000_000_000, u32::MAX] {
+        for threshold in [10.0, 0.0] {
+            let r = decode::load_with_threshold(wav_with_rate(rate, 64), Some("wav"), threshold);
+            assert!(
+                matches!(r, Err(DecodeError::Unsupported(_))),
+                "rate {rate}: {r:?}"
+            );
+        }
+    }
+    let ok = decode::load(wav_with_rate(decode::MAX_SAMPLE_RATE, 64), Some("wav")).unwrap();
+    assert_eq!(ok.rate(), decode::MAX_SAMPLE_RATE);
+}

@@ -74,7 +74,7 @@ pub(crate) struct StoreEntry {
     pub key: ProtectedKey,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum ProtectedKey {
     /// An unencrypted PKCS#8 key.
     Plain(Zeroizing<Vec<u8>>),
@@ -82,6 +82,17 @@ pub(crate) enum ProtectedKey {
     Pbe { algorithm: Vec<u8>, data: Vec<u8> },
     /// JKS key protector blob.
     Jks(Vec<u8>),
+}
+
+impl std::fmt::Debug for ProtectedKey {
+    // Never prints key bytes: `Plain` is an unencrypted private key.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ProtectedKey::Plain(_) => "Plain(..)",
+            ProtectedKey::Pbe { .. } => "Pbe(..)",
+            ProtectedKey::Jks(_) => "Jks(..)",
+        })
+    }
 }
 
 /// The formats of key files.
@@ -388,4 +399,21 @@ pub fn write_pkcs12(
 ) -> Result<Vec<u8>, ExportError> {
     pkcs12::write(alias, pkcs8, cert, password, pkcs12::ITERATIONS)
         .map_err(|e| ExportError::new(ErrorKind::Io, t!(ExportKeyWriteFailed, error = e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_never_shows_key_bytes() {
+        let entry = StoreEntry {
+            alias: "game".into(),
+            certs: vec![],
+            key: ProtectedKey::Plain(Zeroizing::new(vec![0x42; 4])),
+        };
+        let shown = format!("{entry:?}");
+        assert!(shown.contains("Plain(..)"), "{shown}");
+        assert!(!shown.contains("66"), "{shown}");
+    }
 }

@@ -83,6 +83,7 @@ private fun seedLabel(seed: SeedColor): String = stringResource(
 @Composable
 private fun iconLabel(icon: AppIcon): String = stringResource(
     when (icon) {
+        AppIcon.SaturnStars -> R.string.icon_saturn_stars
         AppIcon.Saturn -> R.string.icon_saturn
         AppIcon.Kitten -> R.string.icon_kitten
         AppIcon.Volumetric -> R.string.icon_volumetric
@@ -124,7 +125,7 @@ fun AppSettingsScreen(app: EditorApplication, nav: Navigator) {
             )
 
             SectionTitle(stringResource(R.string.settings_app_icon))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppIcon.entries.forEach { icon ->
                     IconOption(
                         icon = icon,
@@ -306,12 +307,16 @@ private fun IconOption(icon: AppIcon, label: String, selected: Boolean, onClick:
         color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
         border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.secondary) else null,
     ) {
-        Column(Modifier.padding(horizontal = 6.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            AppIconImage(icon, 64.dp, CircleShape)
+        Column(Modifier.padding(horizontal = 4.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            // Four icons in a row: 56 dp fits a 360 dp wide phone.
+            AppIconImage(icon, 56.dp, CircleShape)
+            // Two lines for every label ("Saturn with stars"), so the four cards are equally tall.
             Text(
                 label,
                 style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
+                textAlign = TextAlign.Center,
+                minLines = 2,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 8.dp),
             )
