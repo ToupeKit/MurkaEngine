@@ -1,0 +1,14 @@
+s = "ab" + "cd"
+print(s)                            # expect: abcd
+print("ab" * 3, "-" * 5)            # expect: ababab -----
+print("[" + "x" * 0 + "]")          # expect: []
+print(len("кот"), len(""), len("hello"))  # expect: 3 0 5
+print("кот" + "ик")                 # expect: котик
+print(len("🐱"), len("a\nb"))       # expect: 1 3
+t = "same"
+u = "sa" + "me"
+print(t == u, t != u)               # expect: true false
+print("abc" < "abd", "" < "a")      # expect: true true
+print("multi\nline")
+# expect: multi
+# expect: line

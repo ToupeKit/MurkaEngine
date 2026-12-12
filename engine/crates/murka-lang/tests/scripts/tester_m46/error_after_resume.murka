@@ -1,0 +1,17 @@
+# expect-runtime-error: 5:list index 3 is out of range (length 2)
+class Base
+    func run(n)
+        wait(n)
+        return [1, 2][n]
+    end
+end
+class Kid extends Base
+    func run(n)
+        wait
+        return super.run(n)
+    end
+end
+func go()
+    return Kid().run(3)
+end
+go()

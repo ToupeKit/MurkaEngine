@@ -1,0 +1,30 @@
+l = []
+f = l.push
+f(1)
+f(2)
+print(l, type(f), type(range(3)), type(math), type(math.floor), type(random))
+# expect: [1, 2] func range module func module
+g = [1].push
+print(f == f, g == f, [1].push == [1].push)    # expect: true false false
+h = l.push
+l = nil
+print(h(5))    # expect: nil
+fs = []
+for i in range(60) do
+    t = [i]
+    fs.push(t.pop)
+end
+junk = 0
+for i in range(300) do junk += len([str(i)]) end
+s = 0
+for q in fs do s += q() end
+print(s)    # expect: 1770
+up = "héllo".upper
+print(up())    # expect: HÉLLO
+m = {}
+set = m.set
+set("a", 1)
+get = m.get
+print(m, get("a"), get("b", 7))    # expect: {"a": 1} 1 7
+m["get"] = 5
+print(m.get("get"))    # expect: 5

@@ -1,0 +1,2 @@
+n = -9223372036854775808
+n -= 1          # expect-runtime-error: integer overflow: -9223372036854775808 - 1 does not fit in an int

@@ -1,0 +1,87 @@
+func f1()
+    for i in range(3) do
+        try
+            wait
+            if i == 1 then
+                continue
+            end
+            print("body", i)
+        finally
+            wait
+            print("fin", i)
+        end
+    end
+end
+f1()
+# expect: body 0
+# expect: fin 0
+# expect: fin 1
+# expect: body 2
+# expect: fin 2
+func f2()
+    while true do
+        try
+            wait
+            break
+        finally
+            wait
+            print("fin break")
+        end
+    end
+    return "out"
+end
+print(f2())  # expect: fin break
+# expect: out
+func f3()
+    try
+        wait
+        return 1
+    finally
+        wait
+        print("fin ret")
+    end
+end
+print(f3())  # expect: fin ret
+# expect: 1
+func f4()
+    try
+        try
+            wait
+            throw "inner"
+        finally
+            wait
+            print("f4 fin")
+        end
+    catch e
+        print("outer", e.message)
+    end
+end
+f4()   # expect: f4 fin
+# expect: outer inner
+func f5()
+    try
+        wait
+        return 1
+    finally
+        return 2
+    end
+end
+print(f5())  # expect: 2
+func f6()
+    try
+        throw "a"
+    catch e
+        wait
+        throw "b"
+    finally
+        wait
+        print("f6 fin")
+    end
+end
+try
+    f6()
+catch e
+    print(e.message)
+end
+# expect: f6 fin
+# expect: b

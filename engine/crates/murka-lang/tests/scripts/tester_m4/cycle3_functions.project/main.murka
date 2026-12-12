@@ -1,0 +1,4 @@
+import "a"
+print(a.A().who(), a.b.B().who(), a.c.C().who())
+# expect: ok
+# expect: A BCA C

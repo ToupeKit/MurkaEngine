@@ -1,0 +1,18 @@
+mscn 1
+
+node Player: GameObject
+    texture = res("sprites/player.png")
+    type = "dynamic"
+    body.canRotate = false
+    script = res("scripts/player.murka")
+    fields
+        speed = 200.0
+    end
+
+    node Hat: GameObject
+        y = 60.0
+        size = [40.0, 20.0]
+        color = "#ff0000"
+        shape = "Square"
+    end
+end

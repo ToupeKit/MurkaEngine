@@ -1,0 +1,18 @@
+# The same seed gives the same sequence (determinism, spec §26).
+func sample()
+    out = []
+    for i in range(5) do
+        out.push(random.int(1, 6))
+    end
+    out.push(random.float() < 1.0)
+    out.push(random.choice(["a", "b", "c"]))
+    return out
+end
+random.seed(12345)
+a = sample()
+random.seed(12345)
+b = sample()
+print(str(a) == str(b))         # expect: true
+random.seed(7)
+c = sample()
+print(str(a) == str(c))         # expect: false

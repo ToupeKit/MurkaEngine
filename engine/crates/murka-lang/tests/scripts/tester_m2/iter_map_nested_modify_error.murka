@@ -1,0 +1,6 @@
+m = {a: 1, b: 2}
+for k in m do
+    for j in m do
+        m.clear()
+    end
+end    # expect-runtime-error: 3: map changed during iteration (a key was added or removed)

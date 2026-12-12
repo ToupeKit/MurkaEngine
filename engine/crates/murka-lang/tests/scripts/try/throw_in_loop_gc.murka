@@ -1,0 +1,18 @@
+# Many errors raised and caught under GC pressure.
+caught = 0
+for i in range(300) do
+    try
+        if i % 2 == 0 then
+            throw Error(f"e{i}", [i])
+        else
+            x = [i][i]
+        end
+    catch e
+        if e.value != nil then
+            caught += e.value[0]
+        else
+            caught += 1
+        end
+    end
+end
+print(caught)   # expect: 22500

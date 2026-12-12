@@ -1,0 +1,11 @@
+print("привет мир".upper(), "ПРИВЕТ".lower(), "кот"[1], "кот"[-1])    # expect: ПРИВЕТ МИР привет о т
+print(len("e\u{301}"), len("😀a"), "😀a"[0], "😀a"[1])    # expect: 2 2 😀 a
+print("😀,x".split(","), f"{'😀'}!")    # expect: ["😀", "x"] 😀!
+print("ПриВЕт".find("ВЕ"), "кот".sub(1), "кот".sub(0, 2), "😀😀".sub(1))    # expect: 3 от ко 😀
+print("абв".find("в"), "абв".find(""), "абв".find("г"))    # expect: 2 0 nil
+print("é" * 3, "ab" * 0, len("é" * 3))    # expect: ééé  3
+print("в" in "Привет", "ж" in "Привет")    # expect: true false
+print("Привет"[0] + "!", "😀" + "😀")    # expect: П! 😀😀
+print("ab".startsWith(""), "".endsWith(""), "a".startsWith("ab"), "abc".endsWith("bc"))
+# expect: true true false true
+print("  x y\t\n".trim() + "|")    # expect: x y|

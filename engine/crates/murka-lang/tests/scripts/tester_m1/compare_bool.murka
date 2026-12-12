@@ -1,0 +1,1 @@
+print(true < false)  # expect-runtime-error: 1: cannot compare bool and bool with '<'

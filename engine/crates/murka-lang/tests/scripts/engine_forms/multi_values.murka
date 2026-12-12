@@ -1,0 +1,44 @@
+# M4.5 L6: one target with several values makes a list.
+spawn = 0, 200
+print(spawn)                         # expect: [0, 200]
+
+class Box
+    size = 1, 1
+    var color: list = 255, 255, 255
+    const ORIGIN = 0, 0
+end
+b = Box()
+print(b.size, b.color, Box.ORIGIN)   # expect: [1, 1] [255, 255, 255] [0, 0]
+b.size = 100, 500
+print(b.size)                        # expect: [100, 500]
+
+grid = [nil, nil]
+grid[1] = "a", "b"
+print(grid)                          # expect: [nil, ["a", "b"]]
+
+# Each packing makes a new list; the values are evaluated left to right.
+func next(log, v)
+    log.push(v)
+    return v
+end
+log = []
+pair = next(log, 1), next(log, 2)
+print(pair, log)                     # expect: [1, 2] [1, 2]
+
+# Locked to list (or any) accepts the list.
+var pos: list = 0, 0
+var anything: any = 1, 2
+pos = 3, 4
+print(pos, anything)                 # expect: [3, 4] [1, 2]
+
+func locals()
+    var a = 1, 2
+    b = a, 3
+    return b
+end
+print(locals())                      # expect: [[1, 2], 3]
+
+# Several targets: unchanged (parallel assignment).
+x, y = 1, 2
+x, y = y, x
+print(x, y)                          # expect: 2 1

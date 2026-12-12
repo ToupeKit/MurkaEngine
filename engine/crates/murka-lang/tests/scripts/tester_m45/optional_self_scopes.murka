@@ -1,0 +1,64 @@
+speed = 1
+class A
+    var speed = 10
+    var q = 100
+    var e = 5
+    var n = 0
+    var items = [3, 1, 2]
+    var key = 2
+
+    func shadows(hp)
+        hp = 5
+        return hp
+    end
+    func loop()
+        for q in [1, 2] do
+            print(q)
+        end
+        q = 7
+        return self.q
+    end
+    func caught()
+        try
+            throw "boom"
+        catch e
+            print(e.message)
+        end
+        e = 6
+        return [e, self.e]
+    end
+    func nested()
+        g = func()
+            h = func()
+                n += 1
+                return n
+            end
+            return h()
+        end
+        return [g(), g(), n]
+    end
+    func sorted()
+        items.sort(func(a) return -a * key end)
+        return items
+    end
+    func bump()
+        speed += 1
+        return [speed, self.speed]
+    end
+end
+a = A()
+print(a.shadows(0))
+print(a.loop())
+print(a.caught())
+print(a.nested())
+print(a.sorted())
+print(a.bump(), speed)
+# expect: 5
+# expect: 1
+# expect: 2
+# expect: 7
+# expect: boom
+# expect: [6, 6]
+# expect: [1, 2, 2]
+# expect: [3, 2, 1]
+# expect: [11, 11] 1

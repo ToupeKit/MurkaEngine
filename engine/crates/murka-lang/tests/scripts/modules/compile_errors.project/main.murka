@@ -1,0 +1,7 @@
+# Every module of the project is compiled before anything runs.
+print("never printed")
+import "good"
+import "bad"
+y = undefined_here        # expect-error: undefined name 'undefined_here'
+# expect-error: bad.murka:2: undefined name 'zzzqqq'
+# expect-error: sub/worse.mpl:1: expected an expression, found end of file

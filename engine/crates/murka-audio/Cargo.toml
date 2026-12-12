@@ -1,0 +1,16 @@
+[package]
+name = "murka-audio"
+description = "Audio decoding and mixer for MurkaEngine (no device output)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+symphonia.workspace = true
+rtrb.workspace = true
+
+[lints]
+workspace = true

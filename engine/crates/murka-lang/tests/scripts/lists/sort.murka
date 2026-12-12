@@ -1,0 +1,24 @@
+xs = [5, -1, 3.5, 2, 2.0, 10]
+xs.sort()
+print(xs)                       # expect: [-1, 2, 2.0, 3.5, 5, 10]
+words = ["pear", "Apple", "fig", "apple"]
+words.sort()
+print(words)                    # expect: ["Apple", "apple", "fig", "pear"]
+words.sort(func(w) return len(w) end)
+print(words)                    # expect: ["fig", "pear", "Apple", "apple"]
+words.sort(func(w) return w.lower() end)
+print(words)                    # expect: ["Apple", "apple", "fig", "pear"]
+empty = []
+empty.sort()
+print(empty)                    # expect: []
+people = [{name: "b", age: 30}, {name: "a", age: 25}, {name: "c", age: 30}]
+people.sort(func(p) return -p["age"] end)
+out = []
+for p in people do
+    out.push(p["name"])
+end
+print(out)                      # expect: ["b", "c", "a"]
+print([3, math.nan, 1].copy())  # expect: [3, nan, 1]
+ns = [3, math.nan, 1]
+ns.sort()
+print(ns)                       # expect: [1, 3, nan]

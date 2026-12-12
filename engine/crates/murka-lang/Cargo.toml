@@ -1,0 +1,21 @@
+[package]
+name = "murka-lang"
+description = "MurkaPL: lexer, parser, AST, compiler, bytecode VM and GC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Messages in the process language (docs/m15.1.md §10.2); a leaf crate with no engine knowledge.
+murka-i18n.workspace = true
+
+[features]
+# Collect garbage at every safe point after any allocation by default (VmConfig::default).
+# The script test suite runs in stress mode regardless of this feature.
+gc-stress = []
+
+[lints]
+workspace = true

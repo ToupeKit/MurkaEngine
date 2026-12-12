@@ -1,0 +1,10 @@
+class Player
+    hp = 10
+    bad = 1 + nil              # expect-runtime-error: cannot add int and nil
+end
+try
+    Player()
+catch e
+    print(e.trace)             # expect: ["classes/field_init_error.murka:3 in Player.<fields>", "classes/field_init_error.murka:6 in <module>"]
+end
+Player()

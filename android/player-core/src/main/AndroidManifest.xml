@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The library declares no components: apps declare PlayerActivity themselves (the player
+    template as its launcher activity, the editor later in a separate ":game" process), always
+    with the fully qualified class name (docs/ARCHITECTURE.md §13.1).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- The renderer needs OpenGL ES 3.0. -->
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+
+</manifest>

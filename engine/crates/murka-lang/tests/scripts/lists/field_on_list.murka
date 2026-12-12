@@ -1,0 +1,2 @@
+xs = [1]
+xs.size = 3                     # expect-runtime-error: cannot set field 'size' on list

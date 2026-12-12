@@ -1,0 +1,5 @@
+import "c"
+import "a"
+class B
+  func who() return "B" + type(c.C()) + type(a.A()) end
+end

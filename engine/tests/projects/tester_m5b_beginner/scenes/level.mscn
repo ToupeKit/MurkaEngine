@@ -1,0 +1,15 @@
+mscn 1
+
+node Level: Node
+    node Floor: GameObject
+        y = -500.0
+        size = [720.0, 40.0]
+        shape = "Square"
+    end
+    node Score: Text
+        x = -300.0
+        y = 600.0
+        fixed = true
+        text = "Score: 0"
+    end
+end

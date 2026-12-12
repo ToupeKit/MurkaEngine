@@ -1,0 +1,3 @@
+import "b"
+class A extends b.B
+end

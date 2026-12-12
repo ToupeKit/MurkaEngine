@@ -1,0 +1,37 @@
+# A closure that captures a local of a function waiting on one fiber can be called from
+# another fiber: both see the same variable, also after the first fiber ends (§21.2).
+box = []
+
+func holder()
+    var n = 10
+    box.push(func()
+        n += 1
+        return n
+    end)
+    wait(1)
+    print("holder sees", n, frame())
+    n = 100
+    wait(1)
+    # The function returns here: the variable moves into the closure.
+end
+
+func user()
+    wait(0.5)
+    print("user got", box[0](), frame())
+    wait(1)
+    print("user got", box[0](), frame())
+    wait(1)
+    print("user got", box[0](), frame())
+end
+
+spawn(holder)
+spawn(user)
+wait(0.6)
+# The top-level fiber calls it too, while the holder waits.
+print("main got", box[0](), frame())
+
+# expect: user got 11 30
+# expect: main got 12 36
+# expect: holder sees 12 60
+# expect: user got 101 90
+# expect: user got 102 150

@@ -1,0 +1,6 @@
+import "a"
+print(a.late)
+# expect: caught: 'late' is not defined yet: module 'a.murka' is still loading (import cycle: a.murka -> b.murka -> a.murka)
+# expect: caught: module 'a.murka' has no member 'zzz'
+# expect: caught: cannot assign to 'late' of module 'a.murka': modules are read-only
+# expect: 5

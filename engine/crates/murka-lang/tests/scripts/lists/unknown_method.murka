@@ -1,0 +1,2 @@
+xs = [1]
+xs.psuh(2)                      # expect-runtime-error: list has no method 'psuh' (did you mean 'push'?)

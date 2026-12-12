@@ -1,0 +1,10 @@
+# A file-level variable with the same name hides the global; global.hits reaches it.
+var hits = 99
+
+func local()
+    return hits
+end
+
+func reach()
+    return global.hits
+end

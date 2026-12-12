@@ -1,0 +1,36 @@
+out = []
+for i in range(10) do
+    if i % 2 == 0 then continue end
+    if i > 7 then break end
+    out.push(i)
+end
+print(out)                      # expect: [1, 3, 5, 7]
+# Nested loops: break and continue apply to the innermost loop.
+pairs = []
+for a in range(3) do
+    for b in range(3) do
+        if b == a then continue end
+        if b > 1 then break end
+        pairs.push(f"{a}{b}")
+    end
+end
+print(pairs)                    # expect: ["01", "10", "20", "21"]
+# while inside for, for inside while.
+n = 0
+for i in range(3) do
+    j = 0
+    while true do
+        j += 1
+        if j > i then break end
+        n += 1
+    end
+end
+k = 0
+while k < 2 do
+    k += 1
+    for x in [1, 2, 3] do
+        if x == 2 then break end
+        n += 10
+    end
+end
+print(n)                        # expect: 23

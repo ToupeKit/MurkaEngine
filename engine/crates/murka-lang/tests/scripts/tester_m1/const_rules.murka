@@ -1,0 +1,7 @@
+const X = 1
+X = 2  # expect-error: 2: cannot assign to constant 'X'
+func f() X += 3 end  # expect-error: 3: cannot assign to constant 'X'
+const Z = 0
+const X = 5  # expect-error: 5: 'X' is already declared in this module
+func g() end
+g = 3  # expect-error: 7: cannot assign to 'g': top-level functions are constant

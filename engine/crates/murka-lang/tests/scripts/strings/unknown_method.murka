@@ -1,0 +1,1 @@
+"abc".uper()                    # expect-runtime-error: string has no method 'uper' (did you mean 'upper'?)

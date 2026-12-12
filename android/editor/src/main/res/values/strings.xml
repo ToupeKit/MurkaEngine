@@ -1,0 +1,809 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Every user-visible text of the editor (English; translations go into values-ru and values-uk, checked by StringsParityTest). -->
+<resources>
+    <string name="app_name" translatable="false">MurkaEngine</string>
+    <!-- Each language in its own name: the same in every values folder, never translated. -->
+    <string name="language_en" translatable="false">English</string>
+    <string name="language_ru" translatable="false">Русский</string>
+    <string name="language_uk" translatable="false">Українська</string>
+
+    <!-- Relative times (plurals: Russian and Ukrainian need one/few/many) -->
+    <string name="time_just_now">just now</string>
+    <plurals name="time_minutes_ago">
+        <item quantity="one">%1$d min ago</item>
+        <item quantity="other">%1$d min ago</item>
+    </plurals>
+    <plurals name="time_hours_ago">
+        <item quantity="one">%1$d h ago</item>
+        <item quantity="other">%1$d h ago</item>
+    </plurals>
+    <string name="time_yesterday">yesterday</string>
+    <plurals name="time_days_ago">
+        <item quantity="one">%1$d day ago</item>
+        <item quantity="other">%1$d days ago</item>
+    </plurals>
+
+    <!-- Common actions -->
+    <string name="action_back">Back</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_change">Change</string>
+    <string name="action_create">Create</string>
+    <string name="action_create_project">Create project</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_close">Close</string>
+    <string name="action_ok">OK</string>
+    <string name="error_no_app_for_link">No app on this phone can open the link</string>
+
+    <!-- Home -->
+    <string name="home_tagline">2D games on your phone</string>
+    <string name="home_projects">Projects</string>
+    <string name="home_telegram">Telegram channel</string>
+    <string name="home_telegram_hint">News and updates</string>
+    <string name="home_github">GitHub</string>
+    <string name="home_github_hint">Source code</string>
+
+    <!-- Project list -->
+    <string name="projects_title">Projects</string>
+    <string name="projects_empty_title">No projects yet</string>
+    <string name="projects_empty_text">Create your first game: it gets a main script that shows some text, ready to run.</string>
+    <string name="projects_unnamed">Unnamed project</string>
+    <string name="projects_opened">Opened %1$s</string>
+    <string name="projects_created">Created %1$s</string>
+    <string name="projects_menu">More options for %1$s</string>
+    <string name="projects_status_no_access">No access to the folder</string>
+    <string name="projects_status_missing">Folder not found</string>
+    <string name="projects_rename_title">Rename project</string>
+    <string name="projects_delete_title">Delete “%1$s”?</string>
+    <string name="projects_delete_text">All files of this project are deleted from the app. This cannot be undone.</string>
+    <string name="projects_remove_title">Remove “%1$s”?</string>
+    <string name="projects_remove_text">The project leaves the list. Its folder stays on your device, so you can open it again later.</string>
+    <string name="projects_delete_folder_too">Also delete the project folder and everything in it</string>
+    <string name="projects_remove_from_list">Remove from list</string>
+    <string name="projects_unavailable_title">Project not available</string>
+    <string name="projects_unavailable_no_access">MurkaEngine lost the permission to use this project\'s folder (for example after reinstalling). Choose the project folder again to get it back.</string>
+    <string name="projects_unavailable_missing">The project\'s folder or its project.mproj is gone: it may have been moved or deleted, or it is on a memory card that is not inserted. Choose the project folder again if it was moved.</string>
+    <string name="projects_relink">Choose folder</string>
+    <string name="projects_relink_not_project">That folder has no project.mproj. Choose the project\'s own folder.</string>
+
+    <!-- Create project -->
+    <string name="create_title">Create project</string>
+    <string name="create_name">Project name</string>
+    <string name="create_name_empty">The name cannot be empty</string>
+    <string name="create_package">Package name</string>
+    <string name="create_storage">Storage</string>
+    <string name="storage_internal">In the app</string>
+    <string name="storage_folder">In a folder…</string>
+    <string name="storage_internal_short">In the app</string>
+    <string name="storage_folder_short">In a folder</string>
+    <string name="storage_internal_hint">Fast and private. Removed when MurkaEngine is uninstalled; export the project to keep a copy.</string>
+    <string name="storage_folder_hint">A folder you choose becomes the project folder: visible in file managers and on a computer, kept after uninstalling.</string>
+    <string name="create_folder_checking">Checking the folder…</string>
+    <string name="create_folder_target">The project files go directly into “%1$s”.</string>
+    <string name="create_folder_target_not_empty">The project files go directly into “%1$s”, next to what is already there (items: %2$d).</string>
+    <string name="create_folder_has_project">“%1$s” already holds a project.</string>
+    <string name="create_error_folder_unreadable">Cannot read that folder. Choose another one.</string>
+    <string name="create_error_project_exists">That folder already holds a project (project.mproj). Choose an empty folder or add the existing project.</string>
+    <string name="create_existing_title">This folder already holds a project</string>
+    <string name="create_existing_text">“%1$s” has a project.mproj (“%2$s”). Add this project to your list? Nothing in the folder is changed.</string>
+    <string name="create_existing_listed">The project in “%1$s” is already in your list.</string>
+    <string name="create_existing_add">Add project</string>
+    <string name="create_existing_open">Open project</string>
+    <string name="create_choose_other_folder">Choose another folder</string>
+    <string name="create_not_empty_title">The folder is not empty</string>
+    <string name="create_not_empty_text">“%1$s” already has files in it (items: %2$d). project.mproj and %3$s are added next to them; nothing already there is changed or deleted.</string>
+    <string name="create_here">Create here</string>
+    <string name="create_orientation">Orientation</string>
+    <string name="orientation_landscape">Landscape</string>
+    <string name="orientation_portrait">Portrait</string>
+    <string name="orientation_auto">Auto</string>
+    <string name="orientation_auto_hint">The game turns with the phone (unless rotation is locked). Its design size turns too: 720×1280 in portrait, 1280×720 in landscape. Read screen.width, screen.height and screen.orientation in update() to place things.</string>
+    <string name="create_max_fps">Max FPS</string>
+    <string name="fps_value">%1$d FPS</string>
+    <string name="fps_unlimited">Unlimited</string>
+    <string name="create_coding_mode">Coding mode</string>
+    <string name="coding_text">Text</string>
+    <string name="coding_visual">Visual</string>
+    <string name="coding_visual_soon">Visual coding is coming soon.</string>
+    <string name="create_extension">Script file extension</string>
+    <string name="create_extension_hint">For new script files. Both .murka and .mpl always work.</string>
+    <string name="create_error_failed">Could not create the project: %1$s</string>
+
+    <!-- Package names: the rules and messages of `murka export` (engine/crates/murka-cli/src/export.rs) -->
+    <string name="package_hint">The game\'s id on the phone and in Google Play: two or more parts with dots between them, each starting with a Latin letter; only a-z, A-Z, 0-9 and _</string>
+    <string name="package_error_empty">The game has no package name</string>
+    <string name="package_error_space">Package name \"%1$s\" has a space in it</string>
+    <string name="package_error_reserved">Package name \"%1$s\" belongs to MurkaEngine itself; choose your own</string>
+    <string name="package_error_one_part">Package name \"%1$s\" needs at least two parts with a dot between them</string>
+    <string name="package_error_empty_part">Package name \"%1$s\" has an empty part (two dots together, or a dot at the start or end)</string>
+    <string name="package_error_bad_char">Package name \"%1$s\": \'%2$s\' is not allowed, only Latin letters, digits and _</string>
+    <string name="package_error_bad_start">Package name \"%1$s\": the part \'%2$s\' must start with a Latin letter</string>
+    <plurals name="package_error_too_long">
+        <item quantity="one">Package name \"%1$s\" is too long (%2$d character, at most %3$d)</item>
+        <item quantity="other">Package name \"%1$s\" is too long (%2$d characters, at most %3$d)</item>
+    </plurals>
+    <string name="package_warning_example">Package name \"%1$s\" is fine for testing, but Google Play does not accept com.example: choose your own before publishing (like %2$s)</string>
+    <string name="package_warning_keyword">Package name \"%1$s\" has the part \'%2$s\', a reserved word of Java; it may break some Android tools: choose a different word (like %3$s)</string>
+    <string name="package_warning_uppercase">Package name \"%1$s\" has capital letters; package names are usually all lowercase</string>
+
+    <!-- Project settings -->
+    <string name="project_settings_title">Project settings</string>
+    <string name="project_settings_autosave">Changes are saved to project.mproj automatically.</string>
+    <string name="project_background">Background color</string>
+    <string name="project_background_hint">The color behind the game (the engine default is #1d1d26). Letterbox bars stay black.</string>
+    <string name="project_background_reset">Reset</string>
+    <string name="project_settings_error_title">Cannot open the project</string>
+    <string name="project_settings_error_text">project.mproj could not be read: %1$s</string>
+    <string name="project_app_name">App name</string>
+    <string name="project_version">Version</string>
+    <string name="project_version_name">Version name</string>
+    <string name="project_version_code">Version code</string>
+    <string name="project_version_hint">Raise the version code with every update you publish.</string>
+    <string name="project_version_code_error">The version code is a whole number from 1 to 2100000000</string>
+    <string name="project_icon">Game icon</string>
+    <string name="project_icon_default">Default icon</string>
+    <string name="project_icon_pick">Choose from gallery</string>
+    <string name="project_icon_reset">Reset</string>
+    <string name="project_icon_hint">Stored in the project as icon.png (512 × 512) and used when the game is exported.</string>
+    <string name="project_icon_error">Could not use this picture</string>
+    <string name="project_export">Export</string>
+
+    <!-- Workspace (an open project) -->
+    <string name="workspace_open_drawer">Open the project menu</string>
+    <string name="workspace_ai">AI assistant</string>
+    <string name="workspace_save">Save</string>
+    <string name="workspace_run">Run</string>
+    <string name="workspace_files">Files</string>
+    <string name="workspace_collision_editor">Collision editor</string>
+    <string name="workspace_import_resource">Import resource</string>
+    <string name="workspace_scene_editor">Visual scene editor</string>
+    <string name="workspace_leave">Leave project</string>
+    <string name="workspace_coming_later">Coming in a later version</string>
+    <string name="workspace_not_found">This project is no longer in the project list.</string>
+
+    <!-- App settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_app_title">App settings</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_color">Color</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_app_icon">App icon</string>
+    <string name="settings_code_editor">Code editor</string>
+    <string name="settings_auto_indent">Auto-indent</string>
+    <string name="settings_auto_indent_hint">Indent the next line after if, func, for ... Off: Enter starts the new line at the left edge.</string>
+    <string name="settings_apply_note">Changes apply immediately.</string>
+    <string name="color_wallpaper">Wallpaper colors</string>
+    <string name="color_purple">Purple</string>
+    <string name="color_blue">Blue</string>
+    <string name="color_green">Green</string>
+    <string name="color_red">Red</string>
+    <string name="color_orange">Orange</string>
+    <string name="color_yellow">Yellow</string>
+    <string name="color_gray">Gray</string>
+    <string name="color_wallpaper_unavailable">Wallpaper colors need Android 12 or newer.</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_black">Black</string>
+    <string name="icon_saturn_stars">Saturn with stars</string>
+    <string name="icon_saturn">Saturn</string>
+    <string name="icon_kitten">Kitten</string>
+    <string name="icon_volumetric">Volumetric</string>
+    <string name="icon_dialog_title">Switch to the %1$s icon?</string>
+    <string name="icon_dialog_text">Your launcher may refresh, and the MurkaEngine shortcut on the home screen may disappear. You can add it again from the app list.</string>
+    <string name="icon_dialog_confirm">Switch</string>
+
+    <!-- AI assistant -->
+    <string name="ai_title">AI assistant</string>
+    <string name="ai_soon_title">Coming soon</string>
+    <string name="ai_soon_text">An assistant that knows MurkaPL and MurkaEngine and runs on your phone is planned for a later version.</string>
+    <string name="ai_input_disabled">Not available yet</string>
+
+    <!-- About -->
+    <string name="about_title">About</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_license">License</string>
+    <string name="about_license_text">MurkaEngine is free software: you can redistribute it and modify it under the terms of the GNU General Public License, version 3, with additional terms (LICENSE-ADDITIONAL-TERMS.md).</string>
+    <string name="about_game_exception">Games you make with MurkaEngine are yours: you may publish them under any license, including closed-source and commercial.</string>
+    <string name="about_fork_terms">Modified versions must say clearly that they are a fork of MurkaEngine and must not present themselves as the official app.</string>
+    <string name="about_gpl">GNU General Public License v3</string>
+    <string name="about_third_party_editor">Third-party software: editor</string>
+    <string name="about_third_party_engine">Third-party software: engine and games</string>
+    <string name="about_component">%1$s · %2$s</string>
+    <string name="about_use_ui">User interface</string>
+    <string name="about_use_android">Android integration</string>
+    <string name="about_use_kotlin">Language runtime</string>
+    <string name="about_use_colors">Color schemes</string>
+    <string name="about_use_icons">Icons</string>
+    <string name="about_use_code_editor">Code editor</string>
+    <string name="about_use_physics">Physics</string>
+    <string name="about_use_font">Default font</string>
+    <string name="about_use_audio">Sound and music</string>
+    <string name="about_use_text">Text and fonts</string>
+    <string name="about_use_graphics">Graphics</string>
+    <string name="about_use_images">Pictures</string>
+
+    <!-- Code editor (M13.2) -->
+    <string name="workspace_ai_unavailable">AI assistant is not available yet</string>
+    <string name="workspace_unsaved">Unsaved changes</string>
+    <string name="workspace_no_file_title">No file open</string>
+    <string name="workspace_no_file_text">Open a script from the project menu, or create a new file there.</string>
+    <string name="workspace_open_menu">Open the menu</string>
+    <string name="workspace_new_file">New file</string>
+    <string name="workspace_new_folder">New folder</string>
+    <string name="workspace_file_menu">More options for %1$s</string>
+    <string name="workspace_folder_expand">Show the files of %1$s</string>
+    <string name="workspace_folder_collapse">Hide the files of %1$s</string>
+    <string name="workspace_files_empty">No files yet</string>
+    <string name="workspace_undo">Undo</string>
+    <string name="workspace_redo">Redo</string>
+    <string name="workspace_console">Console</string>
+    <string name="workspace_problems_none">No problems</string>
+    <string name="workspace_problems_count">Errors: %1$d · Warnings: %2$d</string>
+    <string name="workspace_problems_failed">Check failed</string>
+
+    <string name="dialog_new_file_title">New file</string>
+    <string name="dialog_new_file_in">In %1$s</string>
+    <string name="dialog_new_file_hint">A name without an extension gets %1$s</string>
+    <string name="dialog_new_folder_title">New folder</string>
+    <string name="dialog_name">Name</string>
+    <string name="dialog_rename_title">Rename “%1$s”</string>
+    <string name="dialog_delete_title">Delete “%1$s”?</string>
+    <string name="dialog_delete_file_text">The file is deleted from the project. This cannot be undone.</string>
+    <string name="dialog_delete_folder_text">The folder and everything in it are deleted from the project. This cannot be undone.</string>
+    <string name="project_root">the project folder</string>
+
+    <string name="leave_title">Save changes?</string>
+    <string name="leave_text">These files have unsaved changes: %1$s</string>
+    <string name="leave_save">Save</string>
+    <string name="leave_discard">Don\'t save</string>
+
+    <string name="recovery_title">Unsaved work found</string>
+    <string name="recovery_text">An autosave from %1$s is newer than your last manual save (%2$s). Files: %3$s.\n\nChoose which one to keep. The other one will be deleted.</string>
+    <string name="recovery_manual">Last manual save</string>
+    <string name="recovery_autosave">Last autosave</string>
+    <string name="recovery_never">none</string>
+
+    <string name="import_title">Import resource</string>
+    <string name="import_name">File name</string>
+    <string name="import_folder">Folder in the project</string>
+    <string name="import_folder_hint">pictures/, sounds/ and fonts/ keep the project tidy. Empty = the project folder.</string>
+    <string name="import_conflict">“%1$s” already exists there.</string>
+    <string name="import_keep_both">Keep both</string>
+    <string name="import_replace">Replace</string>
+    <string name="import_action">Import</string>
+
+    <string name="msg_saved">Saved</string>
+    <string name="msg_save_failed">Could not save: %1$s</string>
+    <string name="msg_not_text">“%1$s” is not a text file. The code editor opens scripts and other text files.</string>
+    <string name="msg_open_failed">Could not open the file: %1$s</string>
+    <string name="msg_too_big">“%1$s” is too big for the code editor (at most 4 MB).</string>
+    <string name="msg_exists">“%1$s” already exists</string>
+    <string name="msg_invalid_name">“%1$s” cannot be a file name</string>
+    <string name="msg_op_failed">That did not work: %1$s</string>
+    <string name="msg_imported">Imported as %1$s</string>
+    <string name="msg_run_error">The game stopped: %1$s</string>
+    <string name="msg_run_crashed">The game closed unexpectedly</string>
+    <string name="msg_run_failed">Could not start the game: %1$s</string>
+    <string name="msg_recovered">The autosave was restored</string>
+
+    <string name="console_title">Console</string>
+    <string name="console_empty">Nothing here yet. The output of print() and the engine\'s messages from the last run appear here.</string>
+    <string name="console_clear">Clear</string>
+    <string name="console_copy">Copy</string>
+    <string name="console_crash">The game closed unexpectedly (it may have crashed). Logcat has the details.</string>
+    <string name="console_error_title">The last run stopped with an error</string>
+
+    <string name="problems_title">Problems</string>
+    <string name="problems_failed">The check could not run: %1$s</string>
+    <string name="diag_error">Error</string>
+    <string name="diag_warning">Warning</string>
+    <string name="diag_location">%1$s, line %2$d</string>
+    <string name="diag_location_col">%1$s, line %2$d, column %3$d</string>
+    <string name="diag_project">Project</string>
+
+    <!-- Session messages of scene management (docs/scene-editor.md §9) -->
+    <string name="msg_mproj_modified">Save or undo the changes of project.mproj first</string>
+    <string name="msg_scene_exists">A scene named “%1$s” already exists</string>
+    <string name="msg_scene_invalid_name">“%1$s” cannot be a scene name: use letters, digits and _, starting with a letter or _</string>
+
+    <!-- Drawer: scenes -->
+    <string name="workspace_scenes">Scenes</string>
+    <string name="workspace_new_scene">New scene</string>
+    <string name="workspace_scenes_empty">No scenes in project.mproj yet</string>
+    <string name="scene_main_mark">Main scene</string>
+    <string name="scene_menu">More options for %1$s</string>
+    <string name="scene_set_main">Set as main scene</string>
+    <string name="scene_open_script">Open script</string>
+    <string name="scene_new_title">New scene</string>
+    <string name="scene_new_hint">Letters, digits and _. Creates %1$s with an empty script.</string>
+    <string name="scene_new_invalid">Use letters, digits and _, starting with a letter or _</string>
+
+    <!-- Scene editor (docs/scene-editor.md §8) -->
+    <string name="scene_pick">Choose a scene</string>
+    <string name="scene_layers">Layers</string>
+    <string name="scene_snap">Snap to grid</string>
+    <string name="scene_grid">Grid</string>
+    <string name="scene_grid_show">Show grid</string>
+    <string name="scene_grid_size">%1$d px</string>
+    <string name="scene_errors">Errors: %1$d</string>
+    <string name="scene_no_errors">No errors</string>
+    <string name="scene_code">Open the script in the code editor</string>
+    <string name="scene_frame_label">Visible on every screen</string>
+    <string name="scene_zoom_in">Zoom in</string>
+    <string name="scene_zoom_out">Zoom out</string>
+    <string name="scene_zoom_fit">Zoom %1$d%%. Tap to fit the frame</string>
+    <string name="scene_zoom_label">%1$d%%</string>
+
+    <string name="scene_add">Add</string>
+    <string name="scene_add_square">Square</string>
+    <string name="scene_add_circle">Circle</string>
+    <string name="scene_add_text">Text</string>
+    <string name="scene_add_picture">Picture…</string>
+    <string name="scene_add_camera">Camera</string>
+    <string name="scene_add_camera_exists">This scene already has a camera</string>
+    <string name="scene_add_classes">Your classes</string>
+    <string name="scene_no_classes">No classes yet</string>
+    <string name="scene_add_scroll">Scroll</string>
+    <!-- Scene editor: Scroll and Joystick, orientation preview (docs/m15.1.md §7, §11) -->
+    <string name="scene_add_joystick">Joystick</string>
+    <string name="scene_prop_fixed">Fixed on screen</string>
+    <string name="scene_prop_fixed_hint">Stays in place on the screen when the camera moves</string>
+    <string name="scene_prop_direction">Direction</string>
+    <string name="scene_direction_vertical">Up-down</string>
+    <string name="scene_direction_horizontal">Left-right</string>
+    <string name="scene_direction_both">All ways</string>
+    <string name="scene_prop_deadzone">Deadzone (px)</string>
+    <string name="scene_prop_fling">Fling</string>
+    <string name="scene_prop_fling_hint">Keeps scrolling after a quick swipe</string>
+    <string name="scene_prop_objects">Objects inside</string>
+    <string name="scene_objects_none">None yet. Choose the objects this scroll shows.</string>
+    <string name="scene_objects_choose">Choose…</string>
+    <string name="scene_objects_title">Objects inside %1$s</string>
+    <string name="scene_objects_text">Every object with a chosen name is inside the scroll, also ones your code makes later.</string>
+    <string name="scene_member_self">This scroll itself</string>
+    <string name="scene_member_scroll">A scroll: scrolls do not nest</string>
+    <string name="scene_member_joystick">A joystick keeps its finger, so the list could not scroll</string>
+    <string name="scene_member_body">Has physics: objects in a scroll take no part in physics</string>
+    <string name="scene_member_note">Inside the scroll %1$s: shown only within its area</string>
+    <string name="scene_prop_joystick_type">Type</string>
+    <string name="scene_joystick_fixed">Fixed</string>
+    <string name="scene_joystick_dynamic">Dynamic</string>
+    <string name="scene_joystick_following">Following</string>
+    <string name="scene_joystick_type_hint">Dynamic: appears where the finger lands. Following: also moves after the finger. Both are hidden until touched (shown faint here).</string>
+    <string name="scene_prop_base_color">Base color</string>
+    <string name="scene_prop_base_picture">Base picture</string>
+    <string name="scene_prop_knob_color">Knob color</string>
+    <string name="scene_prop_knob_picture">Knob picture</string>
+    <string name="scene_prop_knob_size">Knob size</string>
+    <string name="scene_preview_landscape">Show the landscape frame</string>
+    <string name="scene_preview_portrait">Show the portrait frame</string>
+
+    <string name="scene_copy">Copy</string>
+    <string name="scene_paste">Paste</string>
+    <string name="scene_delete">Delete</string>
+    <string name="scene_forward">Bring forward</string>
+    <string name="scene_more">More actions</string>
+    <string name="scene_backward">Send backward</string>
+    <string name="scene_open_in_code">Open in code</string>
+    <string name="scene_copied">Copied %1$s</string>
+
+    <plurals name="scene_hidden_count">
+        <item quantity="one">%1$d object made in code isn\'t shown</item>
+        <item quantity="other">%1$d objects made in code aren\'t shown</item>
+    </plurals>
+    <plurals name="scene_mscn_count">
+        <item quantity="one">%1$d object of the scene file can\'t be edited here</item>
+        <item quantity="other">%1$d objects of the scene file can\'t be edited here</item>
+    </plurals>
+    <string name="scene_hidden_title">Not shown in the editor</string>
+    <string name="scene_hidden_text">The editor shows the objects that the scene script\'s top-level create lines make. Code that runs later can change them or make more.</string>
+    <string name="scene_hidden_line">Line %1$d: %2$s</string>
+    <string name="scene_mscn_row">%1$s (scene file)</string>
+
+    <string name="scene_parse_error_title">The script has a syntax error</string>
+    <string name="scene_parse_error_where">%1$s, line %2$d: %3$s</string>
+    <string name="scene_no_script_title">This scene has no script</string>
+    <string name="scene_no_script_text">The scene editor writes the scene into its script. Create one to start.</string>
+    <string name="scene_create_script">Create script</string>
+    <string name="scene_failed_title">The scene can\'t be shown</string>
+    <string name="scene_no_scenes_title">No scene to show</string>
+    <string name="scene_no_scenes_text">project.mproj has no scenes. Make one in the menu: Scenes, New scene.</string>
+
+    <string name="scene_stale">The code changed; try again</string>
+    <string name="scene_undo_reset">The code changed; scene undo starts again</string>
+    <string name="scene_locked_msg">%1$s is set in code (line %2$d)</string>
+    <string name="scene_locked_group">Several objects share this name, so this value can\'t be set here</string>
+    <string name="scene_undo_action">Undo</string>
+    <string name="scene_deleted">Deleted %1$s</string>
+
+    <!-- Properties panel (§8.1) -->
+    <string name="scene_props">Properties</string>
+    <string name="scene_props_hide">Hide properties</string>
+    <string name="scene_props_show">Show properties</string>
+    <string name="scene_prop_name">Name</string>
+    <string name="scene_prop_x">X</string>
+    <string name="scene_prop_y">Y</string>
+    <string name="scene_prop_width">Width</string>
+    <string name="scene_prop_height">Height</string>
+    <string name="scene_prop_radius">Radius</string>
+    <string name="scene_prop_size">Size</string>
+    <string name="scene_prop_text">Text</string>
+    <string name="scene_prop_color">Color</string>
+    <string name="scene_color_transparent">Transparent</string>
+    <string name="scene_prop_picture">Picture</string>
+    <string name="scene_prop_rotation">Rotation</string>
+    <string name="scene_prop_alpha">Alpha</string>
+    <string name="scene_prop_visible">Visible</string>
+    <string name="scene_prop_flip">Flip X</string>
+    <string name="scene_prop_physics">Physics</string>
+    <string name="scene_prop_zoom">Zoom</string>
+    <string name="scene_physics_none">None</string>
+    <string name="scene_physics_dynamic">Dynamic</string>
+    <string name="scene_physics_static">Static</string>
+    <string name="scene_physics_kinematic">Kinematic</string>
+    <string name="scene_picture_none">None</string>
+    <string name="scene_picture_import">Import…</string>
+    <string name="scene_picture_own_size">Picture size</string>
+    <string name="scene_rotate_left">Turn 15° left</string>
+    <string name="scene_rotate_right">Turn 15° right</string>
+    <string name="scene_locked_value">Set in code, line %1$d</string>
+    <string name="scene_locked_name">Rename it to a name without spaces to set this here</string>
+    <string name="scene_open_code_action">Open code</string>
+    <string name="scene_group_banner">Several objects are named %1$s. A line like %1$s.alpha = 50 changes the first %1$s only, so rotation, alpha, color, visibility and physics of this one can\'t be set here. Position, size and the values in its create line work for each %1$s. Tip: for a group, make a class (its body sets these values for every object) or use a Picture.</string>
+    <string name="scene_camera">Camera</string>
+    <string name="scene_camera_delete">Delete camera</string>
+    <string name="scene_camera_locked">The camera is set in code (a line written twice or a computed value); change it in the code.</string>
+    <string name="scene_kind_class">%1$s (class)</string>
+    <string name="scene_fixed_note">Fixed: drawn on top, relative to the screen</string>
+
+    <!-- Color dialog -->
+    <string name="scene_color_title">Color</string>
+    <string name="scene_color_hex">Hex</string>
+    <string name="scene_color_red">Red</string>
+    <string name="scene_color_green">Green</string>
+    <string name="scene_color_blue">Blue</string>
+    <string name="scene_color_preset">Color %1$s</string>
+    <string name="scene_apply">Apply</string>
+
+    <!-- Picture picker -->
+    <string name="scene_pick_picture">Choose a picture</string>
+    <string name="scene_no_pictures">No pictures in the project yet. Import one.</string>
+
+    <!-- Rename (§4.7) -->
+    <string name="scene_rename_title">Rename %1$s</string>
+    <string name="scene_rename_this">Only this object</string>
+    <plurals name="scene_rename_all">
+        <item quantity="one">The %1$d object named %2$s</item>
+        <item quantity="other">All %1$d objects named %2$s</item>
+    </plurals>
+    <string name="scene_rename_join">There is already an object named %1$s; both will be a group named %1$s.</string>
+    <string name="scene_rename_group_note">The other objects named %1$s keep the name, and the code that uses %1$s is not changed.</string>
+    <string name="scene_rename_next">Next</string>
+    <string name="scene_rename_confirm_title">Rename %1$s to %2$s?</string>
+    <plurals name="scene_rename_summary">
+        <item quantity="one">%1$d place will change.</item>
+        <item quantity="other">%1$d places will change.</item>
+    </plurals>
+    <string name="scene_rename_changed">Will change</string>
+    <string name="scene_rename_unchanged">Not changed (check them yourself)</string>
+    <string name="scene_place">%1$s, line %2$d</string>
+    <string name="scene_name_invalid">Use letters, digits and _, starting with a letter or _ (no keywords)</string>
+
+    <!-- Delete (§4.4) -->
+    <string name="scene_delete_title">Delete %1$s?</string>
+    <string name="scene_delete_uses">The code still uses “%1$s” in these places; they will show errors.</string>
+    <string name="scene_delete_group_first">%1$s\'s other lines will then change the next %1$s.</string>
+
+    <!-- Layers panel (§4.6) -->
+    <string name="scene_layers_fixed">Fixed (always on top)</string>
+    <string name="scene_layers_objects">Objects</string>
+    <string name="scene_layers_scene_file">Scene file</string>
+    <string name="scene_layers_note">Objects made in code are drawn in the order the code creates them.</string>
+    <string name="scene_layers_empty">No objects yet. Add one with the Add button.</string>
+    <string name="scene_group_badge">×%1$d</string>
+    <string name="scene_toggle_visible">Show or hide %1$s</string>
+    <string name="scene_layers_fixed_code">fixed is set in code</string>
+    <string name="scene_layers_drag">Long-press and drag to change the drawing order</string>
+    <!-- Run button (docs/collision-editor.md §9) -->
+    <string name="run_long_press">Run (long press: more options)</string>
+    <string name="run_normal">Run</string>
+    <string name="run_with_outlines">Run with collision outlines</string>
+
+    <!-- Collision editor (docs/collision-editor.md §5) -->
+    <string name="collision_pick_file">Choose a collision file</string>
+    <string name="collision_new">New collision…</string>
+    <string name="collision_new_title">New collision</string>
+    <string name="collision_new_picture">Picture</string>
+    <string name="collision_no_picture">No picture</string>
+    <string name="collision_new_name">File name</string>
+    <string name="collision_new_name_hint">Saved as collisions/%1$s.mcol</string>
+    <string name="collision_new_name_invalid">Not a valid file name</string>
+    <string name="collision_new_exists">A collision for this picture exists: %1$s. It will be opened.</string>
+    <string name="collision_new_width">Width</string>
+    <string name="collision_new_height">Height</string>
+    <string name="collision_new_trace">Trace the outline now</string>
+    <string name="collision_new_create">Create</string>
+    <string name="collision_new_open">Open</string>
+    <string name="collision_new_import">Import…</string>
+    <string name="collision_no_pictures">No pictures in the project yet</string>
+    <string name="collision_files_title">Collision files</string>
+    <string name="collision_open_as_text">Open as text</string>
+    <string name="collision_undo_reset">The file changed; undo starts again</string>
+    <string name="collision_stale">The file changed meanwhile; it was read again</string>
+    <string name="collision_comments_dropped">The file was rewritten in the editor\'s form; its comments are gone</string>
+    <string name="collision_snap">Snap to the grid</string>
+    <string name="collision_grid">Grid</string>
+    <string name="collision_grid_show">Show grid</string>
+    <string name="collision_grid_size">%1$d px</string>
+    <string name="collision_pieces">Show the convex pieces</string>
+    <plurals name="collision_pieces_count">
+        <item quantity="one">%1$d piece</item>
+        <item quantity="other">%1$d pieces</item>
+    </plurals>
+    <string name="collision_problems">Problems: %1$d</string>
+    <string name="collision_no_problems">No problems</string>
+    <string name="collision_problems_title">Problems</string>
+    <string name="collision_problems_none">The shapes have no problems.</string>
+    <string name="collision_text">Open as text</string>
+    <string name="collision_add">Add</string>
+    <string name="collision_add_polygon">Polygon</string>
+    <string name="collision_add_rect">Rectangle</string>
+    <string name="collision_add_circle">Circle</string>
+    <string name="collision_add_capsule">Capsule</string>
+    <string name="collision_add_auto">Auto…</string>
+    <string name="collision_draw_hint">Tap to add points</string>
+    <string name="collision_draw_done">Done</string>
+    <string name="collision_draw_cancel">Cancel</string>
+    <string name="collision_draw_undo">Remove the last point</string>
+    <string name="collision_duplicate">Duplicate</string>
+    <string name="collision_delete">Delete shape</string>
+    <string name="collision_delete_point">Delete point</string>
+    <string name="collision_more">More</string>
+    <string name="collision_to_polygon">Convert to polygon</string>
+    <string name="collision_to_front">Bring to front</string>
+    <string name="collision_to_back">Send to back</string>
+    <string name="collision_min_points">A polygon needs at least 3 points; delete the shape instead</string>
+    <string name="collision_zoom_fit">Zoom %1$d%%. Tap to fit the picture</string>
+    <plurals name="collision_kind_polygon">
+        <item quantity="one">Polygon, %1$d point</item>
+        <item quantity="other">Polygon, %1$d points</item>
+    </plurals>
+    <string name="collision_kind_rect">Rectangle</string>
+    <string name="collision_kind_circle">Circle</string>
+    <string name="collision_kind_capsule">Capsule</string>
+    <string name="collision_point">Point %1$d</string>
+    <string name="collision_numbers_title">Edit numbers</string>
+    <string name="collision_x">X</string>
+    <string name="collision_y">Y</string>
+    <string name="collision_w">Width</string>
+    <string name="collision_h">Height</string>
+    <string name="collision_r">Radius</string>
+    <string name="collision_rotation">Rotation</string>
+    <string name="collision_apply">Apply</string>
+    <string name="collision_picture_missing">The picture was not found: %1$s</string>
+    <string name="collision_choose_picture">Choose picture</string>
+    <string name="collision_picture_resized">The picture is now %1$d×%2$d (the shapes were made for %3$s×%4$s)</string>
+    <string name="collision_scale_shapes">Scale shapes</string>
+    <string name="collision_keep">Keep</string>
+    <string name="collision_parse_error_title">This collision file cannot be edited here</string>
+    <string name="collision_parse_error_where">Line %1$d: %2$s</string>
+    <string name="collision_auto_title">Auto</string>
+    <string name="collision_auto_detail">Detail</string>
+    <string name="collision_auto_less">Less</string>
+    <string name="collision_auto_more">More</string>
+    <string name="collision_auto_numbers">%1$s · %2$s · %3$s</string>
+    <plurals name="collision_auto_outlines">
+        <item quantity="one">%1$d outline</item>
+        <item quantity="other">%1$d outlines</item>
+    </plurals>
+    <plurals name="collision_auto_points">
+        <item quantity="one">%1$d point</item>
+        <item quantity="other">%1$d points</item>
+    </plurals>
+    <plurals name="collision_auto_pieces">
+        <item quantity="one">%1$d piece</item>
+        <item quantity="other">%1$d pieces</item>
+    </plurals>
+    <string name="collision_auto_replace">Replace all shapes</string>
+    <string name="collision_auto_add">Add to the shapes</string>
+    <string name="collision_auto_apply">Apply</string>
+    <string name="collision_auto_no_picture">Auto needs a picture: choose one first</string>
+    <string name="collision_auto_working">Tracing…</string>
+    <string name="collision_size_box">Size %1$s×%2$s</string>
+
+    <!-- Scene editor: the Collision field (docs/collision-editor.md §6) -->
+    <string name="scene_prop_collision">Collision</string>
+    <string name="scene_collision_auto">Automatic</string>
+    <string name="scene_collision_auto_hint">Picture outline, else rectangle or circle</string>
+    <string name="scene_collision_box">Rectangle</string>
+    <string name="scene_collision_circle">Circle</string>
+    <string name="scene_collision_texture">Picture outline (always)</string>
+    <string name="scene_collision_no_file">collision (no file chosen)</string>
+    <string name="scene_collision_new">New collision…</string>
+    <string name="scene_collision_edit">Edit collision…</string>
+    <!-- Scene editor: the Sensor switch (body.sensor, decision 74a) -->
+    <string name="scene_prop_sensor">Sensor</string>
+    <string name="scene_prop_sensor_hint">Touches (collision events) but never pushes</string>
+
+    <!-- Export: project settings (docs/export.md §13.3, §14) -->
+    <string name="export_zip_button">Export project (.zip)</string>
+    <string name="export_zip_hint">A copy of every project file, to keep or to move to another phone or a computer.</string>
+    <string name="export_apk_button">Build APK</string>
+    <string name="export_apk_hint">An app file of your game: install it on this phone or share it.</string>
+    <string name="export_aab_button">Build AAB</string>
+    <string name="export_aab_hint">An app bundle (AAB) is the file Google Play needs to publish your game.</string>
+    <string name="export_zip_done">The project was saved as a .zip</string>
+    <plurals name="export_zip_skipped_keys">
+        <item quantity="one">The project was saved as a .zip; %1$d signing key was left out</item>
+        <item quantity="other">The project was saved as a .zip; %1$d signing keys were left out</item>
+    </plurals>
+    <string name="export_zip_failed">The project could not be saved: %1$s</string>
+    <string name="export_zip_menu">Export as .zip</string>
+
+    <!-- Export APK dialog -->
+    <string name="export_dialog_title">Export APK</string>
+    <string name="export_dialog_subtitle">Choose how your game is built and signed</string>
+    <string name="export_abi">Processor type (ABI)</string>
+    <string name="export_abi_both">Both</string>
+    <string name="export_abi_missing">This MurkaEngine has no engine for %1$s</string>
+    <string name="export_abi_note_v7">Google Play needs arm64-v8a, and many new phones run only 64-bit apps. On phones that run both, Android 17 warns that the game is not compatible. Choose Both.</string>
+    <string name="export_abi_note_v7_here">This phone runs only 64-bit apps: an armeabi-v7a APK will not install on it.</string>
+    <string name="export_build_type">Build type</string>
+    <string name="export_build_vm">Bytecode VM</string>
+    <string name="export_build_aot">AOT</string>
+    <string name="export_build_aot_later">AOT (native code) is not available yet.</string>
+    <string name="export_signing">Signing</string>
+    <string name="export_key_default">Default key (for testing)</string>
+    <string name="export_key_default_hint">Made on this phone. Fine for testing; sign games you publish with your own key.</string>
+    <string name="export_key_own_hint">Key “%1$s” · %2$s</string>
+    <string name="export_key_create">Create key</string>
+    <string name="export_key_choose">Choose key</string>
+    <string name="export_key_reset">Reset to default key</string>
+    <string name="export_key_open">Signing keys</string>
+    <string name="export_debug_engine">Engine: debug build (slower). Release builds of MurkaEngine export a fast engine.</string>
+    <string name="export_action">Export APK</string>
+    <string name="export_aab_dialog_title">Export AAB</string>
+    <string name="export_aab_dialog_subtitle">An app bundle for Google Play</string>
+    <string name="export_aab_action">Export AAB</string>
+    <string name="export_aab_default_key">Google Play keeps the key of your first upload as the game\'s upload key. Create or choose your own key: the default key is only for testing.</string>
+    <string name="export_aab_upload_key">This key becomes the game\'s upload key on Google Play: keep a copy of it and its password.</string>
+
+    <!-- Signing keys -->
+    <string name="keys_title">Signing keys</string>
+    <string name="keys_hint">The key proves that updates of a game come from you. Keep a copy of your key file and its password: without them the game can never be updated.</string>
+    <string name="keys_default_hint">Made on this phone; other phones and a reinstalled MurkaEngine have another one.</string>
+    <string name="keys_import">Import key file…</string>
+    <string name="keys_save_copy">Save a copy…</string>
+    <string name="keys_menu">More options for %1$s</string>
+    <string name="keys_valid_until">Key “%1$s” · %2$s · valid until %3$s</string>
+    <string name="keys_delete_title">Delete the key “%1$s”?</string>
+    <string name="keys_delete_text">Games signed with this key can no longer be updated, unless you keep a copy of the key file and its password.</string>
+    <string name="keys_saved">The key file was saved</string>
+    <string name="keys_save_failed">The key file could not be saved: %1$s</string>
+    <string name="keys_import_failed">The key file could not be imported: %1$s</string>
+    <string name="keys_too_big">This file is too big to be a key file.</string>
+    <string name="keys_choose_alias_title">Which key?</string>
+    <string name="keys_choose_alias_text">This file holds several keys. Choose the one to sign games with.</string>
+
+    <!-- Create key -->
+    <string name="key_create_title">Create a key</string>
+    <string name="key_create_text">A new signing key made on this phone (RSA 2048, valid for about 27 years). It becomes the key of this project.</string>
+    <string name="key_create_name">Your name or studio</string>
+    <string name="key_create_alias">Key name</string>
+    <string name="key_create_alias_error">Use Latin letters, digits, _, - or .</string>
+    <string name="key_create_password">Password</string>
+    <string name="key_create_password_again">Password again</string>
+    <string name="key_create_password_short">At least 6 characters</string>
+    <string name="key_create_password_mismatch">The passwords differ</string>
+    <string name="key_create_password_again_empty">Type the password again</string>
+    <string name="key_create_working">Making the key… This takes a few seconds.</string>
+    <string name="key_create_failed">The key could not be made: %1$s</string>
+    <string name="key_backup_title">Save a copy of the key</string>
+    <string name="key_backup_text">Without this file and its password the game can never be updated. Save a copy somewhere safe, not only on this phone.</string>
+    <string name="key_backup_later">Later</string>
+
+    <!-- Password dialog -->
+    <string name="password_title">Key password</string>
+    <string name="password_text">Type the password of “%1$s”. MurkaEngine keeps it only until it closes and never saves it.</string>
+    <string name="password_key_text">The key “%1$s” has its own password: type the key password too.</string>
+    <string name="password_field">Keystore password</string>
+    <string name="password_key_field">Key password</string>
+    <string name="password_show">Show password</string>
+    <string name="password_hide">Hide password</string>
+    <string name="password_wrong">Wrong password; passwords are case-sensitive</string>
+
+    <!-- Export progress and result -->
+    <string name="export_progress_title">Building the APK</string>
+    <string name="export_step_saving">Saving changed files</string>
+    <string name="export_step_checking">Checking scripts</string>
+    <string name="export_step_key">Preparing the key</string>
+    <string name="export_step_packing">Packing files</string>
+    <string name="export_step_engine">Adding the engine</string>
+    <string name="export_step_signing">Signing</string>
+    <string name="export_cancelling">Cancelling…</string>
+    <string name="export_ready">%1$s %2$s is ready (%3$s)</string>
+    <string name="export_ready_details">%1$s · version code %2$d · %3$s</string>
+    <string name="export_cert">Certificate SHA-256: %1$s</string>
+    <string name="export_warnings">Warnings</string>
+    <string name="export_warning_no_icon">The game has no icon, so it shows MurkaEngine\'s placeholder: choose one in Project settings → Game icon.</string>
+    <string name="export_install">Install</string>
+    <string name="export_save">Save to…</string>
+    <string name="export_share">Share</string>
+    <string name="export_share_title">Share the APK</string>
+    <string name="export_saved">The APK was saved</string>
+    <string name="export_save_failed">The APK could not be saved: %1$s</string>
+    <string name="export_failed_title">The APK could not be built</string>
+    <string name="export_cancelled">The export was cancelled</string>
+    <plurals name="export_problems_title">
+        <item quantity="one">The scripts have %1$d error</item>
+        <item quantity="other">The scripts have %1$d errors</item>
+    </plurals>
+    <string name="export_problems_text">Fix them and export again. Tap an error to open its file.</string>
+    <string name="export_problem_place">%1$s, line %2$d</string>
+    <string name="export_retry">Try again</string>
+    <string name="export_aab_progress_title">Building the AAB</string>
+    <string name="export_aab_ready_hint">Upload this file in the Google Play Console. An app bundle cannot be installed directly: use Build APK to try the game on a phone.</string>
+    <string name="export_aab_share_title">Share the app bundle</string>
+    <string name="export_aab_saved">The app bundle was saved</string>
+    <string name="export_aab_save_failed">The app bundle could not be saved: %1$s</string>
+    <string name="export_aab_failed_title">The AAB could not be built</string>
+    <string name="export_warning_no_64_bit">The bundle has no arm64-v8a engine, and Google Play refuses apps without 64-bit code: export again with arm64-v8a or Both.</string>
+
+    <!-- Installing an exported game -->
+    <string name="install_permission_title">Allow installing games</string>
+    <string name="install_permission_text">To install your game, allow MurkaEngine to install apps (Settings → Install unknown apps). This is needed only once; then come back and tap Install again.</string>
+    <string name="install_permission_open">Open settings</string>
+    <string name="install_installing">Installing…</string>
+    <string name="install_done">Installed. The game is in your app list.</string>
+    <string name="install_conflict">A game with this package is installed with a different key: uninstall it first (its saves are lost), or export with the same key.</string>
+    <string name="install_downgrade">A newer version of this game is installed: raise the version code in the project settings, or uninstall the game first.</string>
+    <string name="install_incompatible">This phone cannot run this APK: export it for arm64-v8a or Both.</string>
+    <string name="install_storage">Not enough space on the phone to install the game.</string>
+    <string name="install_cancelled">The installation was cancelled.</string>
+    <string name="install_blocked">The phone blocked the installation (a device policy or a security check).</string>
+    <string name="install_invalid">The APK is damaged; export it again.</string>
+    <string name="install_other">The installation failed: %1$s</string>
+
+    <!-- Project zip import -->
+    <string name="zip_import_menu">Import project (.zip)</string>
+    <string name="zip_import_title">Import a project</string>
+    <string name="zip_import_name">Game name</string>
+    <plurals name="zip_import_files">
+        <item quantity="one">%1$d file, %2$s</item>
+        <item quantity="other">%1$d files, %2$s</item>
+    </plurals>
+    <plurals name="zip_import_keys_skipped">
+        <item quantity="one">%1$d signing key in the zip is left out.</item>
+        <item quantity="other">%1$d signing keys in the zip are left out.</item>
+    </plurals>
+    <string name="zip_import_working">Importing… %1$d of %2$d</string>
+    <string name="zip_import_reading">Reading the zip…</string>
+    <string name="zip_import_failed">The project could not be imported: %1$s</string>
+    <string name="zip_import_not_zip">This file is not a zip archive.</string>
+    <string name="zip_import_no_project">The zip has no project.mproj at its top or in its only folder.</string>
+    <string name="zip_import_unsafe">The zip has an unsafe file name (%1$s) and was not imported.</string>
+    <plurals name="zip_import_too_many">
+        <item quantity="one">The zip has %1$d file; at most 60 000 are allowed.</item>
+        <item quantity="other">The zip has %1$d files; at most 60 000 are allowed.</item>
+    </plurals>
+    <string name="zip_import_no_room">Not enough space: the project needs %1$s, %2$s are free.</string>
+    <string name="zip_import_inflates">The zip is damaged: %1$s holds more data than it says.</string>
+    <string name="zip_import_exists">The chosen folder already holds a project.</string>
+    <string name="zip_import_files_exist">The chosen folder already has files with the names of files in the zip (%1$s). Choose an empty folder.</string>
+    <!-- Engine bridge: failures that happen before the engine can answer -->
+    <string name="engine_library_missing">The engine library is missing: %1$s</string>
+    <string name="engine_library_failed">The engine library cannot be loaded: %1$s</string>
+    <string name="engine_answer_unreadable">The engine gave an unreadable answer</string>
+    <string name="engine_answer_unreadable_detail">Unreadable answer from the engine: %1$s</string>
+    <string name="collision_cannot_open">Cannot open %1$s</string>
+    <string name="collision_cannot_trace">Cannot trace the picture</string>
+    <string name="workspace_not_in_list">Not in the project list</string>
+    <string name="console_clip_label">MurkaEngine console</string>
+    <string name="keys_algorithm_unknown">unknown</string>
+    <plurals name="keys_bits">
+        <item quantity="one">%d bit</item>
+        <item quantity="other">%d bits</item>
+    </plurals>
+    <string name="keys_unusable">The key is an %1$s key of %2$s; MurkaEngine signs only with RSA keys of 2048 bits or more\nhint: create a new key in MurkaEngine (Create key)</string>
+</resources>

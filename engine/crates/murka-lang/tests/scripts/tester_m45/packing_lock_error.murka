@@ -1,0 +1,2 @@
+var n: int = 1, 2
+# expect-error: 1: cannot assign list to 'n' (locked to int)

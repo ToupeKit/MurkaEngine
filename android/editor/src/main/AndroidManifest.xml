@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The MurkaEngine editor (docs/ARCHITECTURE.md §13.1, docs/editor-ui.md).
+    MainActivity has no launcher entry of its own: the launcher icon is one of four
+    activity-aliases (App settings → App icon), exactly one of them enabled at a time.
+    Changing the enabled alias at run time (SettingsRepository.setIcon) makes the launcher
+    show the other icon.
+    allowBackup is off for now: Android's auto backup stops at 25 MB (projects would soon
+    exceed it), and the project list holds folder grants that do not move to another device.
+    PlayerActivity (player-core) runs games from the code editor in the separate ":game"
+    process (docs/ARCHITECTURE.md §13.1): a crash or a stuck script never takes the editor
+    down, and the process ends with every run. The orientation is locked at run time from the
+    project (EXTRA_ORIENTATION).
+    Game export (docs/export.md §13.4): REQUEST_INSTALL_PACKAGES for the "Install" button
+    (a PackageInstaller session; the user allows "Install unknown apps" once), the
+    InstallResultReceiver that gets the session's status, and a FileProvider that shares the
+    exported APK (cache/export/) with other apps.
+    Languages (docs/m15.1.md §10.1): English, Russian, Ukrainian, chosen in App settings and
+    applied with AppCompatDelegate.setApplicationLocales. localeConfig lists them for the system's
+    per-app language screen (Android 13+, stored by the system). On Android 8-12 AppLocale keeps
+    the choice in its own SharedPreferences and hands it to AppCompat at every start. AppCompat's
+    autoStoreLocales is NOT used: on Android 13+ its first-start sync copied its empty store over
+    the English default set in EditorApplication.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application
+        android:name="com.kbs.murkaengine.editor.EditorApplication"
+        android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
+        android:icon="@mipmap/ic_launcher_saturn_stars"
+        android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
+        tools:targetApi="33"
+        android:roundIcon="@mipmap/ic_launcher_saturn_stars"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Murka.Editor">
+
+        <activity
+            android:name="com.kbs.murkaengine.editor.MainActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name="com.kbs.murkaengine.player.core.PlayerActivity"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+            android:exported="false"
+            android:process=":game"
+            android:theme="@style/Theme.Murka.Game" />
+
+        <receiver
+            android:name="com.kbs.murkaengine.editor.export.InstallResultReceiver"
+            android:exported="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <activity-alias
+            android:name="com.kbs.murkaengine.editor.LauncherSaturnStars"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_saturn_stars"
+            android:roundIcon="@mipmap/ic_launcher_saturn_stars"
+            android:targetActivity="com.kbs.murkaengine.editor.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name="com.kbs.murkaengine.editor.LauncherSaturn"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_saturn"
+            android:roundIcon="@mipmap/ic_launcher_saturn"
+            android:targetActivity="com.kbs.murkaengine.editor.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name="com.kbs.murkaengine.editor.LauncherKitten"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_kitten"
+            android:roundIcon="@mipmap/ic_launcher_kitten"
+            android:targetActivity="com.kbs.murkaengine.editor.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name="com.kbs.murkaengine.editor.LauncherVolumetric"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_volumetric"
+            android:roundIcon="@mipmap/ic_launcher_volumetric"
+            android:targetActivity="com.kbs.murkaengine.editor.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+    </application>
+
+</manifest>

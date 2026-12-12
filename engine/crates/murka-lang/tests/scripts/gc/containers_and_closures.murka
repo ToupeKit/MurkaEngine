@@ -1,0 +1,25 @@
+# Many short-lived lists, maps, closures, strings used as map keys and iterators. Runs in GC
+# stress mode too: everything still reachable must survive every collection.
+keep = []
+grid = {}
+for round in range(30) do
+    tmp = []
+    for i in range(20) do
+        key = f"{round},{i}"            # a runtime string used as a map key (interned)
+        grid[key] = [i, {v: i * 2}]
+        # `round` and `i` are fresh per iteration; `key` is a module variable (shared).
+        tmp.push(func() return f"{round},{i}!" end)
+    end
+    keep.push(tmp[round % 20])
+    # Drop most of the keys again so their interned strings can be collected.
+    if round > 0 then
+        for i in range(20) do
+            grid.remove(f"{round - 1},{i}")
+        end
+    end
+end
+print(len(grid), grid["29,7"][1]["v"])   # expect: 20 14
+print(keep[0](), keep[29](), key)        # expect: 0,0! 29,9! 29,19
+words = "b a d c".split()
+words.sort(func(w) return w + w end)     # the key strings are garbage after the sort
+print(words.join(""))                    # expect: abcd

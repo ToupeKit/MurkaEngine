@@ -1,0 +1,13 @@
+m = {a: 1, b: 2}
+print(m.get("a"), m.get("z"), m.get("z", 0))    # expect: 1 nil 0
+m.set("c", 3)
+print(m.contains("c"), m.contains("q"))         # expect: true false
+print(m.remove("a"), m.remove("nope"), m)       # expect: 1 nil {"b": 2, "c": 3}
+print(m.keys(), m.values())     # expect: ["b", "c"] [2, 3]
+c = m.copy()
+c["d"] = 4
+print(m, c)                     # expect: {"b": 2, "c": 3} {"b": 2, "c": 3, "d": 4}
+m.clear()
+print(m, len(m), "b" in c)      # expect: {} 0 true
+g = c.get
+print(g("d"), str(g))           # expect: 4 <func map.get>

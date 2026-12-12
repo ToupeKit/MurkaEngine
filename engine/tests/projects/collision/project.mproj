@@ -1,0 +1,8 @@
+mproj 1
+
+# Fixture for M14.1: a collision file (a concave cup), traced outlines ("auto") and mirroring.
+name = "Collision"
+package = "com.example.collision"
+mainScene = "Main"
+scenes = {Main: {file: res("scenes/main.mscn"), script: res("main.murka")}}
+display = {width: 1280, height: 720, orientation: "landscape"}

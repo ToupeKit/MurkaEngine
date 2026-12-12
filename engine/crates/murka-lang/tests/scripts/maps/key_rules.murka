@@ -1,0 +1,21 @@
+m = {}
+m[1] = "int"
+m[1.0] = "float one"            # same key as 1
+m[1.5] = "float"
+m["1"] = "string"
+print(m, len(m))                # expect: {1: "float one", 1.5: "float", "1": "string"} 3
+print(m.keys())                 # expect: [1, 1.5, "1"]
+# Runtime-built strings find keys made from literals (strings compare by content).
+k = "na" + "me"
+m2 = {name: 1}
+print(m2[k], k in m2, ("n" + "ame") in m2)    # expect: 1 true true
+# Reference keys compare by identity.
+a = [1]
+b = [1]
+m3 = {}
+m3[a] = "a"
+print(a in m3, b in m3, m3.get(b, "missing"))   # expect: true false missing
+print(nil in m3, math.nan in m3)    # expect: false false
+m4 = {}
+m4[-0.0] = "zero"
+print(m4[0])                    # expect: zero

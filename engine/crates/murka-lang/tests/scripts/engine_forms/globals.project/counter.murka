@@ -1,0 +1,10 @@
+global hits = 0
+global LEVEL_NAME: string = "forest"
+
+func hit()
+    hits += 1
+end
+
+func read()
+    return hits
+end

@@ -1,0 +1,15 @@
+global x: int = "a"              # expect-error: cannot assign string to 'x' (locked to int)
+global const K = 1
+K = 2                            # expect-error: cannot assign to constant 'K'
+global.K += 1                    # expect-error: cannot assign to constant 'K'
+x = "b"                          # expect-error: cannot assign string to 'x' (locked to int)
+print(global.nope)               # expect-error: there is no global 'nope': no file declares it with 'global nope'
+print(global.scroe)              # expect-error: there is no global 'scroe': no file declares it with 'global scroe' (did you mean 'score'?)
+global score = 0
+global score = 1                 # expect-error: global 'score' is already declared in this file
+global print = 1                 # expect-error: 'print' is a built-in name and cannot be a global
+var y = 1
+global y = 2                     # expect-error: 'y' is already declared in this module
+func f()
+    global.x = true              # expect-error: cannot assign bool to 'x' (locked to int)
+end

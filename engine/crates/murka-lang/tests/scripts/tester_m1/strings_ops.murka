@@ -1,0 +1,10 @@
+print("ab" * 3, "x" * 0, "" * 5, "x" * 1)    # expect: ababab   x
+print("a" + "b" + "c", "кот" + "ик")      # expect: abc котик
+print("a" < "b", "Z" < "a", "é" > "z")    # expect: true true true
+print("ab" < "abc", "" < "a", "Я" > "я")  # expect: true true false
+print("abc" < "abd", "a" <= "a", "b" >= "a")  # expect: true true true
+print("\u{0}" < "\u{1}", "a" < "a\u{0}")  # expect: true true
+print("😀" > "я")                         # expect: true
+print(len("кот"), len(""), len("😀"), len("e\u{301}"))  # expect: 3 0 1 2
+print(len("a\tb\n"))                     # expect: 4
+print("a # not a comment", '# x')         # expect: a # not a comment # x

@@ -1,0 +1,1 @@
+x = len(5)                      # expect-runtime-error: len() expects a string, list, map or range, got int

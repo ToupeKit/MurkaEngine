@@ -1,0 +1,36 @@
+func hi() print("hi") end
+class C
+    var f = hi
+    func g() print("g") end
+    func h()
+        g
+        self.g
+        (g)
+    end
+end
+c = C()
+c.f
+c.g
+(c.g)
+(hi)
+hi
+x = 1; hi
+hi; x = 2
+print(x)
+c.h()
+global gf = func() print("gf") end
+global.gf
+gf
+# expect: hi
+# expect: g
+# expect: g
+# expect: hi
+# expect: hi
+# expect: hi
+# expect: hi
+# expect: 2
+# expect: g
+# expect: g
+# expect: g
+# expect: gf
+# expect: gf

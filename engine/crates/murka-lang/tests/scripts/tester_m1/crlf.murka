@@ -1,0 +1,6 @@
+print(1)  # expect: 1
+x = """a
+b"""
+print(len(x), "q")  # expect: 3 q
+# c
+print(2)  # expect: 2

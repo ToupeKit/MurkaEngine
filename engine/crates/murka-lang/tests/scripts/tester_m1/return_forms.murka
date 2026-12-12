@@ -1,0 +1,7 @@
+func f() return end
+print(f())  # expect: nil
+func g() return nil end
+print(g())  # expect: nil
+func h()
+end
+print(h())  # expect: nil

@@ -1,0 +1,6 @@
+# An error in the key function is reported where it happened, with the sort call below it.
+func key(x)
+    return x + "s"              # expect-runtime-error: cannot add int and string
+end
+xs = [2, 1]
+xs.sort(key)

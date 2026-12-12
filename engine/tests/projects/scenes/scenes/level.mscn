@@ -1,0 +1,41 @@
+mscn 1
+
+resource floor_color = "#808080"
+
+node Level: Node
+    node Floor: GameObject
+        y = -300.0
+        size = [1280.0, 40.0]
+        color = $floor_color
+        shape = "Square"
+        type = "static"
+    end
+
+    instance Hero: res("scenes/player.mscn")
+        x = -200.0
+        rotation = 90.0
+        fields
+            speed = 250.0
+        end
+        override "Hat"
+            color = "#0000ff"
+        end
+    end
+
+    node Coin: GameObject
+        x = 100.0
+        size = [30.0, 30.0]
+        color = "#ffd700"
+        shape = "Circle"
+    end
+    node Gem: GameObject
+        x = 150.0
+    end
+    node Score: Text
+        x = -560.0
+        y = 320.0
+        alpha = 50.0
+        fixed = true
+        text = "Score: 0"
+    end
+end

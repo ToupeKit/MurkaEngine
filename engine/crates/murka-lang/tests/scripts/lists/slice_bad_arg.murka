@@ -1,0 +1,1 @@
+[1, 2].slice("a")               # expect-runtime-error: list.slice() expects an int, got string

@@ -1,0 +1,34 @@
+# expect: wait() takes 0 to 1 arguments but 2 were given
+var w = wait
+try
+    w(1, 2)
+catch e
+    print(e.message)
+end
+x = wait
+print(x)    # expect: <func wait>
+wait
+wait()
+print(wait(0)) # expect: nil
+class K
+    func toString()
+        wait
+        return "k"
+    end
+end
+try
+    print(f"{K()}")
+catch e
+    print(e.message)
+end
+# expect: wait cannot be used in a function that is called by a built-in function (such as a sort key function or toString)
+try
+    print([3, 1].sort(func(a)
+        wait
+        return a
+    end))
+catch e
+    print(e.message)
+end
+# expect: wait cannot be used in a function that is called by a built-in function (such as a sort key function or toString)
+print(frame())  # expect: 3

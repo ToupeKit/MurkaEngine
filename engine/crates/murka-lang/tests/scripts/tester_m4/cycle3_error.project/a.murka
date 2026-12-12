@@ -1,0 +1,4 @@
+print("a start")
+import "b"
+print("a end")
+func fa() return "fa" end

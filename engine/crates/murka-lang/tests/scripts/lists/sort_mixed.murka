@@ -1,0 +1,2 @@
+xs = [1, "a"]
+xs.sort()                       # expect-runtime-error: list.sort() cannot compare numbers with strings

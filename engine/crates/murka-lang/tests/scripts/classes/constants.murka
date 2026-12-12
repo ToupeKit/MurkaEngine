@@ -1,0 +1,25 @@
+class Config
+    const SIZE = 4
+    const NAMES = ["a", "b"]
+end
+class Child extends Config
+    const SIZE = 8            # constants may be overridden like methods
+end
+print(Config.SIZE, Child.SIZE, Child.NAMES)   # expect: 4 8 ["a", "b"]
+c = Child()
+print(c.SIZE)                                 # expect: 8
+try
+    c.SIZE = 1
+catch e
+    print(e.message)                          # expect: cannot assign to constant 'SIZE' of Child
+end
+try
+    Config.SIZE = 1
+catch e
+    print(e.message)                          # expect: cannot assign to 'Config.SIZE': classes are read-only
+end
+try
+    print(Config.SIEZ)
+catch e
+    print(e.message)                          # expect: class Config has no constant 'SIEZ' (did you mean 'SIZE'?)
+end

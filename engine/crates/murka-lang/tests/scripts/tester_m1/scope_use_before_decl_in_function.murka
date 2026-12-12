@@ -1,0 +1,4 @@
+func f()
+  print(a)  # expect-error: 2: undefined name 'a'
+  a = 1
+end

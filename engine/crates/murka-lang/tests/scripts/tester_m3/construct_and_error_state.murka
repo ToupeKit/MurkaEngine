@@ -1,0 +1,121 @@
+class Rec
+    child = Rec()
+end
+try
+    Rec()
+catch e
+    print("rec", e.message)
+end
+class Fail
+    a = 1
+    b = self.a.nope
+end
+for i in range(3) do
+    try
+        Fail()
+    catch e
+        print(e.message)
+    end
+end
+class InitFail
+    func init(x)
+        self.v = [x]
+        if x > 1 then throw "init " + str(x) end
+    end
+    v = nil
+end
+objs = []
+for i in range(4) do
+    try
+        objs.push(InitFail(i))
+    catch e
+        objs.push(e.message)
+    end
+end
+print(len(objs), objs[3])
+class NoSuper extends Error
+    func init()
+        self.message = "custom"
+    end
+end
+try
+    throw NoSuper()
+catch e
+    print(e.message, e.value, type(e))
+end
+class ES extends Error
+    func toString() return "ES!" end
+end
+print(ES("m"), str(ES("m")))
+try
+    throw ES("zz")
+catch e
+    print(e.message, e)
+end
+class Shadow
+    func init()
+        self.message = "x"
+    end
+    message = ""
+end
+# error in catch body with finally in function returns
+func f()
+    try
+        throw 1
+    catch e
+        throw 2
+    finally
+        print("fin")
+    end
+end
+try
+    f()
+catch e
+    print(e.message)
+end
+# stack overflow inside finally during unwinding
+func inf() return inf() end
+func g()
+    try
+        throw "orig"
+    finally
+        try
+            inf()
+        catch e
+            print("inner overflow caught")
+        end
+    end
+end
+try
+    g()
+catch e
+    print("outer got", e.message)
+end
+# overflow thrown inside catch handler
+func h(n)
+    try
+        throw "t"
+    catch e
+        return h(n + 1)
+    end
+end
+try
+    h(0)
+catch e
+    print("h overflow", e.message)
+end
+print("alive")
+# expect: rec stack overflow (more than 1000 nested calls)
+# expect: int has no field 'nope'
+# expect: int has no field 'nope'
+# expect: int has no field 'nope'
+# expect: 4 init 3
+# expect: custom nil NoSuper
+# expect: ES! ES!
+# expect: zz ES!
+# expect: fin
+# expect: 2
+# expect: inner overflow caught
+# expect: outer got orig
+# expect: h overflow stack overflow (more than 1000 nested calls)
+# expect: alive

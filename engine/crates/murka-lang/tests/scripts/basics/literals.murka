@@ -1,0 +1,19 @@
+print(42)                       # expect: 42
+print(1_000_000)                # expect: 1000000
+print(0xFF, 0b1010, 0x7fff_ffff)  # expect: 255 10 2147483647
+print(-9223372036854775808)     # expect: -9223372036854775808
+print(9223372036854775807)      # expect: 9223372036854775807
+print(3.25, 0.5, 1e-3)          # expect: 3.25 0.5 0.001
+print(2.0e10, 1_000.5, 1E+2)    # expect: 20000000000.0 1000.5 100.0
+print(1e20, 1.0, 2.5e-8)        # expect: 1e20 1.0 2.5e-8
+print("q\"q", 'single \'s\'')   # expect: q"q single 's'
+print("\x41\u{42}\u{1F431}")    # expect: AB🐱
+print("кот", 'mixed "quotes"')  # expect: кот mixed "quotes"
+print(true, false, nil)         # expect: true false nil
+s = """
+first line
+second line"""
+print(s)
+# expect: first line
+# expect: second line
+print("""inline""")             # expect: inline

@@ -1,0 +1,1 @@
+print(f"Record: {load(\"best", 0)}")    # expect-error: unterminated string in f-string: a string that starts with \" ends with \"

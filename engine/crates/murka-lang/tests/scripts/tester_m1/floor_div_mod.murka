@@ -1,0 +1,11 @@
+# Section 3.3: // is floor division, % is floored modulo (sign of the divisor).
+print(7 // 2, -7 // 2, 7 // -2, -7 // -2)   # expect: 3 -4 -4 3
+print(7 % 2, -7 % 2, 7 % -2, -7 % -2)       # expect: 1 1 -1 -1
+print(0 % 5, 0 // -5)                       # expect: 0 0
+print(7.0 // 2, -7.0 // 2, 7 // -2.0)       # expect: 3.0 -4.0 -4.0
+print(-7.5 % 2, 7.5 % -2, 5 % 2.5)          # expect: 0.5 -0.5 0.0
+print(9223372036854775807 // 2)             # expect: 4611686018427387903
+print(-9223372036854775807 % 10)            # expect: 3
+print(9223372036854775807 % -10)            # expect: -3
+x = -9223372036854775807 - 1
+print(x // 1, x % 7)                        # expect: -9223372036854775808 6

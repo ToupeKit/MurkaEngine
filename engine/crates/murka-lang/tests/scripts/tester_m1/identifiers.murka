@@ -1,0 +1,4 @@
+_ = 1; __x = 2; ending = 3; iffy = 4; nilx = 5; true1 = 6; _1a = 7; a_b_c = 8
+print(_, __x, ending, iffy, nilx, true1, _1a, a_b_c)  # expect: 1 2 3 4 5 6 7 8
+True = 9; NIL = 10; And = 11
+print(True, NIL, And)  # expect: 9 10 11

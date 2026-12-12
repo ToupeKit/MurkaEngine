@@ -1,0 +1,17 @@
+# Class-body lines (engine-api.md §3.2): `p = v` for an inherited member sets its default for
+# every new object; other code belongs into a method.
+class Animal
+    var legs = 4
+    var sound = "..."
+    func speak()
+        return f"{sound} x{legs}"
+    end
+end
+class Bird extends Animal
+    legs = 2                    # the inherited field: no new field
+    self.sound = "tweet"
+    wings = 2                   # not a member: a new field
+    self.wings = wings + 1      # an own member: set after wings = 2
+end
+b = Bird()
+print(b.speak(), b.wings, Animal().speak())   # expect: tweet x2 3 ... x4

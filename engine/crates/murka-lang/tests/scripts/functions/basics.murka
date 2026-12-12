@@ -1,0 +1,58 @@
+func add(a, b)
+    return a + b
+end
+print(add(2, 3))                # expect: 5
+
+func greet(name, greeting = "hello")
+    return greeting + ", " + name
+end
+print(greet("murka"))           # expect: hello, murka
+print(greet("murka", "hi"))     # expect: hi, murka
+
+func defaults(a, b = a * 2, c = b + 1)
+    print(a, b, c)
+end
+defaults(1)                     # expect: 1 2 3
+defaults(1, 5)                  # expect: 1 5 6
+defaults(1, nil, 0)             # expect: 1 nil 0
+
+func no_return() end
+print(no_return())              # expect: nil
+func bare_return()
+    return
+end
+print(bare_return())            # expect: nil
+func early(x)
+    if x > 0 then return "positive" end
+    return "not positive"
+end
+print(early(1), early(-1))      # expect: positive not positive
+
+# Functions are values.
+f = add
+print(f(10, 20))                # expect: 30
+func apply(fn, v) return fn(v) end
+double = func(x) return x * 2 end
+print(apply(double, 21))        # expect: 42
+print(apply(func(s) return s + "!" end, "hey"))  # expect: hey!
+print(str(add), type(add), type(print))  # expect: <func add> func func
+print(str(print))               # expect: <func print>
+print(double)                   # expect: <func <anonymous>>
+
+# Defaults are evaluated on each call, only when the argument is missing.
+calls = 0
+func next_id()
+    calls += 1
+    return calls
+end
+func with_id(id = next_id())
+    return id
+end
+print(with_id(), with_id(), with_id(100), calls)  # expect: 1 2 100 2
+
+handler = func(a,
+               b)
+    total = a + b
+    return total
+end
+print(handler(1, 2))            # expect: 3

@@ -1,0 +1,1 @@
+x = len()                       # expect-error: len() takes 1 argument but 0 were given

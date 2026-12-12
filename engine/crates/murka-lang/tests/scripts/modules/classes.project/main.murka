@@ -1,0 +1,22 @@
+# Classes and types across modules: extends module.Class, super, qualified locks and `is`.
+import "enemy"
+from "boss" import Boss
+
+var e: enemy.Enemy = Boss("Big")
+e.hit(10)
+print(e.hp, e.name)
+print(e is enemy.Enemy, e is Boss, enemy.Enemy("x") is Boss)
+print(enemy.Enemy.MAX_HP, Boss.MAX_HP, e.MAX_HP)
+func take(x: enemy.Enemy)
+    return x.name
+end
+var none: enemy.Enemy = nil
+print(take(e), none)
+print(str(e))
+# expect: Boss.hit 10
+# expect: Enemy.hit 5
+# expect: 95 Big
+# expect: true true false
+# expect: 100 100 100
+# expect: Big nil
+# expect: <Big hp=95>

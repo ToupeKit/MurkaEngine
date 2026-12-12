@@ -1,0 +1,2 @@
+m = {name: "Murka"}
+print(m["age"])                 # expect-runtime-error: map has no key "age"

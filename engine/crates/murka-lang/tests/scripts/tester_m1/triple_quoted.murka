@@ -1,0 +1,17 @@
+s = """
+first
+  second"""
+print(s)
+# expect: first
+# expect:   second
+print(len("""
+"""))                              # expect: 0
+print("""x"y""z""")                # expect: x"y""z
+print("""a\n\"""b""")
+# expect: a
+# expect: """b
+print("""""")                      # expect:
+print(len("""a
+b
+c"""))                             # expect: 5
+print("""# not a comment""")       # expect: # not a comment

@@ -1,0 +1,3 @@
+l = [1]
+print(f"a{l[0]}")    # expect: a1
+print(f"{l[5]}")    # expect-runtime-error: list index 5 is out of range (length 1)

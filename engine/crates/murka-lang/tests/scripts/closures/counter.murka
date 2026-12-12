@@ -1,0 +1,13 @@
+# Capture by reference: each counter has its own variable; calls share it.
+func make_counter()
+    count = 0
+    return func()
+        count += 1
+        return count
+    end
+end
+a = make_counter()
+b = make_counter()
+a()
+a()
+print(a(), b())                 # expect: 3 1

@@ -1,0 +1,27 @@
+for item in ["a", "b"] do
+    print(item)
+end
+# expect: a
+# expect: b
+for i, item in ["x", "y"] do
+    print(i, item)
+end
+# expect: 0 x
+# expect: 1 y
+for x in [] do
+    print("never")
+end
+# The loop reads the current length on every step: growing the list is allowed.
+xs = [1]
+for x in xs do
+    if x < 4 then xs.push(x + 1) end
+end
+print(xs)                       # expect: [1, 2, 3, 4]
+# Shrinking too.
+ys = [1, 2, 3, 4]
+seen = []
+for y in ys do
+    seen.push(y)
+    ys.pop()
+end
+print(seen)                     # expect: [1, 2]

@@ -1,0 +1,60 @@
+# The menu: placed objects (the script adds the moving parts).
+mscn 1
+
+node Menu: Node
+    node Title: Text
+        y = 230.0
+        scale = 2.2
+        color = "#ffffff"
+        text = "Котик и рыбки"
+    end
+    node Hint: Text
+        y = 150.0
+        scale = 0.8
+        color = "#2a4a66"
+        text = "Лови рыбок, уворачивайся от камней"
+    end
+    node Floor: GameObject
+        y = -300.0
+        size = [3000.0, 200.0]
+        color = "#6fbf5a"
+        shape = "Square"
+    end
+    node MenuCat: GameObject
+        x = -360.0
+        y = -136.0
+        size = [128.0, 96.0]
+        texture = res("pictures/cat_sit.png")
+    end
+    node PlayButton: GameObject
+        y = -20.0
+        size = [320.0, 110.0]
+        color = "#ff9a3c"
+        rounding = 30.0
+        shape = "Square"
+    end
+    node PlayLabel: Text
+        y = -20.0
+        scale = 1.3
+        color = "#ffffff"
+        text = "Играть"
+    end
+    node ResetButton: GameObject
+        x = 480.0
+        y = -320.0
+        size = [240.0, 64.0]
+        color = "#2a4a66"
+        alpha = 60.0
+        rounding = 20.0
+        shape = "Square"
+        fixed = true
+    end
+    node ResetLabel: Text
+        x = 480.0
+        y = -320.0
+        scale = 0.6
+        color = "#ffffff"
+        fixed = true
+        text = "Сбросить рекорд"
+    end
+end

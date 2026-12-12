@@ -1,0 +1,15 @@
+import "lib/util"
+import "./lib/util" as a
+import "lib/util.murka" as b
+import "lib/../lib/util" as c
+import "lib/./util" as d
+import "lib/sub/deep"
+print(util == a, a == b, b == c, c == d)
+print(util)
+print(util.inc(), a.inc(), b.count, deep.same)
+print(util.count)
+# expect: util loaded
+# expect: true true true true
+# expect: <module lib/util.murka>
+# expect: 1 2 2 true
+# expect: 2

@@ -1,0 +1,14 @@
+func outer(x)
+    func helper(y)
+        return y * 10
+    end
+    return helper(x) + 1
+end
+print(outer(4))                 # expect: 41
+
+func make()
+    return func(a, b) return a - b end
+end
+sub = make()
+print(sub(10, 3))               # expect: 7
+print(make()(5, 1))             # expect: 4

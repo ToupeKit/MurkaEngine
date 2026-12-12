@@ -1,0 +1,1 @@
+print(f"}")    # expect-error: single '}' in f-string (write '}}' for a literal brace)

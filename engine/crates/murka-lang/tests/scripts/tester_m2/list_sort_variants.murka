@@ -1,0 +1,26 @@
+l = [3, 1, 2]
+r = l.sort()
+print(l, r)    # expect: [1, 2, 3] nil
+l.sort(func(x) return -x end)
+print(l)    # expect: [3, 2, 1]
+f = [3, 1.5, 2]
+f.sort()
+print(f)    # expect: [1.5, 2, 3]
+s = ["b", "a", "B", "é", "z"]
+s.sort()
+print(s)    # expect: ["B", "a", "b", "z", "é"]
+n = 0.0 / 0.0
+nn = [n, 3, n, 1, 2, n, 0, 5, 4]
+nn.sort()
+print(nn)    # expect: [0, 1, 2, 3, 4, 5, nan, nan, nan]
+# stable
+w = ["bb", "a", "cc", "d", "ee"]
+w.sort(func(x) return len(x) end)
+print(w)    # expect: ["a", "d", "bb", "cc", "ee"]
+mixed = [3, 1.0, 2]
+mixed.sort(func(x) return x % 2 end)
+print(mixed)    # expect: [2, 3, 1.0]
+print([].sort(), [].reverse(), [].copy())    # expect: nil nil []
+big = [9223372036854775807, 9223372036854775806, 9007199254740993, 9007199254740992.0]
+big.sort()
+print(big)    # expect: [9007199254740992.0, 9007199254740993, 9223372036854775806, 9223372036854775807]

@@ -1,0 +1,1 @@
+x = "a" < 1             # expect-runtime-error: cannot compare string and int with '<'

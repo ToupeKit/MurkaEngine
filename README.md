@@ -1,6 +1,10 @@
-# MurkaEngine
+<p align="center">
+  <img src="docs/images/murkaengine-icon.png" width="160" alt="MurkaEngine icon">
+</p>
 
-A 2D game engine and editor for Android, written in Rust.
+<h1 align="center">MurkaEngine</h1>
+
+<p align="center">A 2D game engine and editor for Android, written in Rust.</p>
 
 - **MurkaPL**, the engine's own scripting language (`.murka` / `.mpl`), compiled to bytecode.
 - **Box2D v3** physics, **OpenGL ES 3.0** rendering.
@@ -8,7 +12,16 @@ A 2D game engine and editor for Android, written in Rust.
 - Material Design 3 editor that runs on the phone and exports games to APK.
 - Desktop runner for testing games on a PC.
 
-> Status: early development.
+## Documentation
+
+Two versions in three languages: **full** (everything explained in detail, for beginners) and
+**compact** (short and clear, a quick guide and cheat sheet).
+
+| | Full | Compact |
+|---|---|---|
+| 🇬🇧 English | [Full manual](docs/manual/en/full.md) | [Compact manual](docs/manual/en/compact.md) |
+| 🇷🇺 Русский | [Полное руководство](docs/manual/ru/full.md) | [Краткое руководство](docs/manual/ru/compact.md) |
+| 🇺🇦 Українська | [Повний посібник](docs/manual/uk/full.md) | [Стислий посібник](docs/manual/uk/compact.md) |
 
 ## License
 

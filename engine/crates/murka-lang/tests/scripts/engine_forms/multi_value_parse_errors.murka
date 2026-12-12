@@ -1,0 +1,4 @@
+n = 0
+n += 1, 2                    # expect-error: '+=' takes exactly one value (to add a list, write [a, b])
+a, b = 1, 2, 3               # expect-error: assignment has 2 target(s) but 3 value(s)
+a, b = 1                     # expect-error: assignment has 2 target(s) but 1 value(s)

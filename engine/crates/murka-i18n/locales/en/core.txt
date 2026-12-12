@@ -1,0 +1,493 @@
+# Engine run-time messages (crate murka-core). English is the source.
+
+# Objects. class: the object's class name (Square, Player, ...), which stays as written.
+core.object.no_property = {class} has no property '{name}'
+core.object.read_only = '{name}' cannot be changed
+core.object.no_such_name = there is no object named '{name}' in this scene
+
+# Values
+core.value.not_a_color = '{text}' is not a color (use "#rgb", "#rrggbb" or "#rrggbbaa")
+
+# Project files (virtual file system).
+core.vfs.path_absolute = a project path must not start with '/' (paths are relative to the project folder)
+core.vfs.path_backslash = a project path uses '/' as the separator, not '\\'
+core.vfs.path_escapes_root = the path leaves the project folder
+core.vfs.path_control_char = the path contains a control character
+core.vfs.not_utf8 = '{path}' is not valid UTF-8 text
+core.vfs.root_not_dir = '{path}' is not a directory
+core.vfs.outside_project = '{path}' points outside the project folder
+core.vfs.not_exist = '{path}' does not exist
+core.vfs.not_dir = '{path}' is not a directory
+core.vfs.not_file = '{path}' is not a regular file
+core.vfs.too_large = '{path}' is too large ({mb} MB, at most {max} MB)
+
+# Collision files (.mcol). shape, n: the shape's number (counted from 1); word: polygon, rect,
+# circle or capsule; found: what the file has there (a value or a type name); lines starting
+# with "usage:", "example:" and "note:" are hint lines under the message.
+core.mcol.picture_needs_res = 'picture' needs res("path") of a picture, found {found}
+core.mcol.size_needs_pair = 'size' needs [width, height] above 0 (at most {max}), found {found}
+core.mcol.example_size = example: size = [128, 96]
+core.mcol.unknown_setting = unknown setting '{name}' (ignored by the game, kept by the editor)
+core.mcol.duplicate_setting = duplicate setting '{name}'
+core.mcol.no_line = the file has no '{what}' line
+core.mcol.example_line = example: {example}
+core.mcol.shapes_needs_list = 'shapes' needs a list of shapes in [ ], found {found}
+core.mcol.example_shapes = example: shapes = [{{circle: [0, 0, 20]}}]
+core.mcol.too_many_shapes = the file has {count} shapes; at most {max} are allowed
+core.mcol.unknown_key = unknown key '{key}' in shape {n} (ignored by the game, kept by the editor)
+core.mcol.usage_shape = usage: {{polygon: [[x, y], [x, y], [x, y]]}}, {{rect: [x, y, width, height]}}, {{circle: [x, y, radius]}}, {{capsule: [x, y, width, height]}}
+core.mcol.example_shape = example: {{rect: [0, 30, 40, 16], rotation: 15}}
+core.mcol.shape_not_map = shape {n} must be a map like {{rect: [x, y, width, height]}}, found {found}
+core.mcol.shape_no_kind = shape {n} has no polygon, rect, circle or capsule key
+core.mcol.shape_many_kinds = shape {n} has more than one of polygon, rect, circle and capsule
+core.mcol.rotation_needs_number = the rotation of shape {n} needs a number of degrees, found {found}
+core.mcol.example_rotation = example: {{rect: [0, 0, 40, 16], rotation: 15}}
+core.mcol.shape_needs_numbers = the {word} of shape {n} needs {count} numbers {form}, found {found}
+core.mcol.number_too_large = shape {n}: {value} is too large; numbers must be at most {max}
+core.mcol.size_not_positive = the width and height of shape {n} must be above 0
+core.mcol.radius_not_positive = the radius of shape {n} must be above 0
+core.mcol.usage_polygon = usage: {{polygon: [[x, y], [x, y], [x, y]]}}
+core.mcol.example_polygon = example: {{polygon: [[-10, -10], [10, -10], [0, 10]]}}
+core.mcol.polygon_needs_points = the polygon of shape {n} needs a list of points [x, y], found {found}
+core.mcol.polygon_too_many_points = the polygon of shape {n} has {count} points; at most {max} are allowed
+core.mcol.note_polygon_points = note: use Auto with less Detail, or split it into several shapes
+core.mcol.point_too_far = point {point} of shape {n} is too far out; numbers must be at most {max}
+core.mcol.point_needs_two = point {point} of shape {n} needs two numbers [x, y], found {found}
+core.mcol.newer_version = this file was made by a newer MurkaEngine (mcol {version})
+core.mcol.note_update = note: update MurkaEngine to open it
+core.mcol.newer_file = '{path}' was made by a newer MurkaEngine ({version})
+core.mcol.file_error = the collision file '{path}' has an error: line {line}: {message}
+core.mcol.file_error_plain = the collision file '{path}' has an error
+core.mcol.file_error_text = the collision file '{path}' has an error: {error}
+core.mcol.note_fix = note: open it in the Collision editor to fix it
+core.mcol.cannot_read = cannot read the collision file '{path}': {error}
+core.mcol.line_prefix = line {line}: {message}
+core.mcol.unreadable = the collision could not be read
+# Problems of the shapes in a collision.
+core.collision.too_many_pieces = the shapes make {count} convex pieces; at most {max} are allowed
+core.collision.note_fewer_pieces = note: use fewer points (Auto with less Detail) or fewer shapes
+core.collision.many_pieces = this collision has {count} pieces; fewer points make the game faster
+core.collision.shape_label = shape {n} ({word})
+core.collision.too_few_points = {label} needs at least 3 different points
+core.collision.note_close_points = note: points closer than 0.01 pixels or on a straight line count as one
+core.collision.zero_area = {label} has no area: its points lie on one line
+core.collision.note_drag_point = note: drag a point away from the line
+core.collision.crosses = {label} crosses itself near ({x}, {y})
+core.collision.note_no_cross = note: drag the points so the lines do not cross
+# Tracing a picture into an outline. path: the picture.
+core.trace.cannot_read = cannot read the picture '{path}': {error}
+core.trace.no_opaque = {path} has no opaque pixels
+core.trace.too_big = {path} is too big to trace (max {max}×{max})
+core.trace.sheet_too_big = the picture is too big to trace (max {max}×{max})
+core.trace.sheet_no_opaque = no opaque pixels in this picture
+
+# Bodies of objects. name: the object's name; problem: the reason (a sentence about the file or picture).
+core.body.no_picture = {name} has no picture to trace; it uses a rectangle
+core.body.rectangle = {problem}; {name} uses a rectangle
+core.body.rectangle_tip = {problem}; {name} uses a rectangle; draw its shapes in the Collision editor
+core.body.rounding = {name}'s body follows its picture's outline, so rounding does not round the body; write {name}.body.shape = "box" for a rounded rectangle
+
+# Engine errors. file: a project file name; scene: a scene's name.
+core.engine.cannot_read_manifest = cannot read {file}: {error}
+core.engine.manifest_errors = {file} has {count} error(s)
+core.engine.unknown_scene = there is no scene named '{name}'
+core.engine.cannot_start_scene = cannot start scene '{scene}':\n{message}
+core.engine.no_scene = no scene is running
+core.engine.scene_root_not_node = {file}: the root of a scene file must be a 'Node'
+core.scene.cannot_read = cannot read '{path}': {error}
+core.scene.invalid = invalid scene
+core.tree.node_destroyed = node {id} was destroyed
+core.tree.node_has_parent = node {id} already has a parent
+core.tree.cycle = a node cannot become a child of itself or its descendants
+core.tree.too_many_objects = too many objects
+core.tree.object_destroyed = the object was destroyed
+core.tree.unknown_property = unknown property '{name}'
+core.game.scripts_have_errors = the scripts have errors
+core.game.script_error_stopped = a script error stopped the game
+core.physics.off = physics is off in this scene: {error}
+core.audio.cannot_read = cannot read '{path}': {error}
+core.audio.file_error = '{path}': {error}
+core.audio.did_not_start = sound '{what}' did not start this frame: {why}
+core.audio.did_not_start_times = sound '{what}' did not start {count} times this frame: {why}
+
+# Pictures.
+core.picture.cannot_read = cannot read the picture '{name}': {reason}
+core.picture.not_png_jpeg = it is not a PNG or JPEG picture
+core.picture.empty = the picture '{name}' is empty
+core.picture.too_large_dimensions = it is {width}×{height} pixels; the largest allowed is {max} pixels on a side and {million} million pixels in all (for example 7000×7000); make the picture smaller
+core.picture.too_large = the picture is too large
+core.picture.indexed_png = unsupported PNG color type (indexed)
+core.picture.incomplete = the picture data is incomplete
+core.picture.no_header = no picture header
+core.picture.lost_texture = internal error: lost texture
+core.picture.changed_size = the picture '{path}' changed its size while the game ran
+
+# Fonts. reason: a sentence about the file (core.font.*).
+core.font.woff = it is a WOFF web font; convert it to a TTF or OTF file first
+core.font.empty_file = the file is empty or too short
+core.font.not_ttf = it is not a TTF or OTF font
+core.font.damaged_why = the font file is damaged ({why})
+core.font.damaged_no_size = the font file is damaged (it has no size information)
+core.font.damaged = the font file is damaged
+core.font.no_letters = the font has no letters
+core.font.default_not_found = the default font {file} was not found (looked for {first} and {second})
+core.font.default_not_found_one = the default font {file} was not found (looked for {first})
+core.font.cannot_read_default = cannot read the default font {path}: {error}
+core.font.cannot_use_default = cannot use the default font {path}: {reason}
+core.font.no_default_given = no default font was given
+core.font.missing_warning = warning: {reason}; texts are not drawn (the font belongs in engine/assets/{dir}/ with its license OFL.txt)\n
+core.font.cannot_read = cannot read the font '{path}': {reason}
+
+# Allowed ranges of properties, for messages: "0 to 100", "0 or more", "at most 5".
+core.range.between = {min} to {max}
+core.range.at_least = {min} or more
+core.range.at_most = at most {max}
+core.range.any = any number
+core.range.finite = a finite number
+core.choice.type_joystick = a Joystick's type is fixed, dynamic or following (write Move.type = dynamic)
+# Property values in scenes and code. name: the property; found: a type name.
+core.prop.cannot_be_nil = '{name}' cannot be nil
+core.prop.needs = '{name}' needs {expected}, found {found}
+core.prop.expect_bool = true or false
+core.prop.expect_int = a whole number
+core.prop.expect_number = a number
+core.prop.expect_text = a text
+core.prop.expect_res = res("path")
+core.prop.expect_names = a list of names, like ["Skin1", "Skin2"]
+core.prop.expect_choice = one of {list}
+core.prop.expect_choice_nil = one of {list} or nil
+core.prop.pair_types = '{name}' needs two numbers, got {first} and {second}
+core.prop.pair_count = '{name}' needs two numbers, got {count} {count|value|values}
+core.prop.pair_one = '{name}' needs two numbers, got one {found}
+core.prop.name_reason = '{name}': {reason}
+core.prop.needs_resource = '{name}' needs {what} ({extensions}), found '{path}'
+core.prop.names_in_quotes = '{name}' needs names in quotes, found {found}
+core.prop.what_picture = a picture
+core.prop.what_font = a font
+core.prop.what_script = a script
+core.prop.what_scene = a scene
+core.prop.what_sound = a sound
+core.prop.what_collision = a collision file
+
+# The project manifest (project.mproj). path: the setting (display.width); found: a value or a type name.
+core.mproj.needs_text = '{path}' needs a text, found {found}
+core.mproj.int_range = '{path}' must be between {min} and {max}, found {found}
+core.mproj.needs_int = '{path}' needs a whole number, found {found}
+core.mproj.float_min = '{path}' must be at least {min}, found {found}
+core.mproj.float_range_default = '{path}' must be between {min} and {max}, found {found}; {default} is used
+core.mproj.needs_number = '{path}' needs a number, found {found}
+core.mproj.needs_bool = '{path}' needs true or false, found {found}
+core.mproj.needs_res = '{path}' needs res("path"), found {found}
+core.mproj.needs_choice = '{path}' must be one of {options}, found {found}
+core.mproj.needs_map = '{name}' needs a map {{key: value, ...}}, found {found}
+core.mproj.unknown_key = unknown key '{key}' in '{name}' (known: {known})
+core.mproj.scenes_needs_map = 'scenes' needs a map {{Name: {{file: res("..."), script: res("...")}}}}, found {found}
+core.mproj.empty_scene_name = a scene name must not be empty
+core.mproj.scene_file_ext = '{what}' must be a .mscn file, found '{path}'
+core.mproj.scene_script_ext = '{what}' must be a .murka or .mpl file, found '{path}'
+core.mproj.needs_text_list = 'exportExclude' needs a list of texts, found {found}
+core.mproj.unknown_setting = unknown setting '{name}'
+core.mproj.needs_name = the manifest needs 'name = "..."'
+core.mproj.needs_scene = the manifest needs at least one scene in 'scenes = {{...}}'
+core.mproj.needs_main_scene = the manifest needs 'mainScene = "..."'
+core.mproj.main_scene_unknown = main scene '{name}' is not in 'scenes' (known: {known})
+
+# Scroll members.
+core.scroll.holds_itself = {scroll}.objects cannot hold the scroll itself ('{name}')
+core.scroll.no_nesting = '{name}' is a Scroll and cannot be inside the scroll '{scroll}': scrolls do not nest
+core.scroll.joystick_inside = '{name}' is a Joystick and cannot be inside the scroll '{scroll}': a joystick keeps its finger, so it would never let the list scroll
+core.scroll.body_inside = '{name}' has a physics body (type) and cannot be inside the scroll '{scroll}': objects in a scroll do not take part in physics
+core.scroll.only_scroll_has_objects = only a Scroll has objects
+# Colors. what: "a color list" (core.color.list_name), RGB or RGBA; found: a count or a type name.
+core.color.needs_count = {what} needs 3 or 4 numbers, found {found}
+core.color.needs_numbers = {what} needs numbers, found {found}
+core.color.list_name = a color list
+core.color.rgb_count = {name} needs {expected} values, found {found}
+core.color.expected = expected a color, found {found}
+
+# shake. what: magnitude, frequency or seconds (argument names).
+core.shake.min_zero = shake: {what} must be 0 or more, got {got}
+core.shake.max_magnitude = shake: magnitude must be at most {max} pixels, got {got}
+core.shake.frequency_range = shake: frequency must be from {min} to {max} shakes per second, got {got}
+core.internal.no_object = internal error: no object
+core.script.only_scroll_has_objects = only a Scroll has objects
+core.scroll.needs_names = objects needs names in quotes or objects, got {found}
+core.scroll.note_objects = note: names in quotes, or objects; a name also takes objects made later with it
+core.scroll.no_body = '{name}' is a Scroll: a scroll has no physics body (type)
+core.scroll.member_no_physics = '{name}' is inside the scroll '{scroll}': objects in a scroll take no part in physics, so they cannot have a type
+core.scroll.note_take_out = note: take it out of the scroll first ({scroll}.objects without "{name}"), or give the physics to an object outside the scroll
+# Joysticks. name: "the joystick 'Move'" or "this joystick" (core.joystick.subject_*).
+core.joystick.subject_named = the joystick '{name}'
+core.joystick.subject_this = this joystick
+core.joystick.note_fixed_in_class = note: inside a class, fixed means the object's own fixed property (true or false); write the type in quotes there: type = "fixed"
+core.joystick.type_bool = the type of {name} must be fixed, dynamic or following, got a bool (true/false)
+core.joystick.note_no_body_type = note: a joystick has no physics body; its type says how it moves
+core.joystick.type_got = the type of {name} must be fixed, dynamic or following, got '{got}'
+core.joystick.type_nil = the type of {name} must be fixed, dynamic or following, got nil
+core.joystick.no_body = '{name}' is a Joystick: a joystick has no physics body, so it has no {what}
+core.joystick.no_jump = '{name}' is a Joystick: a joystick has no physics body, so it cannot jump
+core.joystick.no_property = a joystick has no '{name}'
+core.object.cannot_set_value = '{name}' cannot be set to this value
+
+# Values given by scripts. what: a name or a phrase for the value ("x", "the time of Box.alpha.smooth").
+core.value.must_be_number = {what} must be a number, got {found}
+core.value.must_be_text = {what} must be a text in quotes, got {found}
+core.value.nested_too_deeply = the value is nested too deeply
+core.value.not_finite = {value} cannot be saved (only finite numbers)
+core.value.map_keys_texts = map keys must be texts to be saved, found {found}
+core.value.cannot_store = a {found} cannot be stored here
+core.value.note_exported_clamps = note: an exported game does not stop here: it uses the nearest allowed value
+core.range.must_be = {name} must be {range}, got {got}
+core.range.note_color_channels = note: red, green and blue are 0 to 255, alpha is 0 (invisible) to 100 (solid)
+core.object.destroyed_named = object '{name}' was destroyed
+core.object.destroyed = this object was destroyed
+# Nouns for core.value.must_be_*: the value an argument names.
+core.value.what_object_name = the object's name
+core.value.what_an_object_name = an object name
+core.value.what_property = the property
+core.value.what_smooth_time = the time of {property}.smooth
+core.value.what_smooth_value = the new value of {property}.smooth
+# draw(): the game must not change while it runs. what: a call (create, save.data); thing: 'x' or game.x.
+core.draw.not_allowed = {what} cannot be used inside func draw(): draw() must not change the game
+core.draw.changing_not_allowed = changing {thing} cannot be used inside func draw(): draw() must not change the game
+core.draw.camera_not_allowed = the camera cannot be used inside func draw(): draw() must not change the game
+core.draw.smooth_not_allowed = a smooth change cannot be used inside func draw(): draw() must not change the game
+core.draw.color_not_allowed = changing a color cannot be used inside func draw(): draw() must not change the game
+core.draw.creating_not_allowed = creating an object cannot be used inside func draw(): draw() must not change the game
+
+# Animations. object: the object's name.
+core.anim.cannot_set = {object}.animation cannot be set: play an animation with {object}.animation.play("Name", fps, loop)
+core.anim.usage_play = usage: {object}.animation.play(name, fps = 12, loop = true)
+core.anim.example_play = example: {object}.animation.play("CatRun", 12, true)
+core.anim.note_still = note: a still picture: obj.texture = load.texture("cat.png")
+core.anim.needs_name = an animation needs a name, got ""
+core.anim.needs_picture = the animation '{name}' needs at least one picture
+core.anim.only_objects = only objects have an animation
+core.anim.note_largest_speed = note: an exported game does not stop here: it uses the largest speed
+core.anim.fps_not_finite = {what} must be a finite number of frames per second (0 or more), got inf
+core.anim.no_animation = there is no animation named '{name}'
+core.anim.no_animation_did_you_mean = there is no animation named '{name}' (did you mean '{suggestion}'?)
+core.anim.note_write_number = note: write the number without quotes: 12, not "12"
+core.anim.speed_number = animation.speed must be a number of frames per second, got {found}
+core.anim.loop_bool = animation.loop must be true or false, got {found}
+core.anim.cannot_change = 'animation.{name}' cannot be changed
+core.internal.no_animation_part = internal error: no animation part
+
+# Animations. object: the object's name.
+
+# Save data. path: the save file; backup: the file the damaged one is kept as.
+core.save.damaged = {path}: the save file is damaged ({problem}); starting without saves; it is kept as {backup} when the game saves next
+core.save.cannot_keep_damaged = cannot keep the damaged save file {path} as {backup}: {error}; not saving
+core.save.cannot_write = cannot write the save file in {dir}: {error}
+
+# Sounds.
+core.internal.bad_sound = internal error: bad sound
+core.internal.unknown_sound = internal error: unknown sound
+core.internal.no_sound = internal error: no sound
+core.sound.needs_name = a sound needs a name: load.audio("Jump", "jump.wav")
+core.sound.note_formats = note: sounds are WAV, OGG (Vorbis) or MP3 files
+core.sound.note_load_first = note: load it first: load.audio("{name}", "{file}.wav") makes the sound '{name}'
+core.sound.note_play_file = note: a file plays without a name too: audio.play("sounds/hit.ogg")
+core.sound.no_sound = there is no sound named '{name}'
+core.sound.no_sound_did_you_mean = there is no sound named '{name}' (did you mean '{suggestion}'?)
+core.sound.audio_no_member = module 'audio' has no member '{name}' ({summary})
+core.sound.note_audio_members = note: the audio module has play and volume; other names are sounds: audio.Jump
+core.sound.cannot_set = audio.{name} cannot be set: sounds are made with load.audio
+core.sound.usage_load = usage: load.audio("{name}", path)
+core.sound.example_load = example: load.audio("{name}", "sounds/{file}.wav")
+core.sound.note_percent = note: volumes are percent: 0 is silent, 100 is full, 50 is half
+core.sound.fraction_warning = warning: {key} = {volume} is {volume} percent, almost silent: volumes go from 0 to 100 (write {suggested} for {volume} of full)\n
+core.sound.cannot_smooth_audio = '{property}' of audio cannot change smoothly
+core.sound.cannot_smooth_sound = '{property}' of a sound cannot change smoothly
+core.sound.note_only_volume = note: only volume can change smoothly: Music.volume.smooth = 0, 2
+core.sound.usage_smooth = usage: sound.volume.smooth = percent, seconds
+core.sound.example_smooth = example: Music.volume.smooth = 0, 2
+core.sound.smooth_needs_one = volume.smooth needs one new volume and the time in seconds
+core.value.what_smooth_volume = the new value of volume.smooth
+
+# murka check.
+core.check.create_alias = create has no method '{alias}' (did you mean create.Picture?)
+core.check.habit = the engine never calls '{name}': {advice}
+core.check.habit_collision = write func collision(other) in a class (this object touched other), or func collision("Name") at the top level
+core.check.habit_physics = write func physicsUpdate(dt): it runs 60 times a second
+core.check.habit_update = write func update(dt): it runs every frame
+core.check.habit_ready = write func ready(): it runs once when the object starts
+core.check.habit_draw = write func draw(): it runs every frame
+core.check.habit_pressed = write func pressed() in a class (this object was tapped), or func pressed("Name") at the top level
+core.check.duplicate_class = class '{class}' is declared in several files ({files}); class names must be unique in the project
+core.check.scene_file_missing = {manifest}: the file '{path}' of scene '{scene}' does not exist
+core.check.scene_script_missing = {manifest}: the script '{path}' of scene '{scene}' does not exist
+
+# Scripts attached to objects in scenes. place: 'Path' (file) of the object.
+core.script.internal_error = internal error: {error}
+core.script.no_class = {place}: the script has no class '{class}'
+core.script.no_object_class = {place}: the script has no object class
+core.script.several_classes = {place}: the script has several classes; choose one with class = "Name" in the scene
+core.script.class_missing = {place}: class '{class}' is missing
+core.script.field_error = {place}: field '{name}': {error}
+core.script.where_error = {place}: {error}
+
+# Objects.
+core.internal.classes_not_registered = internal error: the engine classes are not registered
+core.object.not_an_object = this node is not an object
+core.object.only_texture = only objects have a texture
+core.object.only_collision = only objects have a collision
+core.object.no_font = {class} has no font: only Text objects have one
+core.object.note_nil_text = note: nil is no text: write "" for an empty text
+core.object.no_color = {class} has no color
+core.object.collision_not_on_object = this collision is not on an object; use obj.{full} to change an object's collision
+core.object.picture_not_on_object = this picture is not on an object; use obj.{full} to change how an object shows it
+core.object.no_scene_camera = there is no scene to put a camera in
+core.object.no_collision_file = {name} has no collision file; set it first: {name}.collision = load.collision("cat.mcol")
+core.object.no_color_here = this object has no color
+core.internal.color_freed = internal error: the color was freed
+core.color.not_a_color_value = a color is 3 or 4 numbers (r, g, b, alpha), a text "#rrggbb", RGB(...) or RGBA(...); got {found}
+core.object.nil_texture_yet = this object has no texture yet: set texture = load.texture(...) on a line above
+core.object.nil_collision_yet = this object has no collision file yet: set collision = load.collision("collisions/cat.mcol") on a line above
+core.object.nil_texture = object '{name}' has no texture: set {name}.texture = load.texture(...) first
+core.object.nil_collision = {name} has no collision file, so {name}.collision is nil: set {name}.collision = load.collision("collisions/cat.mcol") first
+core.event.nil_touch = event.{name} is nil: this event has no finger; check it with: if event.touch != nil then
+core.event.nil_touch_kind = event.{name} is nil: this event (a '{kind}' event) has no finger; check it with: if event.touch != nil then
+core.event.nil_other = event.other is nil: only a collision has another object
+core.event.nil_object = event.object is nil: the object is gone (destroyed)
+core.event.nil_key = event.key is nil: this event is not a key
+core.event.nil_key_kind = event.key is nil: this event (a '{kind}' event) is not a key
+core.color.usage_channel = usage: obj.color.{channel} = 0 to {max}
+core.color.example_channel = example: Player.color.{channel} = {example}
+
+core.picture.needs_picture = texture needs a picture: write texture = load.texture("path/file.png")
+core.picture.needs_texture_value = texture needs load.texture(...), got {found}
+core.collision.needs_value = collision needs a value from load.collision: write Cat.collision = load.collision("{text}")
+core.collision.picture_not_collision = a picture is not a collision; an object with a picture already collides by its outline (body.shape "auto")
+core.collision.needs_load = collision needs load.collision(...), got {found}
+core.font.needs_loaded = font needs a loaded font, not a file name: write font = load.font("fonts/my.ttf")
+core.font.needs_load = font needs load.font(...), got {found}
+core.internal.finger_gone = internal error: a finger value is gone
+core.internal.unknown_engine_class = internal error: unknown engine class
+core.internal.not_node_class = internal error: not a node class
+core.internal.unknown_class_maker = internal error: unknown class maker
+core.object.takes_no_values = {name}() takes no values; use create.Square(...) or create.class.X(...)
+core.object.script_class_mismatch = the script class of '{node}' extends {name}, but the node is a {found}
+core.object.jump_not_dynamic = jump works only on dynamic objects, and '{name}' is not: it is {kind}
+core.object.jump_not_dynamic_nil = jump works only on dynamic objects, and '{name}' is not: it has no physics (type is nil)
+core.object.note_jump_dynamic = note: write {name}.type = dynamic first (inside its class: type = dynamic)
+core.object.example_jump = example: Player.type = dynamic
+core.touching.usage = usage: obj.isTouching(name)
+core.touching.example = example: if Player.isTouching("Spikes") then scene.reload end
+core.touching.note_class = note: by class: obj.isTouching.class("Platform")
+core.touching.needs_name = isTouching needs an object's name in quotes, got {found}
+core.touching.usage_class = usage: obj.isTouching.class(className)
+core.touching.example_class = example: if Player.isTouching.class("Enemy") then print("ouch") end
+core.class.no_class = there is no class named '{name}' in the project
+core.class.example = example: create.class.{name}("{name}", 0, 0)
+core.class.example_default = example: create.class.Player("Player", 0, 0)
+core.class.not_a_function = create.class is not a function: the class name goes after the dot, create.class.ClassName(name, x, y)
+core.class.usage = usage: create.class.ClassName(name, x, y)
+
+# Modules: classes and objects.
+core.class.several_files = class '{name}' is declared in several files ({files}); class names must be unique in the project
+core.class.in_scene_script = class '{name}' is in the scene script of scene '{scene}', which only runs with its scene; move the class into its own file
+core.class.cannot_load = cannot load '{path}' for class '{name}':\n{text}
+core.class.not_defined_yet = class '{name}' is not defined yet (its 'class' line has not run)
+
+# create.*. kind, class: names as written (Square, Player).
+core.create.needs_name_position = create.class.{class}(name, x, y, ...) needs a name and a position
+core.create.not_game_object = class '{class}' does not make game objects
+core.create.clash_shape = '{kind}' is both a shape and your class: write create.shape.{kind}(...) or create.class.{class}(...)
+core.create.clash_shape_other = '{kind}' is both a shape and your class '{class}': write create.shape.{kind}(...) or create.class.{class}(...)
+core.create.clash_kind = '{kind}' is both an engine object kind and your class: write create.class.{class}(...) for your class, or rename the class to make {what} with create.{kind}(...)
+core.create.clash_kind_other = '{kind}' is both an engine object kind and your class '{class}': write create.class.{class}(...) for your class, or rename the class to make {what} with create.{kind}(...)
+core.create.what_text = text objects
+core.create.what_picture = pictures
+core.create.what_scroll = scrolls
+core.create.what_joystick = joysticks
+core.create.what_animation = animations
+
+# find, load, save, scene.
+core.find.nil_hint = find.object found no object named '{name}', so it gave nil (names are case-sensitive; check it with: if obj != nil then)
+core.find.index_empty = {name}[{index}]: there is no object named '{name}' in this scene, so there is nothing to index
+core.find.index_one = {name}[{index}] is out of range: there is 1 object named '{name}', so only {name}[0] exists
+core.find.index_many = {name}[{index}] is out of range: there are {count} objects named '{name}', so the index is from 0 to {last} (0 is the oldest)
+core.find.index_type = the number in {name}[...] must be a whole number, got {got}
+core.file.note_paths = note: paths are relative to the project folder and case-sensitive: "fonts/Pixel.ttf" is not "fonts/pixel.ttf"
+core.file.note_paths_short = note: paths start at the project folder
+core.file.did_you_mean = did you mean '{path}'?
+core.file.wrong_extension = {what} needs a {extensions} file, got '{text}'
+core.file.no_picture = there is no picture '{text}' in the project
+core.file.no_file = there is no file '{text}' in the project
+core.file.no_collision = there is no collision file '{text}' in the project
+core.file.not_mcol = load.collision reads .mcol files made in the collision editor, not '{text}'
+core.file.note_picture_outline = note: an object with this picture already collides by its outline (body.shape "auto")
+core.file.picture_arg_type = argument 4 (path) of create.Picture() must be the picture's file in quotes, got {found}
+core.file.picture_size_arg = argument {arg} ({param}) of create.Picture() must be a number above 0, got {got}
+core.file.note_font_formats = note: a font is a .ttf or .otf file (web fonts like .woff must be converted first)
+core.save.cannot_save_key = cannot save '{key}': {reason}
+core.save.all_skipped = warning: save.all() did not save the global '{name}': {reason}\n
+core.destroy.needs_object = destroy.object needs an object or its name, got {found}
+core.destroy.not_a_shape = '{name}' is not a shape (the shapes are "Square" and "Circle")
+core.scene.no_scene = there is no scene named '{name}'
+core.scene.no_scene_did_you_mean = there is no scene named '{name}' (did you mean '{suggestion}'?)
+core.scene.note_scenes = note: the scenes of this game are {list}
+
+# game, touch, screen, device, draw, camera. module: the module's name.
+core.module.no_property = {module} has no property '{name}'
+core.module.no_device_property = no device property '{name}'
+core.module.cannot_set_value = {module}.{name} cannot be set to this value
+core.internal.no_game_module = internal error: no game module
+core.touch.index_needs_int = touch[...] needs a whole number (0 is the first finger), got {found}
+core.touch.nil_none = touch[{index}] is nil: no finger is down; check touch.count first
+core.touch.nil_some = touch[{index}] is nil: only {count} {count|finger is|fingers are} down (touch[0] to touch[{last}]); check touch.count first
+core.draw.only_inside = {what} can only be used inside func draw()
+core.camera.cannot_read = camera.{name} cannot be read
+core.camera.no_object = camera.follow: there is no object named '{name}' (names are case-sensitive)
+core.camera.needs_object_not_camera = camera.follow needs an object, not the camera
+core.camera.needs_object = camera.follow needs an object or its name, got {found}
+
+# Smooth changes.
+core.hint.example = example: {example}
+core.smooth.internal_four = internal error: a smooth change takes 4 values
+core.smooth.time_not_number = the time of {property}.smooth must be a number of seconds, 0 or more
+core.smooth.only_numbers = only numbers can change smoothly; '{property}' is a {found}
+core.smooth.needs_one = {property}.smooth needs one new value and the time
+core.smooth.fields_of_objects = smooth changes work on fields of game objects
+core.smooth.not_an_object = not an object
+core.smooth.on_properties = smooth changes work on object properties; {found} has no property '{property}'
+core.smooth.type_cannot = {kind}.{property} cannot change smoothly
+core.smooth.cannot = '{full}' cannot change smoothly
+core.smooth.usage_color = usage: object.color.smooth = color, seconds
+core.smooth.example_color = example: Player.color.smooth = RGB(255, 0, 0), 2
+core.smooth.needs_values = {full}.smooth needs {count} new {count|value|values} and the time in seconds
+core.smooth.usage = usage: object.{property}.smooth = {targets}, seconds
+core.smooth.note_list = note: these can change smoothly: {list}
+core.smooth.stopped = warning: the smooth change of '{property}' stopped: {error}\n
+# Hooks and removed calls.
+core.arg.number_channel = a number (the {channel})
+core.channel.red = red
+core.channel.green = green
+core.channel.blue = blue
+core.channel.alpha = alpha
+core.removed.create_scene = create.Scene was removed: scenes are made in the editor (New scene)
+core.removed.load_scene = load.scene was removed: use scene.switch("Name") to go to a scene, or scene.preload("Name") to prepare it
+core.removed.scene_load = scene.load was renamed: use scene.preload("Name") to prepare a scene and scene.switch("Name") to go there
+core.removed.draw_clear = draw.clear() was removed: drawings last one frame, so there is nothing to clear
+core.internal.classes_first = internal error: classes first
+core.internal.no_class = internal error: no class {name}
+
+core.shake.reserved_name = the name 'Camera' is the camera (camera.x, Camera.zoom, ...); choose another name, e.g. 'CameraTarget'
+core.shake.note_reserved = note: Camera is another spelling of the camera module, so no object can have that name
+core.shake.example_reserved = example: create.Square("CameraTarget", 0, 0, 20, 20)
+core.anim.name_read_only = animation.name cannot be set: it tells which animation plays
+
+# What an argument must be: "argument 2 must be {expected}, got {type}".
+core.arg.picture_path = a picture path in quotes
+core.arg.animation_name = an animation name in quotes
+core.arg.fps = a number of frames per second
+core.arg.loop_play = true (repeat) or false (play once)
+core.arg.number = a number
+core.arg.text_quotes = a text in quotes
+core.arg.loop_forever = true (repeat forever) or false
+core.arg.file_path = a file path in quotes
+core.arg.text = a text
+core.arg.picture_file = the picture's file in quotes
+core.arg.number_above_zero = a number above 0
+core.arg.color = a color

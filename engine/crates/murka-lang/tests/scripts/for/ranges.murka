@@ -1,0 +1,27 @@
+out = []
+for i in range(5) do out.push(i) end
+print(out)                      # expect: [0, 1, 2, 3, 4]
+out = []
+for i in range(2, 10, 2) do out.push(i) end
+print(out)                      # expect: [2, 4, 6, 8]
+out = []
+for i in range(10, 0, -3) do out.push(i) end
+print(out)                      # expect: [10, 7, 4, 1]
+out = []
+for i in range(3, 3) do out.push(i) end
+for i in range(5, 0) do out.push(i) end
+print(out)                      # expect: []
+for i, v in range(10, 13) do
+    print(i, v)
+end
+# expect: 0 10
+# expect: 1 11
+# expect: 2 12
+# Near the end of the int range the loop stops without overflowing.
+n = 0
+for i in range(9223372036854775806, 9223372036854775807, 5) do n += 1 end
+print(n)                        # expect: 1
+r = range(1, 10, 3)
+print(r, range(4), len(r), len(range(0)), len(range(10, 0, -3)))  # expect: range(1, 10, 3) range(0, 4) 3 0 4
+print(4 in r, 5 in r, 10 in r, 7.0 in r, "4" in r)    # expect: true false false true false
+print(type(r))                  # expect: range

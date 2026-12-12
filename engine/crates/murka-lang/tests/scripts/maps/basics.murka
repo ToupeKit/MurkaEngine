@@ -1,0 +1,15 @@
+m = {name: "Murka", lives: 9}
+print(m["name"], m["lives"], len(m))    # expect: Murka 9 2
+m2 = {"two words": 1, [10]: "ten", [1 + 1]: "two", 3.5: "x", true: "yes"}
+print(m2)                       # expect: {"two words": 1, 10: "ten", 2: "two", 3.5: "x", true: "yes"}
+print(m2[10], m2[2.0], m2[true])    # expect: ten two yes
+m["lives"] -= 1
+m["color"] = "black"
+print(m)                        # expect: {"name": "Murka", "lives": 8, "color": "black"}
+print({}, len({}), type(m))     # expect: {} 0 map
+nested = {
+    inner: {a: [1, 2]},
+    "k": nil,
+}
+print(nested["inner"]["a"][1], nested["k"])   # expect: 2 nil
+print({a: 1} == {a: 1}, m == m) # expect: false true

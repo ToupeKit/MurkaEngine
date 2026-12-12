@@ -1,0 +1,9 @@
+n = 0
+func f(a = n + 1, b = a * 2); n = n + 1; return a + b; end
+print(f(), f(), f(10), f(10, 1), n)  # expect: 3 6 30 11 4
+func g() print("g"); return 1 end
+func h(a = g()) return a end
+print(h(), h(2), h())
+# expect: g
+# expect: g
+# expect: 1 2 1

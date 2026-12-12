@@ -1,0 +1,3 @@
+print(1)  # expect: 1
+x = 5
+x()  # expect-runtime-error: 3: cannot call int

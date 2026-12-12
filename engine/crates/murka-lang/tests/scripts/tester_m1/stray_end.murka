@@ -1,0 +1,3 @@
+end  # expect-error: 1: unexpected 'end' (nothing to close here)
+func f() end end  # expect-error: 2: unexpected 'end' (nothing to close here)
+else  # expect-error: 3: unexpected 'else' (nothing to close here)

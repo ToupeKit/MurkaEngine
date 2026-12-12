@@ -1,0 +1,429 @@
+В MurkaPL есть такая логика:
+действие > с чем/что сделать > с каким параметрами (действия)
+И
+обьект/текст > параметр > параметр параметра (не всегда) > значение (Свойства)
+
+
+Создание объектов:
+create.Circle(name, x, y, radius)
+create.Square(name, x, y, ширина, высота)
+
+# это действие > что делать > с какими параметрами
+
+Передвижение объектов:
+move.name.y += 10
+rotate.name.x += 90
+
+# это действие > с чем делать > с какими параметрами
+
+name.xy = 0.5, 0.10 #конкретная координата
+name.x = 50
+name.y = 500
+
+#это обьект > его параметр > значения
+
+Текстуры:
+NameObj.texture = load.texture("путь/к/картинке.png)
+
+# обьект > его параметр > значение
+
+NameObj.texture.scale = 2 #масштаб текстуры
+
+# обьект > его параметр > параметр параметра > значение 
+
+Изменение размера объектов:
+NameObj.scale = 5 #масштаб обьекта на 5
+NameObj.scale += 5
+NameObj.scale -= 5
+NameObj.size = 100, 500 #100 размер по y, и 500 по x
+
+Пример готового ООП куба с текстурой
+
+class Object
+self.texture = load.texture(/путь/к/файлу.png)
+self.size = 200, 200
+end
+
+
+Пример готового ООП куба с текстурой и нажатием + переменная:
+
+class Object
+var taps = 0
+self.texture = load.texture(/путь/к/файлу.png)
+self.size = 200, 200
+func pressed()
+taps += 1
+end
+end
+
+
+Пример куба который прыгает при нажатии на него:
+
+class Player
+self.type = dynamic
+func pressed()
+self.jump(500) #500 это сила прыжка, также, self.jump работает только на типах dynamic.
+end
+end
+
+О типах физических обьектов:
+dynamic — динамические тело, есть гравитация, может вращаться, автоматически создаёт коллизию точную как у текстуры
+Kinematic — полностью управление кода, физика кодом, вращение кодом, коллизия не появляеться автоматически
+static — не имеет гравитация, автоматически создаёт коллизию как у текстуры
+
+Еслт нету текстуры, то по размеру обьекта
+
+
+Закругления
+Можно сделать чтото, более закругленным, от просто краёв до круга
+
+NameObj.rounding = 20 #скругление обьекта на 20 пикселей, если у обьекта есть текстура и тело то и к ним применяется закругление
+
+NameObj.texture.rounding = 20 #скругление Текстуры на 20 пикселей
+
+Name.Obj.body.rounding = 20 #скругление коллизии
+
+
+Прозрачность:
+NameObj.alpha = 50 #от 0 до 100 прозрачность
+NameObj.alpha = 100
+NameObj.alpha = 60
+NameObj.alpha += 70
+NameObj.alpha -= 10
+
+Если прозрачность станет больше 100 или больше 0 выдавать ошибку в редактора, в игре возвращать 0 при минусовом значении, и 100 при значении 101 и больше
+
+-------------------------------------------
+
+Код где есть 2 кнопки, и игрок:
+
+class Player
+self.texture = load.texture("/путь/к/файлу.jpg")
+self.type = dynamic
+end
+
+create.class.Player("Player", 300, 300)
+create.shape.Square("InLeft", -300, -100, 100, 100) #shape не обязательно, просто если человек сделает класс с именем Square, движок не поймёт, делать класс или фигуру, поэтому есть дополнительное уточнение в виде shape и class, они обязательны только в том случае, если есть класс с названием фигуры, если нету, то движок сам поймёт это класс или фигура
+create.Square("InRight", -150, -100, 100, 100)
+
+func hold("InLeft") #пока удерживаешь кнопку
+move.Player.x -= 5 #отступы по желанию
+end
+
+func hold("InRight")
+move.Player.x += 5
+end
+
+Изначально гравитация 100, менять можно с помощью таких команд:
+self.gravity = 300
+NameObj.gravity = 500
+NameObj.gravity += 50
+
+-------------------------------------------
+Информация о экране и другое
+
+screen.width
+screen.height
+screen.orientation
+screen.dpi
+
+device.model
+device.manufacturer
+device.os
+device.os.version
+
+hardware.cpu
+hardware.gpu
+hardware.ram
+
+-----------------------------------------
+
+Касания
+
+touch.x # X координата касания
+touch.y # Y координата касания
+touch.pressed # Нажат ли экран
+touch.id # ID касания
+
+Game.multitouch = true #включение мульти тача
+game.multitouch = false #отключение мульти тача
+
+----------------------------------------
+
+Переключение параметров игры прямо во время игры #в приложении те же функции должны быть в настройках проекта
+
+Game.gravity = 100 #стандартная гравитация
+Game.paused = false
+Game.timeScale = 1
+Game.fpsLimit = 60
+
+
+Game.paused = true # Пауза игры, вся игра отснавливается
+Game.paused = false # Продолжить
+
+Game.timeScale = 0.5 # Замедление
+Game.timeScale = 2 # Ускорение
+
+Game.gravity = 0 # Отключить гравитацию
+
+
+Game.restart()
+Game.exit()
+
+
+----------------------------------------------
+Прыжок при условии что игрок находиться на земле
+
+func released("Jump")
+if Player.isTouching("platform") then
+Player.jump(500)
+end
+end
+
+Если платформа — класс, то можно сделать чтобы прыжок был ко всем объектам этого класса:
+
+if Player.isTouching.class("Platform")
+
+Но, если стену посчитает за землю? Вот решение:
+Player.groundCheck.distance = 5
+Player.groundCheck.angle = 45
+
+Player.isGrounded
+
+
+Столкновение с врагом:
+func collision("Enemy") #если функция в классе игрока — если игрок дотронулся, если вне классов, то значит если что угодно дотронулось
+func collision.class("Enemy") 
+func collision.class("Player", "Enemy") #если именно игрок дотронулся до врага
+
+
+---------------------------------------
+Управление объектами
+destroy.object("NameObj") #уничтожить обьект
+
+Удаление обьектов определённой фигуры:
+destroy.shape("Square")
+
+Удаление объектов определённого класса:
+
+destroy.class("Square")
+
+Удалить всё
+
+destroy.all()
+
+-------------------------------------------
+
+Текст
+
+create.Text(name, x, y, scale, color, "text") #цвет в RGB
+nameText.font = load.font("путь/к/файлу")
+NameText.color = 255, 255, 255 #RGB
+TextKrutoy.color = #32a836 #движок сам определяет rgb, rgba или HEX
+
+Если надо повысить номер цвета определённого цвета, то:
+Text.color.r += 100
+Text.color.g -= 100
+Text.color.b = 100
+(работает только пои условии, что RGB)
+
+Поменять текст:
+
+MegaKrutoyTextExample.edit = "текст крутой"
+
+---------------------------------------
+
+
+Каждые 2 секунды чтото происходит:
+
+while true do
+    wait 2 then
+        print("2 секунды прошло!")
+end
+    end #отступы не обязательно
+
+--------------------------------------------
+«7. Мультитач. Два пальца: левый двигает, правым стреляешь. Как различить пальцы?»
+Не особо понял этот вопрос, в коде это делаеться как то так:
+func pressed("Left")
+move.Player.x -= 5
+end
+
+func pressed("Right")
+Player.shoot() #отправить классу сигнал события
+end
+
+А также, у каждого пальца айди
+Touch[0].x
+Touch[0].y
+
+Touch[1].x
+Touch[1].y
+
+----------------------------------
+«8. Анимация. Кот бежит (кадры run1.png... run4.png), стоит (idle.png), прыгает. Как переключать анимации?»
+
+Чтобы переключать и давать текстуру объектам, надо сделать такое:
+CatAnimation.texture = load.texture(/путь/к/файлу.jpeg)
+Но, я бы сделал ещё систему анииаций:
+create.Animation("CatAnimation", cat1.png, cat2.jpeg, cat3.jpg, cat4.png)
+Player.animtion.play("CatAnimation", кадров в секунду, циклично или нет (false/true))
+Настройка анимации после начала анимации:
+Player.animation.speed = 12
+Player.animation.loop = true
+Player.animation.stop
+Player.animation.pause
+Player.animation.resume # продолжить после паузы
+
+--------------------------------------
+
+Плавно уменьшить кнопку:
+
+InLeft.scale.smooth =  0.2, 1 #1 значит на сколько секунд уменьшится
+И другое тоже
+InLeft.alpha.smooth = 0, 0.5
+InLeft.x.smooth = 300, 1
+InLeft.rotate.smooth = 90, 2
+
+----------------------------------------------
+
+Музыка и звуки
+load.audio("Jump", "jump.wav")
+load.audio("Background", "music.mp3")
+
+audio.play("Jump")
+audio.play("/путь/к/файлу.ogg")
+audio.play("Background", true) #true — повторять по кругу
+
+NameAudio.volume = 80
+KrutoyZvuk.pause
+Music.stop
+FonMuzika.volume.smooth = 0, 2
+
+-------------------------------------------
+
+Сохранения
+
+save.data("Record", Player.score) # название сохранения и то, что нужно сохранить, в данном случае переменную внутри класса Player
+
+BestScore = load.data("Record") # загрузка сохранения
+
+save.data("Volume", fonMuzika.volume) # сохранение громкости фоновой музыки
+
+audio.volume = load.data("Volume")
+
+save.delete("Record") # удалить сохранение
+
+save.all() # сохранить вообще все переменные, названия сохранения такие же как и у переменных
+
+
+-----------------------------------------
+
+Сцены, группы и передача данных
+
+Создание сцен:
+create.Scene("Menu")
+create.Scene("Level1")
+
+Загрузка сцен (в ОЗУ добавляется, код не работает, физика — заморожена)
+scene.load("Menu")
+scene.load("Level1")
+
+Переключение сцен:
+load.scene("Menu") # загрузить сцену
+scene.switch("Menu") # переключить сцену
+scene.reload() # перезапустить текущую
+scene.unload() # выгрузить текущую сцену
+
+
+
+Пример:
+func pressed("PlayButton")
+scene.load("Level1")
+scene.switch("Level1")
+end
+
+Передача данных между сценами, есть 2 переменные, локальные и глобальные
+
+Локальная переменная создаётся так:
+
+var number = 0
+number = 0
+const number = 0 # нельзя менять значения
+var number: int = 0 # нельзя менять тип
+
+А для глобальной так можно:
+global number = 0
+global const number = 0
+global number: int = 0
+
+
+Глобальная переменная:
+if number == 0 then
+
+Но, если есть и локальная, и глобальная переменная с одинаковым названием, тогда так:
+if humber == 0 then # локальная
+if global.number == 0 then # глобальная
+
+---------------------------------------------
+
+Камера:
+camera.follow("Player") # привязка камеры к обьекту
+
+Настройки:
+camera.smooth = 0.2
+camera.zoom = 1.5
+camera.zoom.smooth = 3.2, 1
+camera.offset = 0, -100
+
+Управление камерой:
+camera.x = 500
+camera.y = 300
+
+camera.stop()
+camera.reset()
+
+
+Ограничения камеры (после останавливается)
+camera.limit.left = 0
+camera.limit.right = 3000
+camera.limit.top = 0
+camera.limit.bottom = 1000
+
+
+-----------------------------------------
+Рисование
+
+Линия:
+draw.line(100, 100, 300, 100, 3, RGBA(255, 0, 0, 100))
+
+Круг:
+draw.circle(200, 200, 50, RGBA(255, 0, 0, 100))
+
+Прямо угольник:
+draw.rect(100, 100, 200, 30, RGBA(0, 255, 0, 100))
+
+Полоска здоровья:
+draw.rect(50, 50, 200, 20, RGB(100, 100, 100))
+draw.rect(50, 50, Player.health * 2, 20, RGB(0, 255, 0))
+
+Параметры: X, Y, ширина, высота, цвет.
+
+draw.clear()
+
+-------------------------------------------
+
+Находить обьекты:
+Score = find.object("Счёт")
+Enemies = find.class("Enemy")
+Enemy = find.object("Enemy1")
+
+------------------------------------------
+------------------------------------------
+-----------------------------------------
+ОТВЕТЫ НА ВОПРОСЫ:
+
+1) self.x, swlf.y и self.xy
+2) в градусах
+3) не обязательно 
+4) всегда доступны

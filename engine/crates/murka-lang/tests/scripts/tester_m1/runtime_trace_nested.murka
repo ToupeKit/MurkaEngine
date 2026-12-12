@@ -1,0 +1,10 @@
+func a(x)
+  return b(x) + 1
+end
+func b(x)
+  f = func(y)
+    return y + nil
+  end
+  return f(x)
+end
+print(a(1))  # expect-runtime-error: 6: cannot add int and nil

@@ -1,0 +1,2 @@
+s = "кот"
+print(s[3])                     # expect-runtime-error: string index 3 is out of range (length 3)

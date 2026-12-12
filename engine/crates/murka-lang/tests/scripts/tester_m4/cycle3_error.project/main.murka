@@ -1,0 +1,7 @@
+print("start")
+import "a"
+# expect: start
+# expect: a start
+# expect: b start
+# expect: c start
+# expect-runtime-error: c.murka:3: 'fa' is not defined yet: module 'a.murka' is still loading (import cycle: a.murka -> b.murka -> c.murka -> a.murka)

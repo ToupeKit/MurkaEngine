@@ -1,0 +1,2 @@
+print((-2) ** 63)  # expect: -9223372036854775808
+print((-2) ** 64)  # expect-runtime-error: 2: integer overflow: -2 ** 64 does not fit in an int

@@ -1,0 +1,176 @@
+func try_set(f)
+    try
+        f()
+        return "ok"
+    catch e
+        return e.message
+    end
+end
+
+# super is lexical: 3-level chain
+class A
+    func who() return "A" end
+    func hi()
+        return "A.hi"
+    end
+    func init(log)
+        log.push("A.init")
+        self.log = log
+    end
+    log = nil
+end
+class B extends A
+    func hi()
+        return "B>" + super.hi()
+    end
+    func init(log)
+        super.init(log)
+        log.push("B.init")
+    end
+end
+class C extends B
+    func hi()
+        return "C>" + super.hi()
+    end
+    func init(log)
+        super.init(log)
+        log.push("C.init")
+    end
+end
+l = []
+c = C(l)
+print(c.hi())
+print(l)
+# calling B's hi on a C instance through a B-level method must still go to A
+class D extends C
+end
+d = D([])
+print(d.hi())
+print(d.log)
+
+# init inherited through 3 levels
+class P1
+    func init(x)
+        self.x = x
+    end
+    x = 0
+end
+class P2 extends P1
+end
+class P3 extends P2
+end
+print(P3(9).x)
+print(try_set(func()
+    P3()
+end))
+print(try_set(func()
+    P3(1, 2)
+end))
+
+# field init order, defaults referencing self
+class F1
+    a = 1
+    b = self.a + 1
+end
+class F2 extends F1
+    c = self.a + self.b
+    d = self.c * 2
+end
+f = F2()
+print(f.a, f.b, f.c, f.d)
+
+# per-instance defaults
+class Bag
+    items = []
+end
+x = Bag()
+y = Bag()
+x.items.push(1)
+print(len(y.items))
+
+# instance identity as map keys
+class K
+end
+k1 = K()
+k2 = K()
+m = {}
+m[k1] = "one"
+m[k2] = "two"
+print(m[k1], m[k2], len(m))
+
+# bound method keeps self alive
+func mkbound()
+    obj = Bag()
+    obj.items.push("kept")
+    return obj.items
+end
+class Holder
+    n = 0
+    func get()
+        return self.n
+    end
+end
+func mkb()
+    h = Holder()
+    h.n = 42
+    return h.get
+end
+bm = mkb()
+junk = []
+for i in range(200) do junk.push([i, str(i)]) end
+print(bm())
+
+# class as a value
+cls = Holder
+o = cls()
+print(o is Holder, type(cls), cls == Holder)
+
+# wrong arg count
+class NoInit
+end
+print(try_set(func()
+    NoInit(1)
+end))
+class OneInit
+    func init(a)
+    end
+end
+print(try_set(func()
+    OneInit()
+end))
+print(try_set(func()
+    OneInit(1, 2)
+end))
+
+nc = 5
+func ff() end
+# is
+print(1 is int, 1.5 is float, "s" is string, [] is list, {} is map, nil is nil)
+print(1 is not string, ff is func, true is bool)
+print(K is K)
+print(try_set(func()
+    print(1 is nc)
+end))
+print(k1 is not K, k1 is not Holder)
+print(nil is not K)
+# expect: C>B>A.hi
+# expect: ["A.init", "B.init", "C.init"]
+# expect: C>B>A.hi
+# expect: ["A.init", "B.init", "C.init"]
+# expect: 9
+# expect: P1.init() takes 1 argument but 0 were given
+# expect: P1.init() takes 1 argument but 2 were given
+# expect: 1 2 3 6
+# expect: 0
+# expect: one two 2
+# expect: 42
+# expect: true class true
+# expect: NoInit() takes 0 arguments but 1 was given
+# expect: OneInit.init() takes 1 argument but 0 were given
+# expect: OneInit.init() takes 1 argument but 2 were given
+# expect: true true true true true true
+# expect: true true true
+# expect: false
+# expect: 'is' needs a class or a type name, got int
+# expect: false true
+# expect: true

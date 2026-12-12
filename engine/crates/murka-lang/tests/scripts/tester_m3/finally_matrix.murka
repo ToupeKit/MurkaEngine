@@ -1,0 +1,181 @@
+log = []
+func L(s)
+    log.push(s)
+end
+
+# three nested finally with return crossing all
+func deep()
+    try
+        try
+            try
+                L("body")
+                return "r"
+            finally
+                L("f3")
+            end
+        finally
+            L("f2")
+        end
+    finally
+        L("f1")
+    end
+    L("unreached")
+end
+print(deep(), log)   # expect: r ["body", "f3", "f2", "f1"]
+
+# return in catch with finally
+log = []
+func in_catch()
+    try
+        throw "x"
+    catch e
+        L("catch")
+        return "c"
+    finally
+        L("fin")
+    end
+end
+print(in_catch(), log)  # expect: c ["catch", "fin"]
+
+# throw inside catch: finally runs, new error propagates
+log = []
+func catch_throws()
+    try
+        try
+            throw "a"
+        catch e
+            L("catch")
+            throw "b"
+        finally
+            L("fin")
+        end
+    catch e2
+        L("outer " + e2.message)
+    end
+end
+catch_throws()
+print(log)   # expect: ["catch", "fin", "outer b"]
+
+# throw inside finally replaces error
+log = []
+try
+    try
+        throw "orig"
+    finally
+        L("fin")
+        throw "fromfin"
+    end
+catch e
+    L(e.message)
+end
+print(log)   # expect: ["fin", "fromfin"]
+
+# finally runs exactly once with break/continue in nested loops
+log = []
+for i in range(3) do
+    for j in range(3) do
+        try
+            if j == 1 then continue end
+            if j == 2 then break end
+            L(f"b{i}{j}")
+        finally
+            L(f"f{i}{j}")
+        end
+    end
+end
+print(log)  # expect: ["b00", "f00", "f01", "f02", "b10", "f10", "f11", "f12", "b20", "f20", "f21", "f22"]
+
+# break through two finally in while
+log = []
+n = 0
+while true do
+    try
+        try
+            n += 1
+            if n == 2 then break end
+        finally
+            L(f"in{n}")
+        end
+    finally
+        L(f"out{n}")
+    end
+end
+print(log)  # expect: ["in1", "out1", "in2", "out2"]
+
+# return inside finally overriding return in try inside loop
+func f()
+    for i in range(3) do
+        try
+            return i
+        finally
+            if i == 0 then continue end
+        end
+    end
+    return "end"
+end
+print(f())  # expect: 1
+
+# error in try inside closure, caught outside
+log = []
+g = func() 
+    try
+        throw "in closure"
+    finally
+        L("cf")
+    end
+end
+try
+    g()
+catch e
+    L(e.message)
+end
+print(log)  # expect: ["cf", "in closure"]
+
+# finally with return value preserved when finally modifies a list
+func h()
+    xs = [1]
+    try
+        return xs
+    finally
+        xs.push(2)
+    end
+end
+print(h())  # expect: [1, 2]
+
+# try without catch at top level, rethrow caught after
+log = []
+try
+    try
+        throw "t"
+    finally
+        L("f")
+    end
+catch
+    L("c")
+end
+print(log) # expect: ["f", "c"]
+
+# break in finally itself
+log = []
+for i in range(3) do
+    try
+        L(f"t{i}")
+    finally
+        if i == 1 then break end
+    end
+end
+print(log) # expect: ["t0", "t1"]
+
+# error in finally during return
+func k()
+    try
+        return 1
+    finally
+        throw "fin err"
+    end
+end
+try
+    k()
+catch e
+    print(e.message)  # expect: fin err
+end

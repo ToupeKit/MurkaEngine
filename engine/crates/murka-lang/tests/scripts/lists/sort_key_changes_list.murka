@@ -1,0 +1,7 @@
+# The key function may change the list: the result is the sorted snapshot.
+xs = [3, 1, 2]
+xs.sort(func(x)
+    xs.push(100)
+    return x
+end)
+print(xs)                       # expect: [1, 2, 3]

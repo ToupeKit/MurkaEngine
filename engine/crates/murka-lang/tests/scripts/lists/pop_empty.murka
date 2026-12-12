@@ -1,0 +1,2 @@
+xs = []
+xs.pop()                        # expect-runtime-error: list.pop() on an empty list

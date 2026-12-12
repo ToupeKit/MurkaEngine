@@ -1,0 +1,4 @@
+import "b"
+class A extends b.Base
+  func hi() return "A:" + self.base() end
+end

@@ -1,0 +1,7 @@
+class A
+    print("hello")              # expect-error: only fields, constants, methods and property settings are allowed in a class body: put this code into func ready()
+    x = 1
+    x += 1                      # expect-error: only fields, constants, methods and property settings are allowed in a class body: put this code into func ready()
+    while false do              # expect-error: only fields, constants, methods and property settings are allowed in a class body: put this code into func ready()
+    end
+end

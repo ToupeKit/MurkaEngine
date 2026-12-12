@@ -1,0 +1,34 @@
+# Every runtime error raised by the VM or a native function is a catchable Error (§12.1).
+func catch_message(f)
+    try
+        f()
+    catch e
+        return e.message
+    end
+    return "no error"
+end
+class Player
+    var hp: int = 1
+end
+print(catch_message(func() return 1 + "a" end))        # expect: cannot add int and string
+print(catch_message(func() return [1][3] end))         # expect: list index 3 is out of range (length 1)
+print(catch_message(func() return {}["k"] end))        # expect: map has no key "k"
+print(catch_message(func() return Player().mana end))  # expect: Player has no field or method 'mana'
+print(catch_message(func() Player().hp = "x" end))     # expect: cannot assign string to 'hp' (locked to int)
+print(catch_message(func() return nil.x end))          # expect: nil has no field 'x'
+print(catch_message(func() return 1 // 0 end))         # expect: integer division by zero
+print(catch_message(func() assert(false, "nope") end)) # expect: assertion failed: nope
+print(catch_message(func() return int("x") end))       # expect: cannot convert the string "x" to int
+print(catch_message(func() return math.sqrt("x") end)) # expect: math.sqrt() expects a number, got string
+print(catch_message(func() return 9223372036854775807 + 1 end))  # expect: integer overflow: 9223372036854775807 + 1 does not fit in an int
+print(catch_message(func() return [1, "a"].sort() end))  # expect: list.sort() cannot compare numbers with strings
+print(catch_message(func() return len(5) end))         # expect: len() expects a string, list, map or range, got int
+print(catch_message(func()
+    m = {a: 1}
+    for k in m do m["b"] = 2 end
+end))                                                  # expect: map changed during iteration (a key was added or removed)
+func forever(n) return forever(n + 1) end
+print(catch_message(func() return forever(0) end))     # expect: stack overflow (more than 1000 nested calls)
+# After catching a stack overflow the VM keeps working at normal depth.
+func depth(n) if n == 0 then return 0 end; return 1 + depth(n - 1) end
+print(depth(900))                                      # expect: 900

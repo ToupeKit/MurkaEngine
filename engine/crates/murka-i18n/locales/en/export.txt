@@ -1,0 +1,170 @@
+# game export messages (murka-export, murka-android export). English is the source.
+# Keys start with "export.". Filled by part L2 (docs/m15.1.md §10.2).
+
+# ---- Game export errors: murka-export. Lines that start with "hint:", "example:" or "note:"
+# are shown under the message; the label is part of the text. Paths, file names, commands
+# (murka, ./gradlew, keytool, openssl) and project.mproj settings stay as written.
+
+# ---- Shared (lib.rs) ----
+export.io.hint = hint: check that the file exists, is readable and that the disk is not full
+export.cancelled = the export was cancelled
+export.what.writing_apk = writing the APK
+export.what.writing_bundle = writing the bundle
+export.what.reading_apk_to_sign = reading the APK to sign it
+export.what.reading_engine_lib = reading the engine library
+# what: one of the export.what.* texts, or a path.
+export.what.reading = reading {what}
+export.too_big_apk = the APK would be larger than 2 GB
+
+# ---- Package, alias and key-name checks (names.rs) ----
+export.alias.bad = key name {alias}: use Latin letters, digits, '_', '-' or '.' (example: --alias game)
+# problem: one of the export.package.* problems; example: a sample package name.
+export.package.fail = {problem}\n  example: package = "{example}" in project.mproj, or --package {example}\n  note: the package name is the game's id on the phone and in Google Play: two or more parts with dots between them, each starting with a Latin letter; only a-z, A-Z, 0-9 and _
+# shown: the package name as given (cut when very long), in quotes.
+export.package.empty = the game has no package name
+export.package.space = package name {shown} has a space in it
+export.package.reserved = package name {shown} belongs to MurkaEngine itself; choose your own
+export.package.one_part = package name {shown} needs at least two parts with a dot between them
+export.package.empty_part = package name {shown} has an empty part (two dots together, or a dot at the start or end)
+# bad: the character that is not allowed.
+export.package.bad_char = package name {shown}: '{bad}' is not allowed, only Latin letters, digits and _
+export.package.bad_start = package name {shown}: the part '{part}' must start with a Latin letter
+export.package.too_long = package name {shown} is too long ({length} characters, at most 150)
+export.package.warn_example = package name {shown} is fine for testing, but Google Play does not accept com.example: choose your own before publishing (like {example})
+export.package.warn_java_keyword = package name {shown} has the part '{word}', a reserved word of Java; it may break some Android tools: choose a different word (like {example})
+export.package.warn_uppercase = package name {shown} has capital letters; package names are usually all lowercase
+
+# ---- Building the APK (apk.rs) ----
+# path: the template file; reason: why it cannot be used (technical).
+export.template.unusable = the player template {path} is not usable: {reason}
+export.template.hint = hint: use the player-template.apk of the same MurkaEngine version (build it with ./gradlew :player:assembleTemplate)
+export.template.unusable_short = the player template is not usable: {reason}
+# files: how many files the game has; max: the limit.
+export.apk.too_many_files = the game has {files} files; an APK can hold at most {max}
+export.apk.shrink_hint = hint: remove unused files or list them in exportExclude in project.mproj
+export.apk.write_failed = writing the APK: {error}
+export.manifest.read_hint = hint: export the folder that holds project.mproj
+export.manifest.no_name = project.mproj has no game name
+export.manifest.no_name_hint = example: name = "My Game"
+export.manifest.no_version = project.mproj has no version
+export.manifest.no_version_hint = example: version = "1.0.0"
+# source: a path; error: the system's message.
+export.libs.source_bad = the engine library source {source}: {error}
+export.libs.source_hint = hint: give an APK or zip with lib/<abi>/libmurka.so, or a folder with <abi>/libmurka.so
+# abi: arm64-v8a or armeabi-v7a.
+export.abi.missing = this MurkaEngine has no engine for {abi}
+export.abi.missing_hint = hint: choose {other}, or install the universal MurkaEngine APK
+export.abi.looked_in = note: looked in {list}
+export.abi.looked_nowhere = nothing
+export.key.file_unreadable = the key file {path}: {error}
+export.key.file_unreadable_hint = hint: choose the keystore again, or make one: murka keygen my-games.p12
+export.abi.none_chosen = no ABI chosen
+export.abi.none_chosen_hint = hint: choose arm64-v8a, armeabi-v7a or both
+export.manifest.version_code_range = versionCode {code} is out of range
+export.manifest.version_code_hint = example: versionCode = 1 (a whole number from 1 to 2100000000)
+# path: the icon file of project.mproj; error: the system's or the decoder's message.
+export.icon.bad = the game icon {path}: {error}
+export.icon.read_hint = hint: put the picture into the project, or remove the icon line from project.mproj
+export.icon.format_hint = hint: use a PNG or JPEG picture, best a square of 512 × 512 pixels: icon = res("icon.png") in project.mproj
+export.icon.png_failed = cannot write the icon PNG: {error}
+export.icon.warn_none = the game has no icon, so it shows MurkaEngine's placeholder: set one with icon = res("icon.png") in project.mproj
+
+# ---- Packing the game folder (pack.rs) ----
+export.pack.no_manifest = {folder} has no project.mproj
+export.pack.bad_char = the file name {name} has a line break or another control character in it
+export.pack.rename_hint = hint: rename it with letters, digits, spaces, '-' and '_'
+export.pack.link_loop = the link {link} leads back into a folder that holds it (a link loop)
+export.pack.link_loop_hint = hint: a folder link that points to its own parent? Remove it
+export.pack.too_deep = folders nest too deep at {folder}
+export.pack.not_text = the file name {name} is not valid text
+export.pack.rename_hint_short = hint: rename it with letters, digits, '-' and '_'
+export.pack.link_outside = the link {link} points outside the project (to {target})
+# what: export.pack.kind_folder or export.pack.kind_file.
+export.pack.link_outside_hint = hint: copy the {what} into the project instead of linking it, then delete the link {link}
+export.pack.kind_folder = folder
+export.pack.kind_file = file
+
+# ---- Signing keys (keys/*.rs) ----
+export.key.wrong_password = the password does not open this key file
+export.key.wrong_password_hint = hint: type the keystore password you chose when the key was made; passwords are case-sensitive
+# what: one of the export.key.why_* reasons.
+export.key.unreadable = this key file cannot be read: {what}
+export.key.unreadable_hint = hint: choose the keystore file itself (.p12, .pfx, .jks or .keystore), not a copy that was changed or cut short
+# old: the old keystore argument of the keytool command.
+export.key.convert_hint = hint: convert it on a computer: keytool -importkeystore -srckeystore {old} -destkeystore new.p12 -deststoretype pkcs12
+export.key.new_key_hint = hint: create a new key in MurkaEngine (Keys → Create key), or on a computer: murka keygen my-games.p12
+export.key.jceks = this key file is a JCEKS keystore, which MurkaEngine cannot read
+export.key.bks = this key file looks like a BKS (Bouncy Castle) keystore, which MurkaEngine cannot read
+export.key.pem = this is a PEM text file, not a keystore
+export.key.pem_hint = hint: pack the key and its certificate into a .p12 on a computer: openssl pkcs12 -export -inkey key.pem -in cert.pem -out key.p12
+export.key.unknown_file = this file is not a key file MurkaEngine knows
+export.key.unknown_file_hint = hint: choose a keystore: .p12, .pfx, .jks or .keystore (Android Studio and keytool make them)
+export.key.only_certs = this key file has no signing key in it (only certificates)
+# error: a technical reason.
+export.key.why_cert_damaged = its certificate is damaged ({error})
+export.key.why_cert_key = its certificate's key cannot be read ({error})
+export.key.why_not_match = the key "{alias}" does not belong to its certificate
+export.key.why_jks_short = the JKS file is cut short
+export.key.why_cert_type = a certificate of type {kind}
+export.key.why_not_jks = not a JKS file
+export.key.why_jks_version = JKS version {version}
+export.key.why_too_many_entries = too many entries
+export.key.why_too_many_certs = too many certificates
+export.key.why_entry_type = an entry of type {kind}
+export.key.why_key_damaged = its key is damaged ({error})
+export.key.why_key_short = its key is too short
+export.key.why_pkcs12_damaged = its PKCS#12 structure is damaged ({error})
+export.key.why_pkcs12_version = PKCS#12 version {version}
+export.key.why_mac_range = its MAC iteration count is out of range
+export.key.no_alias = the key file has no key named "{alias}"
+export.key.list_hint = hint: keys in this file: {list}
+export.key.choose_one = the key file has {count} keys; choose one
+export.key.choose_example = example: murka export --keystore my-games.p12 --alias {alias} <game_dir>
+export.key.needs_key_password = the key "{alias}" has its own password, different from the keystore password
+export.key.needs_key_password_hint = hint: type the key password (keytool asked for it as "key password" when the key was made); on the command line set MURKA_KEY_PASSWORD
+export.key.key_password_wrong = the key password does not open the key "{alias}"
+export.key.key_password_wrong_hint = hint: passwords are case-sensitive; if the key has the keystore's password, leave the key password empty
+export.key.too_small = the key "{alias}" has only {bits} bits; MurkaEngine signs with RSA keys of 2048 bits or more
+# algorithm: the key algorithm name.
+export.key.not_rsa = the key is an {algorithm} key; MurkaEngine can sign only with RSA keys for now
+export.key.sign_failed = cannot sign: {error}
+export.key.make_failed = cannot make the key: {error}
+export.key.write_failed = cannot write the key file: {error}
+export.key.days_bad = a key cannot be valid for {days} days
+export.key.days_hint = hint: use {min} to {max} days (about 100 years); {usual} days (about 27 years) is the usual choice
+export.key.days_play_hint = hint: Google Play needs keys that stay valid past the year 2033
+# oid: the object identifier of the protection algorithm; what: its name.
+export.key.jks_protection = this JKS key is protected with {oid}, which MurkaEngine cannot read
+export.key.protected_with = this key file is protected with {what}, which MurkaEngine cannot read
+export.key.public_key_mode = this key file is signed with a public key (PKCS#12 public-key integrity mode), which MurkaEngine cannot read
+export.key.public_key_mode_hint = hint: export the key again with a password from the program that made it
+export.key.cert_unreadable = the key's certificate cannot be read ({error})
+export.key.signing_cert_unreadable = the signing certificate cannot be read: {error}
+
+# ---- App bundle (aab/*.rs) ----
+export.aab.kit_unusable = the AAB kit {path} is not usable: {reason}
+export.aab.kit_unusable_short = the AAB kit is not usable: {reason}
+export.aab.kit_hint = hint: use the player-aab-kit.zip of the same MurkaEngine version (build it with ./gradlew :player:aabKit)
+export.aab.name_line_break = the file name {name} has a line break in it
+export.aab.name_line_break_hint = hint: rename the file without line breaks
+export.aab.folder_hash = the folder name "{dir}" (in {path}) has a '#', which app bundles reserve for device targeting
+export.aab.folder_hash_hint = hint: rename the folder without '#', or list it in exportExclude in project.mproj
+export.aab.changed = {name} changed while the bundle was being made
+export.aab.changed_hint = hint: export again when no other app is changing the project's files
+export.aab.warn_no_64bit = the bundle has no arm64-v8a engine; Google Play refuses apps without 64-bit code: export with --abi both
+export.aab.bad_orientation = unknown screen orientation {value}
+
+# ---- Export and keys in the editor (murka-android export.rs) ----
+export.jni.key_file_unreadable = the key file cannot be read: {error}
+export.jni.key_file_unreadable_hint = hint: import the key file again
+export.jni.password_short = the password is too short: a key password needs at least {min} characters
+export.jni.password_short_hint = hint: use a longer password and keep it safe; without it the key cannot be used
+export.jni.cannot_save_key = cannot save the new key: {error}
+export.jni.part_in_the_way = hint: {path} is in the way (left from an earlier try?); remove it and try again
+export.jni.free_space = hint: free some space on the phone and try again
+export.jni.output_dir = {path}: {error}
+
+# ---- Hints that were written in code ----
+export.bug.editor_hint = hint: this is a bug in the editor; please report it
+export.check.give_apk_hint = hint: give an .apk file made by murka export or Gradle
+export.check.give_aab_hint = hint: give an .aab file made by murka export --aab, or the AAB kit

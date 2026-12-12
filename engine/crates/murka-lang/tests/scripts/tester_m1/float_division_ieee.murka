@@ -1,0 +1,11 @@
+# Float division by zero follows IEEE; int / int is always float.
+print(1 / 0.0, -1 / 0.0)        # expect: inf -inf
+print(0.0 / 0.0)                # expect: nan
+print(1 / 2, 4 / 2, 6 / 3)      # expect: 0.5 2.0 2.0
+print(0 / 0)                    # expect: nan
+print(1 / 0)                    # expect: inf
+print(5.5 % 0)                  # expect: nan
+print(1e308 * 10, -1e308 * 10)  # expect: inf -inf
+nan = 0.0 / 0.0
+print(nan == nan, nan != nan, nan < 1, 1 < nan)  # expect: false true false false
+print(-0.0 == 0.0)              # expect: true

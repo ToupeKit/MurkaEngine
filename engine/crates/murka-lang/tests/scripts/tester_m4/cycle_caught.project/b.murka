@@ -1,0 +1,16 @@
+import "a"
+try
+  print(a.late)
+catch e
+  print("caught:", e.message)
+end
+try
+  print(a.zzz)
+catch e
+  print("caught:", e.message)
+end
+try
+  a.late = 3
+catch e
+  print("caught:", e.message)
+end

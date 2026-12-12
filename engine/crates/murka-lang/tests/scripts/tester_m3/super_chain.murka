@@ -1,0 +1,37 @@
+class A
+    func hi() return "A" end
+    func name() return "a" end
+end
+class B extends A
+    func name() return "b" + super.name() end
+end
+class C extends B
+    func hi() return "C" + super.hi() end     # B has no hi: copied from A
+    func cl()
+        f = func() return super.name() end
+        return f()
+    end
+    func bm()
+        return super.name
+    end
+end
+c = C()
+print(c.hi(), c.name(), c.cl())
+print(c.bm()())
+# super method called with self being a deeper subclass, mutual overrides
+class X
+    func m(n)
+        if n == 0 then return "x0" end
+        return "x" + self.m(n - 1)
+    end
+end
+class Y extends X
+    func m(n)
+        return "y" + super.m(n)
+    end
+end
+print(Y().m(2))
+
+# expect: CA ba ba
+# expect: ba
+# expect: yxyxyx0

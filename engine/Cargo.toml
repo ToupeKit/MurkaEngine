@@ -1,0 +1,106 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/murka-i18n",
+    "crates/murka-lang",
+    "crates/murka-box2d-sys",
+    "crates/murka-physics",
+    "crates/murka-audio",
+    "crates/murka-core",
+    "crates/murka-render",
+    "crates/murka-runtime",
+    "crates/murka-export",
+    "crates/murka-android",
+    "crates/murka-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Edition 2024 needs at least Rust 1.85 (murka-export and what links it need 1.89, see there).
+rust-version = "1.85"
+license = "GPL-3.0-only"
+authors = ["The MurkaEngine Authors"]
+publish = false
+
+# Internal crates. The edges between them follow docs/ARCHITECTURE.md §4.2; any new
+# cross-crate edge needs an architect review.
+[workspace.dependencies]
+murka-i18n = { path = "crates/murka-i18n" }
+murka-lang = { path = "crates/murka-lang" }
+murka-box2d-sys = { path = "crates/murka-box2d-sys" }
+murka-physics = { path = "crates/murka-physics" }
+murka-audio = { path = "crates/murka-audio" }
+murka-core = { path = "crates/murka-core" }
+murka-render = { path = "crates/murka-render" }
+murka-runtime = { path = "crates/murka-runtime" }
+murka-export = { path = "crates/murka-export" }
+
+# Third-party crates (licenses: docs/ARCHITECTURE.md §17, enforced by deny.toml).
+# Build-time only (murka-box2d-sys compiles the vendored Box2D C sources).
+cc = "1"
+glow = "0.18"
+# Audio (murka-audio, ARCHITECTURE.md §9): pure-Rust decoders for WAV, OGG Vorbis and MP3,
+# and lock-free SPSC ring buffers between the game thread, the music worker and the device
+# callback.
+symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "ogg", "vorbis", "mp3"] }
+rtrb = "0.4"
+# Desktop audio output (murka-cli only; ALSA backend).
+cpal = "0.18"
+png = "0.18"
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+zune-core = "0.5"
+# TTF/OTF parsing and glyph rasterization (murka-core text, ARCHITECTURE.md §7.4).
+fontdue = "0.9"
+# Already in the tree through fontdue; used directly for GPOS pair kerning, which fontdue
+# does not read (it only knows the old `kern` table, and Noto Sans has none).
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
+# Desktop only (murka-cli). X11 and Wayland, no client-side decorations (they pull in a
+# font renderer); every system library is loaded at run time, so no -dev packages are needed.
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
+glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
+glutin-winit = { version = "0.5", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
+raw-window-handle = "0.6"
+# Android only (murka-android): raw JNI definitions and dlopen/dlsym. AAssetManager and
+# logcat are a handful of NDK C functions declared in murka-android itself.
+jni-sys = "0.4"
+libc = "0.2"
+# Game export (murka-export, docs/export.md §20): RSA signing and key generation, digests,
+# PKCS#12/JKS key derivation and ciphers, randomness, password wiping, ZIP deflate and CRC.
+# rsa 0.10 fixes RUSTSEC-2023-0071 (Marvin) by moving to crypto-bigint.
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "getrandom", "pkcs1v15"] }
+sha2 = "0.11"
+sha1 = "0.11"
+hmac = "0.13"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+des = "0.9"
+rc2 = "0.9"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+zeroize = "1"
+flate2 = "1.1"
+crc32fast = "1.5"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Every unsafe block must carry a `// SAFETY:` comment (FFI/JNI boundaries only).
+undocumented_unsafe_blocks = "warn"
+
+# Workspace crates at opt-level 1 and dependencies at 2, so debug builds of games run at
+# playable speed (ARCHITECTURE.md §15).
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# panic = "unwind" is required: JNI entry points use catch_unwind. Debug info is stripped by
+# the Android Gradle plugin, not here.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

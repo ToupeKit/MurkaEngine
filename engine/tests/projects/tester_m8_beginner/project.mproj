@@ -1,0 +1,11 @@
+mproj 1
+
+# Tester fixture (M8): a beginner's touch game with buttons, a class, an imported file and a
+# button whose handler fails.
+name = "TouchBeginner"
+package = "com.example.touchbeginner"
+mainScene = "Main"
+scenes = {
+    Main: {script: res("main.murka")},
+}
+display = {width: 720, height: 1280, orientation: "portrait"}

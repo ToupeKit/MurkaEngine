@@ -1,0 +1,6 @@
+break                           # expect-error: 'break' outside a loop
+continue                        # expect-error: 'continue' outside a loop
+return 1                        # expect-error: 'return' outside a function
+func f()
+    break                       # expect-error: 'break' outside a loop
+end

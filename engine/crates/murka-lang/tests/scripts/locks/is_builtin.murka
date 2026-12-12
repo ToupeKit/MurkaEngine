@@ -1,0 +1,12 @@
+print(1 is int, 1 is float, 1.5 is float, "s" is string)     # expect: true false true true
+print([] is list, {} is map, nil is nil, true is bool)        # expect: true true true true
+print(print is func, func() end is func, [].push is func)     # expect: true true true
+print(range(3) is range, 1 is any, nil is any, 1 is not int)  # expect: true true true false
+class A end
+print(A is func, A() is A, 1 is A)                            # expect: false true false
+k = 5
+try
+    print(1 is k)
+catch e
+    print(e.message)                  # expect: 'is' needs a class or a type name, got int
+end

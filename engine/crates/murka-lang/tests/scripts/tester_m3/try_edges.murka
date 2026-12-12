@@ -1,0 +1,169 @@
+# catch variable captured by closure, used after the catch ended
+saved = nil
+try
+    throw "cap"
+catch e
+    saved = func() return e.message end
+end
+print(saved())
+
+# closure over loop var captured before throw, loop continues
+fs = []
+for i in range(4) do
+    try
+        k = i
+        fs.push(func() return k * 2 end)
+        if i % 2 == 0 then throw "e" end
+    catch
+        fs.push(func() return -i end)
+    finally
+        fs.push(func() return i end)
+    end
+end
+r = []
+for f in fs do r.push(f()) end
+print(r)
+
+# closure captured in a function frame that is unwound by an error
+func mk2()
+    var count = 100
+    f = func()
+        count += 1
+        return count
+    end
+    g = func()
+        throw f
+    end
+    return g
+end
+g = mk2()
+try
+    g()
+catch e
+    h = e.value
+end
+print(h(), h())
+
+# upvalue closed during unwinding keeps its value
+func mk3()
+    var n = 1
+    f = func()
+        n += 10
+        return n
+    end
+    try
+        n = 5
+        throw f
+    catch e
+        n = 6
+        return e.value
+    end
+end
+q = mk3()
+print(q())
+
+# while loop with try and continue in catch / break in catch
+n = 0
+log = []
+while n < 6 do
+    n += 1
+    try
+        if n % 2 == 0 then throw n end
+        log.push("ok" + str(n))
+    catch e
+        if n == 4 then break end
+        continue
+    finally
+        log.push("f" + str(n))
+    end
+    log.push("after" + str(n))
+end
+print(log)
+
+# return in catch inside loop inside try/finally
+func lp()
+    r = []
+    try
+        for i in range(5) do
+            try
+                if i == 2 then throw "x" end
+                r.push(i)
+            catch e
+                return r
+            finally
+                r.push("f")
+            end
+        end
+    finally
+        r.push("outer")
+    end
+end
+print(lp())
+
+# expression stack stays balanced: error in the middle of an expression
+func ex()
+    return 1 + [10, 20][5]
+end
+vals = []
+for i in range(3) do
+    try
+        vals.push(1 + ex())
+    catch e
+        vals.push("e")
+    end
+end
+print(vals)
+
+# error in the middle of call argument evaluation
+func three(a, b, c) return a + b + c end
+func boom() throw "arg" end
+for i in range(3) do
+    try
+        three(1, 2, boom())
+    catch e
+        vals.push(e.message)
+    end
+end
+print(vals, three(1, 2, 3))
+
+# error inside a method call chain with temporaries on stack
+class Q
+    func a() return self end
+    func b() throw "b" end
+end
+for i in range(3) do
+    try
+        Q().a().a().b()
+    catch e
+        vals.push("qb")
+    end
+end
+print(len(vals))
+
+# try in for-in over map and string
+for k in {a: 1, b: 2} do
+    try
+        throw k
+    catch e
+        print(e.message)
+    end
+end
+for ch in "héy" do
+    try
+        if ch == "é" then throw ch end
+    catch e
+        print("got", e.message)
+    end
+end
+# expect: cap
+# expect: [6, 0, 0, 6, 1, 6, -2, 2, 6, 3]
+# expect: 101 102
+# expect: 16
+# expect: ["ok1", "f1", "after1", "f2", "ok3", "f3", "after3", "f4"]
+# expect: [0, "f", 1, "f", "f", "outer"]
+# expect: ["e", "e", "e"]
+# expect: ["e", "e", "e", "arg", "arg", "arg"] 6
+# expect: 9
+# expect: a
+# expect: b
+# expect: got é

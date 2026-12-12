@@ -1,0 +1,10 @@
+a = input("p1> ")
+b = input()
+c = input(5)
+d = input(nil)
+e = input()
+print(a, b, c, d, e)
+# input: first
+# input:
+# input: third
+# expect: p1> 5nilfirst  third nil nil

@@ -1,0 +1,52 @@
+i = 0
+total = 0
+while i < 5 do
+    i += 1
+    total += i
+end
+print(i, total)                 # expect: 5 15
+
+n = 0
+odd_sum = 0
+while true do
+    n += 1
+    if n > 9 then break end
+    if n % 2 == 0 then continue end
+    odd_sum += n
+end
+print(n, odd_sum)               # expect: 10 25
+
+# break leaves only the innermost loop
+a = 0
+count = 0
+while a < 3 do
+    a += 1
+    b = 0
+    while true do
+        b += 1
+        if b > a then break end
+        count += 1
+    end
+end
+print(count)                    # expect: 6
+
+func sum_to(limit)
+    s = 0
+    k = 1
+    while k <= limit do
+        s += k
+        k += 1
+    end
+    return s
+end
+print(sum_to(100))              # expect: 5050
+
+func first_multiple(of, start)
+    k = start
+    while true do
+        if k % of == 0 then return k end
+        k += 1
+    end
+end
+print(first_multiple(7, 50))    # expect: 56
+while false do print("never") end

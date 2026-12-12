@@ -1,0 +1,5 @@
+const A = 5
+func f() return A * 2 end
+print(f(), A)  # expect: 10 5
+func g() var A = 1; return A end
+print(g(), A)  # expect: 1 5

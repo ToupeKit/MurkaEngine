@@ -1,0 +1,12 @@
+# Section 3.3: floats always print with a decimal point or exponent, shortest round-trip.
+print(str(1.0), str(-0.0), str(100.0))        # expect: 1.0 -0.0 100.0
+print(str(0.1 + 0.2))                         # expect: 0.30000000000000004
+print(str(1 / 3), str(123456.789))            # expect: 0.3333333333333333 123456.789
+print(str(1e100), str(1.5e-7), str(2.5e300))  # expect: 1e100 1.5e-7 2.5e300
+print(5e-324, 1.7976931348623157e308)         # expect: 5e-324 1.7976931348623157e308
+print(float(3), float("2.5"), float("1e3"))   # expect: 3.0 2.5 1000.0
+print(float(" 1.5"), float("inf"), float("nan"))  # expect: 1.5 inf nan
+print(2 ** 0.5, 2.0 ** 2, 2 ** -2)            # expect: 1.4142135623730951 4.0 0.25
+print(10 ** 18, 2 ** 62)                      # expect: 1000000000000000000 4611686018427387904
+print((-2) ** 63)                             # expect: -9223372036854775808
+print(0 ** 0, 0.0 ** 0)                       # expect: 1 1.0

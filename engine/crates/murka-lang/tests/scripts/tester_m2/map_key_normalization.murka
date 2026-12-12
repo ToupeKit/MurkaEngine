@@ -1,0 +1,22 @@
+m = {}
+m[1] = "a"
+m[1.0] = "b"
+m[1.5] = "c"
+m[true] = "d"
+m[0.0] = "e"
+m[-0.0] = "f"
+print(m, len(m))    # expect: {1: "b", 1.5: "c", true: "d", 0: "f"} 4
+m2 = {}
+m2[1] = 1
+m2["1"] = 2
+print(m2, m2[1], m2["1"])    # expect: {1: 1, "1": 2} 1 2
+m3 = {[1]: "x", [2.0]: "y"}
+print(m3, m3[2])    # expect: {1: "x", 2: "y"} y
+l = [1]
+m4 = {}
+m4[l] = 1
+m4[[1]] = 2
+print(len(m4), m4[l], m4.get([1]))    # expect: 2 1 nil
+print({a: 1, "a": 2})    # expect: {"a": 2}
+print(m3.contains(2.0), 2.0 in m3, m3.contains(2.5))    # expect: true true false
+print(m3.get(1.0), m3.get(3, "d"))    # expect: x d

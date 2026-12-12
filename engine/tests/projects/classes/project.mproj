@@ -1,0 +1,8 @@
+mproj 1
+
+# Fixture for headless tests: classes made with create.class, smooth changes, destroy, find.
+name = "Classes"
+package = "com.example.classes"
+mainScene = "Main"
+scenes = {Main: {script: res("main.murka")}}
+display = {width: 720, height: 1280, orientation: "portrait"}

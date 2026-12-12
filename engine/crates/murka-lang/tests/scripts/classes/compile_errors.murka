@@ -1,0 +1,29 @@
+class Entity
+    hp = 1
+end
+class Boss extends Entity
+    var hp = 2                 # expect-error: field 'hp' is already declared in class Entity
+    var hp = 3                 # expect-error: 'hp' is already declared in class Boss
+end
+class Late extends Later       # expect-error: class Later must be declared before class Late, which extends it
+end
+class Later
+end
+class Me extends Me            # expect-error: class Me cannot extend itself
+end
+x = 1
+class NotClass extends x       # expect-error: 'x' is not a class
+end
+class Printer extends print    # expect-error: 'print' is not a class
+end
+class Nobody extends Xyzzy     # expect-error: undefined name 'Xyzzy'
+end
+y = self                       # expect-error: 'self' can only be used inside a method
+func f()
+    return super.x             # expect-error: 'super' can only be used inside a method
+end
+class Root
+    func m()
+        return super.m()       # expect-error: 'super' used in class Root, which does not extend another class
+    end
+end

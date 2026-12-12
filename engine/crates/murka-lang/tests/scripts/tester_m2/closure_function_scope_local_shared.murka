@@ -1,0 +1,10 @@
+func build()
+    out = []
+    for k in range(3) do
+        j = k * 10          # function-scope local: ONE variable shared by all closures
+        out.push(func() return j end)
+    end
+    return out
+end
+r = build()
+print(r[0](), r[1](), r[2]())    # expect: 20 20 20

@@ -1,0 +1,40 @@
+# The level: ground, walls and some scenery (the script adds the cat, fish and rocks).
+mscn 1
+
+resource grass = "#6fbf5a"
+
+node Game: Node
+    node Ground: GameObject
+        y = -400.0
+        size = [3000.0, 200.0]
+        color = $grass
+        shape = "Square"
+        type = "static"
+    end
+    node WallLeft: GameObject
+        x = -700.0
+        size = [40.0, 1600.0]
+        color = $grass
+        shape = "Square"
+        type = "static"
+    end
+    node WallRight: GameObject
+        x = 700.0
+        size = [40.0, 1600.0]
+        color = $grass
+        shape = "Square"
+        type = "static"
+    end
+    node Stone: GameObject
+        x = -520.0
+        y = -276.0
+        size = [72.0, 48.0]
+        texture = res("pictures/rock.png")
+    end
+    node Stone2: GameObject
+        x = 560.0
+        y = -282.0
+        size = [54.0, 36.0]
+        texture = res("pictures/rock.png")
+    end
+end

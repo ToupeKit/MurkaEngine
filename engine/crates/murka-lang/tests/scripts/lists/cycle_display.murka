@@ -1,0 +1,16 @@
+xs = [1]
+xs.push(xs)
+print(xs)                       # expect: [1, [...]]
+m = {}
+m["self"] = m
+m["list"] = xs
+print(m)                        # expect: {"self": {...}, "list": [1, [...]]}
+deep = []
+cur = deep
+for i in range(200) do
+    nxt = []
+    cur.push(nxt)
+    cur = nxt
+end
+s = str(deep)
+print(len(s) < 200, s.startsWith("[[[["))  # expect: true true

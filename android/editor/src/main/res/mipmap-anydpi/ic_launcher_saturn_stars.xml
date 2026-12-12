@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive launcher icon "Saturn with stars" (the main icon), made from the user's picture
+     (examples folder, not committed): its background color is cut out of the foreground, and the
+     art sits inside the 66 dp safe circle of the 108 dp layers like the other icons. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_saturn_stars_foreground" />
+</adaptive-icon>

@@ -1,0 +1,14 @@
+# The key function removes the only references to the items and the list itself while the
+# native sort still holds them; every call allocates, so stress mode collects in between.
+words = []
+for i in range(30) do
+    words.push("w" + str((i * 7) % 30))
+end
+w = words
+words = nil
+w.sort(func(s)
+    w.clear()
+    junk = [str(1), {a: [s]}, "j" + s]
+    return "k" + s
+end)
+print(len(w), w[0], w[29])    # expect: 30 w0 w9

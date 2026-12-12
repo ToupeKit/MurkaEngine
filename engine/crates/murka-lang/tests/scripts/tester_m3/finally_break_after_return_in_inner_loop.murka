@@ -1,0 +1,55 @@
+# BUG: a `finally` copy that is compiled for a `return` located in a deeper loop than the
+# `try` resolves its own `break`/`continue` against the wrong (innermost) loop.
+func with_break()
+    for a in range(3) do
+        try
+            for b in range(3) do
+                return "r"
+            end
+        finally
+            print("finally")
+            break
+        end
+    end
+    return "end"
+end
+print(with_break())
+# expect: finally
+# expect: end
+
+func with_continue()
+    n = 0
+    for a in range(2) do
+        try
+            for b in range(3) do
+                return "r"
+            end
+        finally
+            n += 1
+            continue
+        end
+    end
+    return n
+end
+print(with_continue())
+# expect: 2
+
+# while-loop variant, return inside nested while
+glog = []
+func with_while()
+    i = 0
+    while i < 3 do
+        i += 1
+        try
+            while true do
+                return "r"
+            end
+        finally
+            glog.push(i)
+            if i < 3 then continue end
+        end
+    end
+    return "end"
+end
+print(with_while(), glog)
+# expect: r [1, 2, 3]

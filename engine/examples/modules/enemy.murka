@@ -1,0 +1,40 @@
+import "player"     # partially loaded here: player's classes exist once it finishes
+
+count = 0
+
+class Enemy
+    var name: string
+    var hp: int = 50
+    var last_attacker: player.Player = nil
+    const MAX_HP = 200
+
+    func init(name, hp = 50)
+        self.name = name
+        self.hp = hp
+    end
+
+    func hit(amount)
+        self.hp = math.max(0, self.hp - amount)
+    end
+
+    func toString()
+        return f"Enemy {self.name} (hp {self.hp})"
+    end
+end
+
+func spawn_wave(n)
+    wave = []
+    for i in range(n) do
+        count += 1
+        wave.push(Enemy(f"Slime {count}", 20 + 10 * i))
+    end
+    return wave
+end
+
+func alive(enemies)
+    n = 0
+    for e in enemies do
+        if e.hp > 0 then n += 1 end
+    end
+    return n
+end

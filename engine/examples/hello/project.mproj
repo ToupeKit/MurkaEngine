@@ -1,0 +1,12 @@
+mproj 1
+
+name = "Hello Murka"
+package = "com.example.hellomurka"
+version = "1.0.0"
+versionCode = 1
+engineVersion = "0.1.0"
+mainScene = "Main"
+scenes = {Main: {script: res("main.murka")}}
+scriptExtension = ".murka"
+display = {width: 1280, height: 720, stretch: "expand", orientation: "landscape"}
+rendering = {defaultFilter: "linear", clearColor: "#1d2b3a"}

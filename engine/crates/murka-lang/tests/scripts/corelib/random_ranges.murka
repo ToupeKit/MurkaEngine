@@ -1,0 +1,14 @@
+random.seed(1)
+ok = true
+counts = [0, 0, 0]
+for i in range(3000) do
+    n = random.int(-1, 1)
+    if n < -1 or n > 1 then ok = false end
+    counts[n + 1] += 1
+    f = random.float()
+    if f < 0 or f >= 1 then ok = false end
+end
+print(ok, counts[0] > 800, counts[1] > 800, counts[2] > 800)    # expect: true true true true
+print(random.int(5, 5), random.choice([42]))    # expect: 5 42
+big = random.int(-9223372036854775807 - 1, 9223372036854775807)
+print(type(big))                # expect: int

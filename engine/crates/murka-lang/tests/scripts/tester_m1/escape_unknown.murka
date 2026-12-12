@@ -1,0 +1,6 @@
+x = "ok"
+y = "bad \q"  # expect-error: 2: unknown escape sequence '\q'
+z = "bad \x4"  # expect-error: 3: '\x' must be followed by two hex digits
+w = "\u{110000}"  # expect-error: 4: invalid unicode escape (write \u{HHHH} with a valid code point)
+v = "\u{D800}"  # expect-error: 5: invalid unicode escape (write \u{HHHH} with a valid code point)
+u = "\u{}"  # expect-error: 6: invalid unicode escape (write \u{HHHH} with a valid code point)

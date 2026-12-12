@@ -1,0 +1,1 @@
+print(int(1e30))  # expect-runtime-error: 1: cannot convert 1e30 to int

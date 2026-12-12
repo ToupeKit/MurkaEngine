@@ -1,0 +1,8 @@
+# Imports are resolved before any code runs: a missing module is an error of the importing file.
+print("never printed")
+import "other"                  # expect-error: cannot find module "other" (looked for 'errors/compile/other.murka', 'errors/compile/other.mpl', 'other.murka', 'other.mpl')
+from "./other" import thing     # expect-error: cannot find module "./other" (looked for 'errors/compile/other.murka', 'errors/compile/other.mpl')
+import "../../../x"             # expect-error: import "../../../x" leaves the project folder
+import "/abs"                   # expect-error: invalid module path "/abs": paths are relative to the file or to the project folder (remove the leading '/')
+import "my-module"              # expect-error: 'my-module' cannot be used as a name for this module; write: import "my-module" as <name>
+# expect-error: 7: cannot find module "my-module" (looked for 'errors/compile/my-module.murka', 'errors/compile/my-module.mpl', 'my-module.murka', 'my-module.mpl')

@@ -1,0 +1,28 @@
+import "a"
+try
+  a.X = 5
+catch e
+  print(e.message)
+end
+try
+  a.X += 1
+catch e
+  print(e.message)
+end
+try
+  a.brandnew = 1
+catch e
+  print(e.message)
+end
+try
+  a.f = 1
+catch e
+  print(e.message)
+end
+a.items.push(4)
+print(a.items, a.X, type(a), a)
+# expect: cannot assign to 'X' of module 'a.murka': modules are read-only
+# expect: cannot assign to 'X' of module 'a.murka': modules are read-only
+# expect: cannot assign to 'brandnew' of module 'a.murka': modules are read-only
+# expect: cannot assign to 'f' of module 'a.murka': modules are read-only
+# expect: [1, 2, 3, 4] 1 module <module a.murka>

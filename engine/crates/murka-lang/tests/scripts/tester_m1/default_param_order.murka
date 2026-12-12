@@ -1,0 +1,2 @@
+func f(a = 1, b)  # expect-error: 1: parameter 'b' needs a default value because an earlier parameter has one
+end

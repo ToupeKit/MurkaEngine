@@ -1,0 +1,11 @@
+a = 0x  # expect-error: 1: invalid number literal
+b = 0b102  # expect-error: 2: invalid number literal
+c = 1__0  # expect-error: 3: '_' in a number must be between two digits
+d = 1_  # expect-error: 4: '_' in a number must be between two digits
+e = .5  # expect-error: 5: a float literal needs a digit before '.' (write 0.5, not .5)
+f = 1e  # expect-error: 6: invalid number literal
+g = 12abc  # expect-error: 7: invalid number literal
+h = 0xFFFFFFFFFFFFFFFF  # expect-error: 8: integer literal is too large (the maximum is 9223372036854775807)
+i = 9223372036854775808  # expect-error: 9: integer literal is too large (the maximum is 9223372036854775807)
+j = 1e400  # expect-error: 10: float literal is out of range
+k = 0b  # expect-error: 11: invalid number literal

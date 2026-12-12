@@ -1,0 +1,15 @@
+# A parent class from another file: its fields are members here too (project index).
+import "shapes"
+class Square extends shapes.Shape
+    side = 3                    # sets the inherited field
+    func area()
+        return side * side
+    end
+    func grow()
+        side += 1
+        sides = 4               # the inherited field, not a new local
+    end
+end
+s = Square()
+s.grow()
+print(s.area(), s.sides, s.describe())   # expect: 16 4 4 sides

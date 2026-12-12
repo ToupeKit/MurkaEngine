@@ -1,0 +1,2 @@
+handler = nil
+handler()                       # expect-runtime-error: cannot call nil

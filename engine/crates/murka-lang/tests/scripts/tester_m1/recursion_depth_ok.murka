@@ -1,0 +1,8 @@
+func d(n)
+  if n == 0 then return 0 end
+  return 1 + d(n - 1)
+end
+print(d(10))   # expect: 10
+print(d(500))  # expect: 500
+print(d(990))  # expect: 990
+print(d(998))  # expect: 998

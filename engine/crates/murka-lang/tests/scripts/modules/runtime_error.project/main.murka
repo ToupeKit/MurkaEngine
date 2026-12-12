@@ -1,0 +1,6 @@
+print("main starts")
+import "bad"
+print("not reached")
+# expect: main starts
+# expect: bad starts
+# expect-runtime-error: bad.murka:2: cannot add int and string

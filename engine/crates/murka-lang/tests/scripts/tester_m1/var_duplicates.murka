@@ -1,0 +1,8 @@
+func f()
+  var a = 1
+  if true then var a = 2 end  # expect-error: 3: 'a' is already declared in this function
+end
+func g(x) var x = 1 end  # expect-error: 5: 'x' is already declared in this function
+func h(a, a) end  # expect-error: 6: duplicate parameter 'a'
+var m = 1
+var m = 2  # expect-error: 8: 'm' is already declared in this module

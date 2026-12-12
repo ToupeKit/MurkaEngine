@@ -1,0 +1,1 @@
+x = "a" * -1  # expect-runtime-error: 1: cannot repeat a string -1 times

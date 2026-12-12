@@ -1,0 +1,16 @@
+m = {z: 1, a: 2}
+print(m.remove("z"), m.remove("z"))    # expect: 1 nil
+m["z"] = 3
+print(m.keys(), m.values())    # expect: ["a", "z"] [2, 3]
+m["a"] = 0
+print(m)    # expect: {"a": 0, "z": 3}
+m.clear()
+print(m, len(m), m.keys())    # expect: {} 0 []
+print({}.values(), {} == {})    # expect: [] false
+c = {a: [1]}
+d = c.copy()
+d["b"] = 1
+d["a"].push(2)
+print(c, d)
+# expect: {"a": [1, 2]} {"a": [1, 2], "b": 1}
+print(c.set("q", 1))    # expect: nil

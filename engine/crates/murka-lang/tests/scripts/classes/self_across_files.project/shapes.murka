@@ -1,0 +1,7 @@
+class Shape
+    var side = 1
+    var sides = 0
+    func describe()
+        return f"{sides} sides"
+    end
+end

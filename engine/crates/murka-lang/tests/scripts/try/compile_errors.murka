@@ -1,0 +1,3 @@
+try
+    print(1)
+end                       # expect-error: 1: 'try' needs a 'catch' or a 'finally' block

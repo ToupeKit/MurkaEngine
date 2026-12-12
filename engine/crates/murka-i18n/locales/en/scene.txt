@@ -1,0 +1,217 @@
+# scene editor and .mscn messages (murka-core scenecode, format). English is the source.
+# Keys start with "scene.". Filled by part L2 (docs/m15.1.md §10.2).
+
+# ---- Data file syntax (.mscn, .mproj, .mcol, save files): format/syntax.rs ----
+# what: one of the scene.expect.* phrases; found: the token that was found (code-like text).
+scene.syntax.expected = expected {what}, found {found}
+scene.expect.setting_name = a setting name
+scene.expect.resource_name = a resource name
+scene.expect.node_name = a node name
+scene.expect.node_type = a node type
+scene.expect.class_name_quoted = a class name in quotes
+scene.expect.property_name = a property name
+scene.expect.property_name_after_dot = a property name after '.'
+scene.expect.node_or_instance = 'node' or 'instance'
+scene.expect.property_node_end = a property, 'node', 'instance' or 'end'
+scene.expect.property_fields_end = a property, 'fields' or 'end'
+scene.expect.field_or_end = a field ('name = value') or 'end'
+scene.expect.node_path_quoted = a node path in quotes
+scene.expect.format_version = the format version (a whole number)
+scene.expect.end_of_line = end of line
+scene.expect.number_after_minus = a number after '-'
+scene.expect.map_key = a map key (a name or a string)
+scene.expect.local_res_name = a local resource name after '$'
+scene.expect.argument_name = an argument name
+scene.expect.value = a value
+scene.expect.path_quoted = a path in quotes
+# The text is code: res("path").
+scene.expect.res_call = res("path")
+# limit: a number.
+scene.syntax.value_too_deep = value is nested too deeply (limit {limit})
+scene.syntax.int_too_small = integer literal is too small
+scene.syntax.int_too_large = integer literal is too large (the maximum is 9223372036854775807)
+scene.syntax.fstring_not_allowed = f-strings are not allowed in data files
+# key: the repeated map key.
+scene.syntax.duplicate_map_key = duplicate map key '{key}'
+scene.syntax.dollar_only_mscn = '$' resource references are only allowed in .mscn files
+# name: the resource name without '$'.
+scene.syntax.unknown_local_res = unknown local resource '${name}' (declare it with 'resource {name} = ...' before the root node)
+# name: the word that is not a value; it is repeated in quotes as the fix.
+scene.syntax.not_a_value = '{name}' is not a value (texts need quotes: "{name}")
+# known: the value types, comma separated (res first).
+scene.syntax.unknown_value_type = unknown value type '{name}' (known: res, {known})
+scene.syntax.duplicate_argument = duplicate argument '{name}'
+scene.syntax.positional_after_named = positional arguments must come before named ones
+scene.syntax.empty_res_path = empty resource path
+scene.syntax.expected_res = expected res("path")
+
+# ---- Headers and .mscn scene files: format/mscn.rs, format/flat.rs ----
+# word: the header word (mscn, mproj, ...); max: the newest version this engine reads.
+scene.header.missing = expected the header '{word} {max}' at the start of the file
+scene.header.version_zero = format version 0 does not exist
+scene.header.too_new = this file was made by a newer engine (format version {version}; this engine reads up to {max})
+scene.flat.duplicate_setting = duplicate setting '{name}'
+scene.node_name.empty = a node name must not be empty
+scene.node_name.bad_chars = a node name must not contain '/', ':', '"' or '$'
+scene.node_name.control_chars = a node name must not contain control characters
+# name: the node name (quoted by the program); problem: one of the scene.node_name.* texts.
+scene.mscn.bad_node_name = node {name}: {problem}
+scene.mscn.duplicate_resource = duplicate resource '{name}'
+scene.mscn.root_needed = a scene needs a root 'node' or 'instance' block
+scene.mscn.one_root = a scene has exactly one root node; put other nodes inside it
+scene.mscn.nested_too_deep = nodes are nested too deeply (limit {limit})
+# name: the node (or 'fields' / 'override') that is not closed; line: where it was opened.
+scene.mscn.missing_end = missing 'end' for '{name}' (opened at line {line})
+scene.mscn.instance_no_class = an instance uses the script of its scene; 'class' is not allowed here
+scene.mscn.duplicate_class = duplicate 'class' line
+scene.mscn.instance_no_script = an instance uses the script of its scene; 'script' is not allowed here
+scene.mscn.duplicate_script = duplicate 'script' line
+scene.mscn.one_fields_node = only one 'fields' block per node
+scene.mscn.override_outside_instance = 'override' is only allowed inside an 'instance' block
+# path: the node path of the override.
+scene.mscn.duplicate_override = duplicate override "{path}"
+scene.mscn.duplicate_node_name = duplicate node name '{name}' under '{parent}' (sibling names must be unique)
+# word: the word that starts the line; the part in parentheses is code.
+scene.mscn.expected_line_start = expected a property ('{word} = ...'), 'node', 'instance', 'fields' or 'end'
+scene.mscn.class_needs_script = 'class' needs a 'script' line
+# what: the kind (scene.mscn.kind_*); name: the repeated name.
+scene.mscn.duplicate_item = duplicate {what} '{name}'
+scene.mscn.kind_property = property
+scene.mscn.kind_field = field
+scene.mscn.one_fields_override = only one 'fields' block per override
+
+# ---- Scene editor edits: scenecode/edit.rs ----
+scene.edit.unsafe = The change could not be written safely; nothing was changed
+scene.edit.stale = The code changed; try again
+# file, line, message: the first error of the scene script.
+scene.edit.parse_error = {file}, line {line}: {message}
+scene.edit.fix_in_editor = fix it in the code editor first
+scene.edit.no_script = This scene has no script
+# key: the panel key (x, width, ...); what: one of the scene.want.* texts; got: the type name.
+scene.edit.must_be = '{key}' must be {what}, got {got}
+scene.want.number = a number
+scene.want.number_above_0 = a number above 0
+scene.want.number_above_0_or_nil = a number above 0 or nil
+scene.want.number_0_or_more = a number, 0 or more
+scene.want.text = a text
+scene.want.names = a list of names
+scene.want.direction = vertical, horizontal or both
+scene.want.bool = true or false
+scene.want.picture = a picture file in quotes or nil
+scene.want.body_type = dynamic, static, kinematic or nil
+scene.want.collision = a .mcol file, "box", "circle", "texture" or nil (automatic)
+scene.want.color = a color (RGB(r, g, b) or "#rrggbb")
+scene.edit.must_be_above_0 = '{key}' must be a number above 0
+scene.edit.not_settable = '{key}' is not a value the editor sets
+scene.edit.type_joystick = 'type' of a Joystick must be fixed, dynamic or following
+scene.edit.type_other = 'type' must be dynamic, static, kinematic or nil
+scene.edit.objects_self = a Scroll cannot hold itself: remove '{name}' from the list
+scene.edit.objects_kind = '{name}' cannot be inside a Scroll: a Scroll holds neither another Scroll or a Joystick nor an object with a physics body
+# name: the object name; others: how many other objects have the name.
+scene.edit.group_banner = Several objects are named {name}. A line like `{name}.alpha = 50` changes the first {name} only, so rotation, alpha, color, visibility and physics of this one can't be set here
+scene.edit.group_hint_values = position, size and the values in its create line work for each {name} ({others} more)
+scene.edit.group_hint_tip = tip: for a group, make a class (its body sets these values for every object) or use a Picture
+# key: the value (alpha, color, ...).
+scene.edit.locked_name = '{name}' is not a plain name, so {key} can't be set here
+scene.edit.locked_name_hint = rename it to a name without spaces to set this here
+scene.edit.locked_code = {key} of {name} is set in code, line {line}
+scene.edit.locked_code_hint = open the code to change it
+# kind: the object kind (Square, Circle, ...), which stays as written.
+scene.edit.no_panel_key = a {kind} has no '{key}' in the panel
+scene.edit.picture_needs = a Picture needs a picture; delete the object to remove it
+scene.edit.size_both = give both width and height, or neither (then the picture's own size is used)
+scene.edit.size_both_short = give both width and height
+scene.edit.new_picture_needs_file = a new Picture needs its picture file
+scene.edit.class_needs_class = a class object needs its class
+scene.edit.no_class = there is no class '{class}' in the project
+# name: a free name the editor suggests.
+scene.edit.try_name = try '{name}'
+# new: the new name; why: the reason the name was refused (a scene.name.* text).
+scene.edit.pasted_renamed = Pasted as {new}: {why}
+scene.edit.pasted_second_loses = Pasted as {new}: a second {name} would lose values
+# list: the value keys that were not copied, comma separated.
+scene.edit.pasted_group_skipped = Pasted as another {name}; {list} not copied (they would change the first {name})
+scene.edit.pasted_plain_skipped = Pasted; {list} not copied ('{name}' is not a plain name)
+scene.edit.code_values_not_copied = values set in code were not copied: {list}
+scene.edit.camera_code = The camera is set in code
+scene.edit.camera_code_hint = a camera line is written twice or its value is code; change it in the code
+scene.edit.camera_no_key = the camera has no '{key}'
+scene.edit.camera_not_number = camera {key} must be a number
+scene.edit.camera_zoom = camera zoom must be above 0
+scene.edit.no_camera_lines = This scene has no camera lines
+
+# ---- Object names the editor writes: scenecode/names.rs ----
+scene.name.empty = the name is empty
+scene.name.not_plain = '{name}' is not a plain name: use letters, digits and _ (no spaces), starting with a letter
+scene.name.keyword = '{name}' is a MurkaPL keyword
+scene.name.builtin = '{name}' is a built-in name of the engine
+scene.name.hides = '{name}' is a variable, function, class or import of the scene script, which would hide the object
+
+# ---- Scene JSON warnings: scenecode/json.rs ----
+# class: the class name; list: the init parameters, comma separated.
+scene.json.needs_init = {class} needs init values: set them in code ({list})
+scene.json.default_class = the class
+scene.json.picture_not_found = picture not found
+
+# ---- Moving objects: scenecode/order.rs ----
+# name: the object; line: the blocking line; text: its text; why: one of the scene.order.why_* clauses.
+scene.order.refuse = Can't move {name}: line {line} `{text}` {why}
+scene.order.why_other_code = is code the editor can't move objects across; move it in the code
+scene.order.why_uses = uses {name}
+scene.order.why_sets = sets '{var}', which {name}'s lines use
+scene.order.why_creates = creates {other}, which {name}'s lines use
+scene.order.why_fixed = has fixed set in code
+scene.order.no_place = there is no place {to} (the scene shows {n} objects)
+scene.order.fixed_code = Can't move {name}: fixed is set in code
+scene.order.fixed_code_hint = move it in the code
+scene.order.group_lines = Can't move {name}: the first {name} has lines that would then change another {name}
+scene.order.oldest_use = Can't move {name}: {file} line {line} `{text}` means the oldest {name}, which the move would change
+
+# ---- Renaming objects: scenecode/rename.rs ----
+# file: the script file; line: the line of the syntax error.
+scene.rename.syntax_error = {file} has a syntax error at line {line}; fix it first
+scene.rename.why_text = the name as text
+scene.rename.why_fstring = an f-string with the name
+# count: how many other objects have the old name.
+scene.rename.note_group_kept = The other {count} objects named {old} keep the name, and the code that uses {old} is not changed
+scene.rename.note_group_made = There is already an object named {new}; both will be a group named {new}
+# meaning: what the name means there (a variable, a function, ...).
+scene.rename.name_is = In {file} line {line} '{name}' is {meaning}; choose another name
+scene.rename.would_mean_object = In {file} line {line} '{name}' would mean the object; choose another name
+
+# ---- Reading scene code: scenecode/read.rs, walk.rs, mod.rs ----
+scene.read.file_unreadable = the file cannot be read
+# name: the class name.
+scene.read.kind_and_class = '{name}' is both a kind and your class (write create.shape.{name} or create.class.{name})
+scene.read.no_class = there is no class '{name}' in the project
+scene.read.wrong_arg_count = wrong number of arguments
+# file: the manifest file name (project.mproj).
+scene.read.no_scene = there is no scene named '{scene}' in {file}
+scene.read.script_missing = the scene script '{script}' does not exist or is not text
+# place: what the create call is inside of (func ready(), class Player, if, ...), code-like text.
+scene.hidden.inside = inside {place}
+scene.hidden.result_used = its result is used by other code on the line
+scene.hidden.name_fstring = the name is an f-string (made by code)
+scene.hidden.name_not_text = the name is not a text in quotes
+scene.hidden.xy_code = x or y is code, not a number
+scene.hidden.not_a_call = it is not a call
+scene.hidden.shares_line = it shares its line with other code
+scene.hidden.a_function = a function
+# ---- Opening a project: scenecode/mod.rs ----
+scene.project.cannot_read = cannot read {file}: {error}
+scene.project.has_errors = {file} has errors
+scene.project.has_errors_at = {file} has errors (line {line}: {message})
+# ---- Building a scene tree: scene.rs ----
+scene.load.no_file = file '{path}' does not exist
+# known: the node types, comma separated (code names).
+scene.load.unknown_type = unknown node type '{type}' (known: {known})
+scene.load.fields_need_script = 'fields' needs a 'script' line on the same node
+scene.load.fields_no_script = 'fields' on a node without a script
+scene.load.duplicate_name = duplicate node name '{name}' under '{parent}'
+scene.load.instance_cycle = instance cycle: {chain}
+scene.load.too_many_nodes = the scene makes more than {limit} objects (sub-scene instances included)
+scene.load.cannot_read_scene = cannot read scene '{path}': {error}
+scene.load.scene_has_errors = scene '{path}' has errors
+scene.load.override_missing = override "{node}": no node at this path in '{path}' (kept in the file)
+scene.load.not_stored = (it is not stored in scenes)
+scene.load.unknown_property = unknown property '{name}' for {class}{hint}; it is ignored

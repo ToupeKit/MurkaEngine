@@ -1,0 +1,2 @@
+print("a runs")
+import "lib/b"

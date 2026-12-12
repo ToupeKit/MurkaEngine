@@ -1,0 +1,10 @@
+from "mid" import Mid
+class Circle extends Mid
+  r = 0
+  func init(r)
+    super.init(r)
+    self.r = r
+  end
+  func area() return 3 * self.r * self.r end
+  func describe() return "Circle/" + super.describe() end
+end

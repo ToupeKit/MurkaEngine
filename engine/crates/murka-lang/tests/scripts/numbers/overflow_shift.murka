@@ -1,0 +1,1 @@
+x = 1 << 63     # expect-runtime-error: integer overflow: 1 << 63 does not fit in an int

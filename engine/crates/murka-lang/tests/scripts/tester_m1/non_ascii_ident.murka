@@ -1,0 +1,3 @@
+var скорость = 5  # expect-error: 1: non-ASCII identifiers are not supported yet
+x = 5 + é  # expect-error: 2: non-ASCII identifiers are not supported yet
+abcé = 1  # expect-error: 3: non-ASCII identifiers are not supported yet

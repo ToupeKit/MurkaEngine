@@ -1,0 +1,2 @@
+func g(a, b = 1) end
+g()                             # expect-runtime-error: g() takes 1 to 2 arguments but 0 were given

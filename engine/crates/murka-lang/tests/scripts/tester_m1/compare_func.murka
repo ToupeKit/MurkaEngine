@@ -1,0 +1,1 @@
+print(print < print)  # expect-runtime-error: 1: cannot compare func and func with '<'

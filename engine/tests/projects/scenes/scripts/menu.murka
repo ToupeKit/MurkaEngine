@@ -1,0 +1,3 @@
+func pressed("PlayButton")
+    scene.switch("Level")
+end

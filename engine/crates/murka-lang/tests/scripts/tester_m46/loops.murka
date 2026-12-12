@@ -1,0 +1,29 @@
+xs = [1, 2, 3]
+for x in xs do
+    wait
+    if x == 1 then
+        xs.push(4)
+    end
+    print(x)
+end
+# expect: 1
+# expect: 2
+# expect: 3
+# expect: 4
+m = {a: 1, b: 2, c: 3}
+try
+    for k in m do
+        wait
+        m["z" + k] = 1
+    end
+catch e
+    print(e.message)
+end
+for i in range(3) do
+    wait(0.1)
+    print(i, frame())
+end
+# expect: map changed during iteration (a key was added or removed)
+# expect: 0 11
+# expect: 1 17
+# expect: 2 23

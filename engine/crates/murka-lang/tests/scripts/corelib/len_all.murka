@@ -1,0 +1,1 @@
+print(len("кот"), len([1, 2]), len({a: 1}), len(range(3)))   # expect: 3 2 1 3

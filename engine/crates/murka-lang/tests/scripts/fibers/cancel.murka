@@ -1,0 +1,79 @@
+# Cancelling fibers: by handle and by owner (a destroyed object, an ended scene). A
+# cancelled fiber just stops: its finally blocks do not run.
+func loop(name)
+    var i = 0
+    while true do
+        wait(1)
+        i += 1
+        print(f"{name} {i}")
+    end
+end
+
+a = spawn(loop, "a")
+spawnOwned(7, loop, "b")
+spawnOwned(7, loop, "c")
+spawnOwned(8, loop, "d")
+wait(2.5)
+# expect: a 1
+# expect: b 1
+# expect: c 1
+# expect: d 1
+# expect: a 2
+# expect: b 2
+# expect: c 2
+# expect: d 2
+print(cancel(a), cancel(a))          # expect: true false
+print(cancelOwner(7))                # expect: 2
+print(cancelOwner(7))                # expect: 0
+print(fiberCount())                  # expect: 2
+wait(1)
+# expect: d 3
+cancelOwner(8)
+wait(5)
+print("quiet", fiberCount())         # expect: quiet 1
+
+# finally does not run when a waiting fiber is cancelled.
+func guarded()
+    try
+        print("guarded waits")
+        wait(10)
+        print("not reached")
+    finally
+        print("finally after cancel: not printed")
+    end
+end
+g = spawn(guarded)
+wait(1)
+# expect: guarded waits
+print(cancel(g))                     # expect: true
+wait(20)
+
+# A fiber that cancels itself goes on until it waits, then stops.
+func selfStop()
+    print("self cancel:", cancel(me))
+    print("still runs until it waits")
+    wait(1)
+    print("not reached")
+end
+me = spawn(selfStop)
+wait(3)
+# expect: self cancel: true
+# expect: still runs until it waits
+print("left", fiberCount())          # expect: left 1
+
+# A closure over a local of a cancelled fiber keeps the variable's last value.
+getters = []
+func counter()
+    var n = 0
+    getters.push(func() return n end)
+    while true do
+        n += 1
+        wait(1)
+    end
+end
+c = spawn(counter)
+wait(2.5)
+cancel(c)
+print("counter stopped at", getters[0]())  # expect: counter stopped at 3
+wait(2)
+print("still", getters[0]())         # expect: still 3

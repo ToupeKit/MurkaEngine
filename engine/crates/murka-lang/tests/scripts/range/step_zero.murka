@@ -1,0 +1,1 @@
+r = range(1, 5, 0)              # expect-runtime-error: range() step cannot be 0

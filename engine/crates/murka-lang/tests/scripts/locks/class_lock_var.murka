@@ -1,0 +1,10 @@
+class Enemy
+end
+class Rock
+end
+func pick(x)
+    var target: Enemy = x
+    return target
+end
+print(pick(nil), pick(Enemy()))   # expect: nil <Enemy>
+pick(Rock())                      # expect-runtime-error: 6: cannot assign Rock to 'target' (locked to Enemy)

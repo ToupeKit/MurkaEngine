@@ -1,0 +1,28 @@
+class Player
+    var lives: int = 0
+    size = 50, 50
+    shape = "Square"
+    color = 255, 0, 0
+
+    func init(lives)
+        self.lives = lives
+    end
+
+    func ready()
+        print(f"{name} ready with {lives} lives at {x}, {y}")
+    end
+
+    func update(dt)
+        x += 60 * dt
+    end
+end
+
+class Enemy
+    shape = "Circle"
+    size = 40, 40
+
+    func pressed()
+        print(f"{name} at {x} was hit")
+        destroy.object(self)
+    end
+end

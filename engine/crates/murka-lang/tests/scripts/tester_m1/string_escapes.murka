@@ -1,0 +1,9 @@
+print("a\tb")                  # expect: a	b
+print("back\\slash")           # expect: back\slash
+print("q\"q", 'p\'p')          # expect: q"q p'p
+print("\x41\x7e", "\u{42}\u{43}")  # expect: A~ BC
+print("\u{1F431}\u{10FFFF}" == "🐱\u{10FFFF}")  # expect: true
+print(len("a\0b"))             # expect: 3
+print(len("\r\n"))             # expect: 2
+print("кот \u{44F}")          # expect: кот я
+print('mixed "quotes"', "mixed 'quotes'")  # expect: mixed "quotes" mixed 'quotes'

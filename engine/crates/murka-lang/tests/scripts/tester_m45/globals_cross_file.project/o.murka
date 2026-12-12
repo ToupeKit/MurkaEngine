@@ -1,0 +1,6 @@
+global score = 5
+print(score)
+func f()
+    score += 1
+    return score
+end

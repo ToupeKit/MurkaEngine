@@ -1,0 +1,20 @@
+# An uncaught error after a wait is reported at its own line, with the frames of the
+# fiber (the harness reports errors of any fiber).
+func step(n)
+    wait(1)
+    print("step", n, frame())
+    if n == 3 then
+        return nil + n                 # expect-runtime-error: cannot add nil and int
+    end
+end
+
+func run()
+    for i in range(5) do
+        step(i)
+    end
+end
+spawn(run)
+# expect: step 0 60
+# expect: step 1 120
+# expect: step 2 180
+# expect: step 3 240

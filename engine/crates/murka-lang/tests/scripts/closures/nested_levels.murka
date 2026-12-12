@@ -1,0 +1,21 @@
+# A variable captured through an intermediate function.
+func outer()
+    x = 1
+    func middle()
+        func inner()
+            x += 10
+            return x
+        end
+        return inner
+    end
+    f = middle()
+    f()
+    return x                    # the enclosing function sees the closure's update
+end
+print(outer())                  # expect: 11
+
+func adder(n)
+    return func(m) return n + m end
+end
+add5 = adder(5)
+print(add5(1), adder(10)(3))    # expect: 6 13

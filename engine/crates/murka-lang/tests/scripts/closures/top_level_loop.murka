@@ -1,0 +1,16 @@
+# Closures made at the top level capture top-level `for` variables.
+fs = []
+for k, v in {a: 1, b: 2} do
+    fs.push(func() return k + str(v) end)
+end
+for f in fs do
+    print(f())
+end
+# expect: a1
+# expect: b2
+
+# The loop variable shadows a module variable of the same name only inside the loop.
+i = "outer"
+for i in range(2) do
+end
+print(i)                        # expect: outer

@@ -1,0 +1,1 @@
+x = math.sqr(4)                 # expect-error: module 'math' has no member 'sqr' (did you mean 'sqrt'?)

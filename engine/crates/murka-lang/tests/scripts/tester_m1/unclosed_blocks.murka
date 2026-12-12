@@ -1,0 +1,2 @@
+if true then print(1)
+# expect-error: 1: this 'if' has no matching 'end' (found end of file instead)

@@ -1,0 +1,11 @@
+for i in range(3) do
+    for j in range(3) do
+        if j == 1 then continue end
+        if i == 1 then break end
+        print(i, j)
+    end
+end
+# expect: 0 0
+# expect: 0 2
+# expect: 2 0
+# expect: 2 2

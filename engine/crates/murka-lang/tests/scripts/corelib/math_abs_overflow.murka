@@ -1,0 +1,1 @@
+x = math.abs(-9223372036854775807 - 1)  # expect-runtime-error: integer overflow: math.abs(-9223372036854775808) does not fit in an int

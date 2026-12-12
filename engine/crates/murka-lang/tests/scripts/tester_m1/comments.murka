@@ -1,0 +1,7 @@
+# only comment
+## doc comment
+x = 1 ## trailing doc comment
+print(x)  # expect: 1
+print("a#b") # c # d
+# expect: a#b
+   # indented comment

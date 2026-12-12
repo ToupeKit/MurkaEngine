@@ -1,0 +1,52 @@
+# try/catch/finally blocks stay active while their fiber waits.
+try
+    wait(1)
+    throw "after wait"
+catch e
+    print("caught", e.message, frame())   # expect: caught after wait 60
+    print(e.trace)                        # expect: ["fibers/try_wait.murka:4 in <module>"]
+finally
+    wait(0.5)
+    print("finally", frame())             # expect: finally 90
+end
+
+func risky(n)
+    wait(n)
+    if n > 1 then
+        throw Error(f"too slow: {n}")
+    end
+    return n
+end
+
+func caller()
+    try
+        print("ok", risky(1), frame())     # expect: ok 1 150
+        print(risky(2))
+    catch e
+        print(e.message, frame())          # expect: too slow: 2 270
+        for line in e.trace do
+            print(line)
+        end
+        # expect: fibers/try_wait.murka:16 in risky
+        # expect: fibers/try_wait.murka:24 in caller
+        # expect: fibers/try_wait.murka:39 in <module>
+    finally
+        print("caller finally")            # expect: caller finally
+    end
+    wait
+    return "done"
+end
+print(caller(), frame())                   # expect: done 271
+
+# Errors of a spawned fiber are caught in that fiber.
+func spawned()
+    try
+        wait(1)
+        x = [1, 2][5]
+    catch e
+        print("spawned caught:", e.message)
+    end
+end
+spawn(spawned)
+wait(2)
+# expect: spawned caught: list index 5 is out of range (length 2)

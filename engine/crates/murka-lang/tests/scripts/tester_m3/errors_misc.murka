@@ -1,0 +1,169 @@
+class LevelError extends Error
+    code = 0
+    func init(msg, code)
+        super.init(msg)
+        self.code = code
+    end
+end
+class DeepError extends LevelError
+end
+func raise(c)
+    throw DeepError("lvl", c)
+end
+try
+    raise(3)
+catch e
+    print(e is Error, e is LevelError, e is DeepError, type(e), e.code, e.message)
+    print(len(e.trace))
+end
+# filtering
+func filt(v)
+    try
+        try
+            throw v
+        catch e
+            if e is LevelError then
+                return "level"
+            else
+                throw e
+            end
+        end
+    catch e2
+        return "other:" + e2.message
+    end
+end
+print(filt(LevelError("a", 1)), filt("s"), filt(DeepError("d", 2)))
+# rethrow keeps trace
+func orig()
+    throw "o"
+end
+try
+    try
+        orig()
+    catch e
+        t = e.trace
+        throw e
+    end
+catch e2
+    print(e2.trace == t, len(t))
+end
+# runtime errors are Errors with value nil
+try
+    x = [1][5]
+catch e
+    print(type(e), e.value, e is Error)
+end
+try
+    y = 1 // 0
+catch e
+    print(e.message)
+end
+try
+    nilvar = nil
+    z = nilvar.foo
+catch e
+    print(e is Error)
+end
+try
+    undefined_fn_value = 5
+    undefined_fn_value()
+catch e
+    print(e.message)
+end
+# errors in sort key caught by outer try; VM still fine
+func badkey(x)
+    if x == 3 then throw "key 3" end
+    return x
+end
+try
+    r = [5, 3, 1].sort(badkey)
+catch e
+    print("caught", e.message, len(e.trace))
+end
+l3 = [3, 1, 2]
+l3.sort()
+print(l3)
+# a sort key error that is a class instance keeps its class
+func badkey2(x)
+    throw LevelError("k", 9)
+end
+try
+    [1, 2].sort(badkey2)
+catch e
+    print(type(e), e.code)
+end
+# try inside sort key
+func safekey(x)
+    try
+        if x == 2 then throw "t" end
+        return x
+    catch e
+        return 100
+    end
+end
+l4 = [3, 2, 1]
+l4.sort(safekey)
+print(l4)
+# nested sort re-entry limit is catchable
+func deepsort(n)
+    return [1, 2].sort(func(x)
+        return deepsort(n + 1)
+    end)
+end
+try
+    deepsort(0)
+catch e
+    print("limit:", e.message)
+end
+l5 = [2, 1]
+l5.sort()
+print("still ok", l5)
+# Error construction
+print(Error("m").message, Error(5).message, type(Error(5).message), Error().message == "")
+e = Error("m", 7)
+print(e.value, e.trace)
+# Error fields assignable
+e.message = "new"
+print(e)
+# uncaught handled via finally order
+log = []
+try
+    try
+        throw "x"
+    finally
+        log.push("f")
+    end
+catch e
+    log.push("c")
+end
+print(log)
+# throw within a method in a class, trace function names
+class T
+    func go()
+        throw "t"
+    end
+end
+try
+    T().go()
+catch e
+    print(e.trace[0] == f"{e.trace[0]}", len(e.trace))
+end
+# expect: true true true DeepError 3 lvl
+# expect: 2
+# expect: level other:s level
+# expect: true 2
+# expect: Error nil true
+# expect: integer division by zero
+# expect: true
+# expect: cannot call int
+# expect: caught key 3 2
+# expect: [1, 2, 3]
+# expect: LevelError 9
+# expect: [1, 3, 2]
+# expect: limit: stack overflow (more than 200 nested calls through native functions)
+# expect: still ok [1, 2]
+# expect: m 5 string true
+# expect: 7 nil
+# expect: new
+# expect: ["f", "c"]
+# expect: true 2

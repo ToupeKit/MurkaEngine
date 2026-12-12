@@ -1,0 +1,6 @@
+# Prelude modules can be shadowed like any prelude name.
+func f()
+    math = {pi: 3}
+    return math["pi"]
+end
+print(f(), math.pi > 3)         # expect: 3 true

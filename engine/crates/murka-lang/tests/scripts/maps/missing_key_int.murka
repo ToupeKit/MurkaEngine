@@ -1,0 +1,2 @@
+m = {}
+x = m[3]                        # expect-runtime-error: map has no key 3

@@ -1,0 +1,63 @@
+out = []
+for a in [1, 2, 3] do
+    for b in "xyz" do
+        try
+            for c in range(3) do
+                try
+                    if c == 1 then break end
+                    if b == "y" then throw "y" end
+                    out.push(f"{a}{b}{c}")
+                finally
+                    out.push("f")
+                end
+            end
+            if b == "z" then continue end
+            out.push("tail" + b)
+        catch e
+            out.push("catch" + e.message)
+            if a == 2 then break end
+            continue
+        finally
+            out.push("F")
+        end
+        out.push("end" + b)
+    end
+    out.push("A" + str(a))
+end
+print(len(out))
+print(out)
+# return from nested for-in inside try inside for
+func find()
+    for i in [1, 2, 3] do
+        for j in {a: 1, b: 2} do
+            try
+                for k in range(10) do
+                    if k == 2 then return [i, j, k] end
+                end
+            finally
+                out.push("ff")
+            end
+        end
+    end
+end
+print(find(), len(out))
+# recursion + for + try returning from each depth
+func walk(n)
+    r = []
+    for i in range(2) do
+        try
+            if n > 0 then
+                r.push(walk(n - 1))
+            end
+            if i == 1 then return r end
+        finally
+            r.push("x")
+        end
+    end
+    return r
+end
+print(walk(2))
+# expect: 38
+# expect: ["1x0", "f", "f", "tailx", "F", "endx", "f", "catchy", "F", "1z0", "f", "f", "F", "A1", "2x0", "f", "f", "tailx", "F", "endx", "f", "catchy", "F", "A2", "3x0", "f", "f", "tailx", "F", "endx", "f", "catchy", "F", "3z0", "f", "f", "F", "A3"]
+# expect: [1, "a", 2] 39
+# expect: [[["x", "x"], "x", ["x", "x"], "x"], "x", [["x", "x"], "x", ["x", "x"], "x"], "x"]

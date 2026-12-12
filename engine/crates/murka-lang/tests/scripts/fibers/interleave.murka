@@ -1,0 +1,18 @@
+# Several fibers wait on their own; those that wake in the same frame run in the order they
+# were scheduled.
+func worker(name, period, times)
+    for i in range(times) do
+        wait(period)
+        print(f"{name} {i} @{frame()}")
+    end
+    return name
+end
+
+spawn(worker, "a", 1, 3)
+spawn(worker, "b", 1.5, 2)
+print("main done", fiberCount())     # expect: main done 3
+# expect: a 0 @60
+# expect: b 0 @90
+# expect: a 1 @120
+# expect: b 1 @180
+# expect: a 2 @180

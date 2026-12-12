@@ -1,0 +1,5 @@
+func f(n)
+  if n == 0 then return 1 // n end
+  return f(n - 1)
+end
+f(3)  # expect-runtime-error: 2: integer division by zero

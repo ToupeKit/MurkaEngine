@@ -1,0 +1,12 @@
+# An import cycle: player and enemy refer to each other. Names used inside functions (which
+# run later) always work; the cyclic import sees the partially loaded module.
+import "player"
+import "enemy"
+print(player.Player().target_name(), enemy.Enemy().target_name())
+print(enemy.seen_at_import)
+# expect: player loading
+# expect: enemy loading
+# expect: enemy loaded
+# expect: player loaded
+# expect: Enemy Player
+# expect: <module player.murka>

@@ -1,0 +1,12 @@
+# Two closures over the same local see each other's changes, also after the function returned.
+func make_pair()
+    value = 0
+    get = func() return value end
+    set = func(v) value = v end
+    value = 5                   # changes made by the enclosing function are visible too
+    return [get, set]
+end
+pair = make_pair()
+print(pair[0]())                # expect: 5
+pair[1](42)
+print(pair[0]())                # expect: 42

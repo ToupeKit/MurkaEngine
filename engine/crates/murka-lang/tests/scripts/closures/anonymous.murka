@@ -1,0 +1,17 @@
+func apply_all(fs, v)
+    out = []
+    for f in fs do
+        out.push(f(v))
+    end
+    return out
+end
+scale = 3
+print(apply_all([func(x) return x * scale end, func(x) return -x end], 4))   # expect: [12, -4]
+
+func compose(f, g)
+    return func(x) return f(g(x)) end
+end
+inc_then_double = compose(func(x) return x * 2 end, func(x) return x + 1 end)
+print(inc_then_double(5))       # expect: 12
+print(str(compose))             # expect: <func compose>
+print(type(inc_then_double))    # expect: func

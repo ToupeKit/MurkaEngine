@@ -1,0 +1,13 @@
+func f()
+    var a = 1
+    var a = 2                   # expect-error: 'a' is already declared in this function
+end
+var m = 1
+var m = 2                       # expect-error: 'm' is already declared in this module
+func h() end
+func h() end                    # expect-error: 'h' is already declared in this module
+func p(a, a) end                # expect-error: duplicate parameter 'a'
+func q(a = 1, b) end            # expect-error: parameter 'b' needs a default value because an earlier parameter has one
+func r(x)
+    var x = 1                   # expect-error: 'x' is already declared in this function
+end

@@ -1,0 +1,1 @@
+[1, 2].join(1)                  # expect-runtime-error: list.join() expects a string, got int

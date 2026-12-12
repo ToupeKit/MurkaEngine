@@ -1,0 +1,1 @@
+r = range()                     # expect-error: range() takes 1 to 3 arguments but 0 were given

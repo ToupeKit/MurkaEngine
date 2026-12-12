@@ -1,0 +1,20 @@
+## A doc comment is a normal comment for the compiler.
+x = 1 +
+    2                           # a newline after an operator continues the statement
+print(x)                        # expect: 3
+total = (1
+    + 2
+    + 3)                        # newlines inside parentheses are ignored
+print(total)                    # expect: 6
+a = 1; b = 2; print(a + b)      # expect: 3
+print(
+    "args",
+    "on lines",
+)
+# expect: args on lines
+if x == 3 then print("one-line if") end  # expect: one-line if
+func empty() end
+print(empty())                  # expect: nil
+c =
+    5
+print(c)                        # expect: 5

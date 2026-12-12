@@ -1,0 +1,40 @@
+func brk()
+    out = []
+    for i in range(10) do
+        if i == 0 then
+            out.push(func()
+                i += 100
+                return i
+            end)
+            continue
+        end
+        if i == 2 then
+            out.push(func() return i end)
+            break
+        end
+    end
+    return out
+end
+b = brk()
+print(b[0](), b[0](), b[1]())    # expect: 100 200 2
+
+func early()
+    for i in [1, 2] do
+        for j in [3, 4] do
+            if j == 4 then
+                return func() return [i, j] end
+            end
+        end
+    end
+end
+print(early()())    # expect: [1, 4]
+
+func ret_in_while()
+    n = 0
+    while true do
+        n += 1
+        c = func() return n end
+        if n == 3 then return c end
+    end
+end
+print(ret_in_while()())    # expect: 3

@@ -1,0 +1,35 @@
+# Builds many temporary strings; in stress mode the collector runs after each allocation.
+s = ""
+i = 0
+while i < 200 do
+    s = s + "x"
+    tmp = str(i) + "-" + str(i * 2)
+    i += 1
+end
+print(len(s), tmp)              # expect: 200 199-398
+
+func build(n)
+    acc = ""
+    k = 0
+    while k < n do
+        acc = acc + str(k % 10)
+        k += 1
+    end
+    return acc
+end
+print(build(25))                # expect: 0123456789012345678901234
+
+keep = "kept " * 2
+j = 0
+while j < 100 do
+    junk = "garbage" * 10
+    f = func(x) return x end    # function values are heap objects too
+    j += 1
+end
+print(keep + "!", f(j))         # expect: kept kept ! 100
+
+func nested_temporaries(n)
+    if n == 0 then return "" end
+    return str(n) + nested_temporaries(n - 1)
+end
+print(nested_temporaries(12))   # expect: 121110987654321

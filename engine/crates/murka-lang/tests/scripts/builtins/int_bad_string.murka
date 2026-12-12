@@ -1,0 +1,1 @@
+x = int("12abc")                # expect-runtime-error: cannot convert the string "12abc" to int

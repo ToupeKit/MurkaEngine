@@ -1,0 +1,5 @@
+# Error's fields are only known at run time: a clash is a load-time error. (Without `var`,
+# `message = "x"` sets the inherited field instead, engine-api.md §3.2.)
+class MyError extends Error    # expect-runtime-error: field 'message' is already declared in class Error
+    var message = "x"
+end

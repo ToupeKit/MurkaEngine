@@ -1,0 +1,9 @@
+x = 1 @ 2
+y = 1 ? 2
+z = 1 ! 2
+w = 1 € 2
+# The parser's complaints later on the line of a lexer error are follow-ups (M8.5).
+# expect-error: 1: unexpected character '@'
+# expect-error: 2: unexpected character '?'
+# expect-error: 3: unexpected character '!' (use 'not' for negation)
+# expect-error: 4: unexpected character '€'

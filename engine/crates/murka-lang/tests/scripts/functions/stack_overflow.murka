@@ -1,0 +1,5 @@
+func forever(n)
+    return forever(n + 1)       # expect-runtime-error: stack overflow (more than 1000 nested calls)
+end
+print("going down")             # expect: going down
+forever(0)

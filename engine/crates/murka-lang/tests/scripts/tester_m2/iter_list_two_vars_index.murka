@@ -1,0 +1,21 @@
+for i, x in ["a", "b"] do
+    print(i, x)
+end
+# expect: 0 a
+# expect: 1 b
+for i, x in [] do
+    print("never")
+end
+for x in [] do
+    print("never")
+end
+for k in {} do
+    print("never")
+end
+for c in "" do
+    print("never")
+end
+for i in range(0) do
+    print("never")
+end
+print("end")    # expect: end

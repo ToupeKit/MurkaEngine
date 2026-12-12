@@ -1,0 +1,1 @@
+print(1 in "123")               # expect-runtime-error: 'in' with a string needs a string on the left, got int

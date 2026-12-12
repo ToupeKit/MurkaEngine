@@ -1,0 +1,27 @@
+var speed: float = "fast"         # expect-error: cannot assign string to 'speed' (locked to float)
+var n: int = nil                  # expect-error: cannot assign nil to 'n' (locked to int)
+var ok: list = nil
+var bad: Zork                     # expect-error: unknown type 'Zork'
+var bad2: flaot                   # expect-error: unknown type 'flaot' (did you mean 'float'?)
+x = 1
+var bad3: x                       # expect-error: 'x' is not a class or a lockable type
+var bad4: print                   # expect-error: 'print' is not a class or a lockable type
+var bad5: enemy.Enemy             # expect-error: unknown module 'enemy' in type 'enemy.Enemy'
+func f(a: int = "x")              # expect-error: cannot assign string to 'a' (locked to int)
+    var s: string = "a"
+    s = 5                         # expect-error: cannot assign int to 's' (locked to string)
+    var i: int = 1
+    s = i                         # expect-error: cannot assign int to 's' (locked to string)
+    var l: list = []
+    i = l                         # expect-error: cannot assign list to 'i' (locked to int)
+    i = not i                     # expect-error: cannot assign bool to 'i' (locked to int)
+    i = f"{i}"                    # expect-error: cannot assign string to 'i' (locked to int)
+end
+class P
+    var hp: int = "full"          # expect-error: cannot assign string to 'hp' (locked to int)
+    const MAX: int = 1.5          # expect-error: cannot assign float to 'MAX' (locked to int)
+    func m()
+        self.hp = "x"             # expect-error: cannot assign string to 'hp' (locked to int)
+    end
+end
+var z: nil                        # expect-error: a variable cannot be locked to nil

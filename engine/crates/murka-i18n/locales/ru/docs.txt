@@ -1,0 +1,1903 @@
+# Translation of en/docs.txt (Russian; use ё).
+
+# Hint labels. The continuation lines of a usage are indented by the width of the label
+# plus one space.
+docs.label.usage = как писать:
+docs.label.example = пример:
+docs.label.note = примечание:
+
+# Hint lines that are not tied to one doc.
+docs.hint.smooth_note = для двух значений время пишется последним: Player.xy.smooth = 100, 200, 1
+docs.hint.color_note = цвет — это 3 или 4 числа, "#rrggbb", RGB(r, g, b) или RGBA(r, g, b, alpha); у цветов нет названий
+docs.hint.text_size_note = размер текста — это его область касания, измеренная по буквам; scale делает буквы крупнее
+docs.hint.numbered_note = 0 — самый старый объект с этим именем, -1 — самый новый; сколько их всего: len(find.objects("Enemy"))
+docs.hint.numbered_text_note = чтобы найти объект по имени в тексте, используйте find.object("{text}")
+
+# Docs. summary: a few words that say what it is or does; noteN: one extra line each.
+
+# Animation.loop (property)
+docs.cap_animation.loop.summary = true: начинается заново после последнего кадра; false: останавливается на нём
+
+# Animation.name (property)
+docs.cap_animation.name.summary = анимация, которая сейчас играет, или nil
+docs.cap_animation.name.note1 = nil после stop и после конца однократной анимации
+
+# Animation.pause (method)
+docs.cap_animation.pause.summary = замирает на текущем кадре
+
+# Animation.play (method)
+docs.cap_animation.play.summary = запускает анимацию с первого кадра
+docs.cap_animation.play.note1 = сначала создайте её: create.Animation("CatRun", "cat1.png", "cat2.png")
+
+# Animation.resume (method)
+docs.cap_animation.resume.summary = продолжает после pause
+
+# Animation.speed (property)
+docs.cap_animation.speed.summary = как быстро меняются кадры (по умолчанию 12)
+docs.cap_animation.speed.note1 = 0 останавливает её; скорость можно менять плавно: Player.animation.speed.smooth = 0, 1
+
+# Animation.stop (method)
+docs.cap_animation.stop.summary = останавливает и показывает первый кадр
+
+# Body.bounce (property)
+docs.cap_body.bounce.summary = сколько процентов скорости тело сохраняет, когда отскакивает от чего-то
+docs.cap_body.bounce.note1 = 0 = не отскакивает (по умолчанию), 80 = отскакивает примерно на 64% высоты, 100 = отскакивает бесконечно
+docs.cap_body.bounce.note2 = из двух соприкасающихся тел учитывается более упругое
+
+# Body.canRotate (property)
+docs.cap_body.canRotate.summary = false не даёт динамическому объекту наклоняться
+
+# Body.friction (property)
+docs.cap_body.friction.summary = насколько тело цепляется за то, по чему скользит, в процентах
+docs.cap_body.friction.note1 = 0 = скользкий лёд, 60 = обычно (по умолчанию), 100 = очень цепко, максимум 200
+docs.cap_body.friction.note2 = сцепление зависит от обоих тел: ледяной пол (0) скользкий для всех
+docs.cap_body.friction.note3 = ходьба через move работает при любом трении: она никогда не вдавливает в стены
+
+# Body.rounding (property)
+docs.cap_body.rounding.summary = скругляет только тело
+docs.cap_body.rounding.note1 = половина меньшей стороны или больше даёт капсулу (или круг)
+
+# Body.sensor (property)
+docs.cap_body.sensor.summary = true: тело касается, но никогда не толкает (события столкновений и isTouching, без толчков)
+docs.cap_body.sensor.note1 = для предметов, которые подбирают, и зон, в которые входят: func collision("Cat", "Fish") всё равно срабатывает один раз за касание
+docs.cap_body.sensor.note2 = динамический сенсор всё равно падает (гравитация); он проходит сквозь землю и стены, поэтому удаляйте его там
+docs.cap_body.sensor.note3 = на сенсоре ничто не стоит (isGrounded), и move проходит сквозь него
+docs.cap_body.sensor.note4 = в теле класса: body.sensor = true
+
+# Body.shape (property)
+docs.cap_body.shape.summary = форма столкновения
+docs.cap_body.shape.note1 = "auto": контур картинки (прямоугольник без картинки, круг для create.Circle); у кинематических объектов её нет
+docs.cap_body.shape.note2 = "box": прямоугольник размером с объект, скруглённый по rounding; "texture": всегда контур картинки
+docs.cap_body.shape.note3 = "collision": формы из obj.collision = load.collision(path)
+docs.cap_body.shape.note4 = nil: никаких столкновений
+
+# Camera.limit (property)
+docs.cap_camera.limit.summary = за этими линиями ничего не показывается (как camera.limit)
+
+# Camera.name (property)
+docs.cap_camera.name.summary = имя объекта Camera (созданного в сцене); модуль camera — это камера сцены
+
+# Camera.offset (property)
+docs.cap_camera.offset.summary = сдвиг от объекта, за которым следит камера (как camera.offset)
+
+# Camera.smooth (property)
+docs.cap_camera.smooth.summary = насколько мягко она следует за объектом (как camera.smooth)
+
+# Camera.x (property)
+docs.cap_camera.x.summary = центр камеры (как camera.x)
+
+# Camera.y (property)
+docs.cap_camera.y.summary = центр камеры (как camera.y)
+
+# Camera.zoom (property)
+docs.cap_camera.zoom.summary = 1 = обычный (как camera.zoom)
+
+# CameraLimit.bottom (property)
+docs.cap_cameraLimit.bottom.summary = ниже этой линии ничего не показывается; nil = без границы
+
+# CameraLimit.left (property)
+docs.cap_cameraLimit.left.summary = левее этой линии ничего не показывается; nil = без границы
+
+# CameraLimit.right (property)
+docs.cap_cameraLimit.right.summary = правее этой линии ничего не показывается; nil = без границы
+
+# CameraLimit.top (property)
+docs.cap_cameraLimit.top.summary = выше этой линии ничего не показывается; nil = без границы
+
+# Collision.flipX (property)
+docs.cap_collision.flipX.summary = true отражает только форму столкновения (flipX отражает и картинку, и столкновение)
+docs.cap_collision.flipX.note1 = для файла столкновений, нарисованного для другой стороны; flipX по-прежнему разворачивает объект
+
+# Collision.path (property)
+docs.cap_collision.path.summary = путь к файлу столкновений (только для чтения)
+
+# Color.a (property)
+docs.cap_color.a.summary = альфа-канал (0 = невидимый)
+
+# Color.b (property)
+docs.cap_color.b.summary = синяя составляющая
+
+# Color.g (property)
+docs.cap_color.g.summary = зелёная составляющая
+
+# Color.r (property)
+docs.cap_color.r.summary = красная составляющая
+
+# Event.id (property)
+docs.cap_event.id.summary = id пальца
+
+# Event.key (property)
+docs.cap_event.key.summary = клавиша события клавиатуры
+
+# Event.object (property)
+docs.cap_event.object.summary = объект события
+
+# Event.other (property)
+docs.cap_event.other.summary = другой объект столкновения
+
+# Event.scrolled (property)
+docs.cap_event.scrolled.summary = true в released, когда палец перехватила область прокрутки (это было перетаскивание, а не нажатие)
+docs.cap_event.scrolled.note1 = проверяйте его в released: func released("Skin1") ... if not event.scrolled then buy() end
+
+# Event.touch (property)
+docs.cap_event.touch.summary = палец (x, y, id)
+
+# Event.type (property)
+docs.cap_event.type.summary = "down", "move", "up" или "key" в input(event)
+
+# Event.x (property)
+docs.cap_event.x.summary = x пальца
+
+# Event.y (property)
+docs.cap_event.y.summary = y пальца
+
+# GameObject.alpha (property)
+docs.cap_gameObject.alpha.summary = 0 = невидимый, 100 = непрозрачный
+
+# GameObject.animation (property)
+docs.cap_gameObject.animation.summary = играет покадровую анимацию, созданную через create.Animation
+docs.cap_gameObject.animation.note1 = ещё: .stop, .pause, .resume, .speed, .loop, .name
+
+# GameObject.body (property)
+docs.cap_gameObject.body.summary = настройки физического тела
+
+# GameObject.collision (property)
+docs.cap_gameObject.collision.summary = формы столкновения из файла .mcol (задаёт body.shape = "collision")
+docs.cap_gameObject.collision.note1 = obj.collision.flipX = true / false отражает только форму столкновения
+docs.cap_gameObject.collision.note2 = файлы .mcol создаются в редакторе столкновений (меню → Редактор столкновений)
+docs.cap_gameObject.collision.note3 = без файла столкновений объект с картинкой и так сталкивается по контуру картинки
+docs.cap_gameObject.collision.note4 = nil: снова body.shape "auto"
+
+# GameObject.color (property)
+docs.cap_gameObject.color.summary = цвет заливки фигур, оттенок картинок
+
+# GameObject.exists (property)
+docs.cap_gameObject.exists.summary = true, пока объект в сцене, false после того, как он уничтожен
+docs.cap_gameObject.exists.note1 = только для чтения; любое другое использование уничтоженного объекта — ошибка
+docs.cap_gameObject.exists.note2 = полезно в циклах по find.objects("Enemy"), где остаются уничтоженные объекты
+
+# GameObject.fixed (property)
+docs.cap_gameObject.fixed.summary = true: остаётся на экране и не зависит от камеры
+
+# GameObject.flipX (property)
+docs.cap_gameObject.flipX.summary = true отражает картинку по горизонтали (и кадры её анимации)
+docs.cap_gameObject.flipX.note1 = отражается только картинка самого объекта, а не его дочерних объектов; тексты это игнорируют
+docs.cap_gameObject.flipX.note2 = в классе: flipX = dir < 0
+
+# GameObject.gravity (property)
+docs.cap_gameObject.gravity.summary = процент от гравитации игры; 100 = обычная
+docs.cap_gameObject.gravity.note1 = 0 — парит, 300 — падает в три раза сильнее, меньше 0 — поднимается
+
+# GameObject.groundCheck (property)
+docs.cap_gameObject.groundCheck.summary = как isGrounded ищет землю
+docs.cap_gameObject.groundCheck.note1 = distance: сколько пикселей под объектом (по умолчанию 2); angle: самый крутой склон в градусах (по умолчанию 45)
+
+# GameObject.isGrounded (property)
+docs.cap_gameObject.isGrounded.summary = true, пока стоит на чём-то
+docs.cap_gameObject.isGrounded.note1 = нужна физика: type = dynamic и статический пол внизу
+docs.cap_gameObject.isGrounded.note2 = стены не считаются: см. obj.groundCheck.angle
+
+# GameObject.isTouching (method)
+docs.cap_gameObject.isTouching.summary = true, пока касается объекта с этим именем
+docs.cap_gameObject.isTouching.note1 = по классу: obj.isTouching.class("Platform")
+
+# GameObject.jump (method)
+docs.cap_gameObject.jump.summary = прыгает: задаёт скорость вверх в пикселях в секунду
+docs.cap_gameObject.jump.note1 = прыгают только динамические объекты: Player.type = dynamic
+docs.cap_gameObject.jump.note2 = прыгайте только с земли: if Player.isGrounded then Player.jump(500) end
+
+# GameObject.move (method)
+docs.cap_gameObject.move.summary = сдвигает на dx, dy пикселей и останавливается у стен
+docs.cap_gameObject.move.note1 = obj.x = ... сразу ставит объект на место (сквозь стены); move(dx, dy) учитывает столкновения
+docs.cap_gameObject.move.note2 = в hold() или physicsUpdate(dt) он выполняется 60 раз в секунду: move(5, 0) — это 300 px/s
+
+# GameObject.name (property)
+docs.cap_gameObject.name.summary = имя объекта
+
+# GameObject.rotation (property)
+docs.cap_gameObject.rotation.summary = поворот в градусах, по часовой стрелке
+
+# GameObject.rounding (property)
+docs.cap_gameObject.rounding.summary = скругляет углы
+
+# GameObject.scale (property)
+docs.cap_gameObject.scale.summary = умножает размер; 1 = обычный
+
+# GameObject.shake (method)
+docs.cap_gameObject.shake.summary = трясёт картинку объекта какое-то время, затухая
+docs.cap_gameObject.shake.note1 = magnitude — в пикселях, frequency — колебаний в секунду, seconds — сколько длится
+docs.cap_gameObject.shake.note2 = Player.shake(0, 0, 0) останавливает тряску; новая тряска заменяет текущую
+docs.cap_gameObject.shake.note3 = двигается только то, что нарисовано: x, y, физика и касания остаются на месте; рисунки из draw() не трясутся
+
+# GameObject.shape (property)
+docs.cap_gameObject.shape.summary = нарисованная фигура
+
+# GameObject.size (property)
+docs.cap_gameObject.size.summary = ширина и высота в пикселях
+
+# GameObject.texture (property)
+docs.cap_gameObject.texture.summary = картинка
+
+# GameObject.type (property)
+docs.cap_gameObject.type.summary = тип физического тела
+docs.cap_gameObject.type.note1 = dynamic падает и сталкивается, static никогда не двигается, kinematic двигается кодом; nil = без физики
+docs.cap_gameObject.type.note2 = в теле класса: type = dynamic
+
+# GameObject.visible (property)
+docs.cap_gameObject.visible.summary = false скрывает объект и его дочерние объекты: они не рисуются и не нажимаются; физика и скрипты продолжают работать
+docs.cap_gameObject.visible.note1 = alpha = 0 делает объект прозрачным, но нажатия он всё равно получает
+docs.cap_gameObject.visible.note2 = в классе: visible = false
+
+# GameObject.x (property)
+docs.cap_gameObject.x.summary = x центра в пикселях; вправо — положительный
+
+# GameObject.xy (property)
+docs.cap_gameObject.xy.summary = центр в виде пары
+
+# GameObject.y (property)
+docs.cap_gameObject.y.summary = y центра в пикселях; вверх — положительный
+
+# GroundCheck.angle (property)
+docs.cap_groundCheck.angle.summary = самый крутой склон, который ещё считается землёй
+
+# GroundCheck.distance (property)
+docs.cap_groundCheck.distance.summary = как далеко вниз искать землю
+
+# Joystick.active (property)
+docs.cap_joystick.active.summary = true, пока его держит палец (только для чтения)
+
+# Joystick.angle (property)
+docs.cap_joystick.angle.summary = куда он отклонён, в градусах по часовой стрелке: 0 = вверх, 90 = вправо, 180 = вниз (только для чтения)
+docs.cap_joystick.angle.note1 = nil в мёртвой зоне и когда его никто не держит: сначала проверьте Move.strength > 0
+
+# Joystick.deadzone (property)
+docs.cap_joystick.deadzone.summary = насколько палец должен отойти от центра, чтобы джойстик сработал (10)
+docs.cap_joystick.deadzone.note1 = в мёртвой зоне strength равно 0, direction — 0, 0, а angle — nil
+
+# Joystick.direction (property)
+docs.cap_joystick.direction.summary = куда он отклонён, каждое значение от -1 до 1, уже умножено на силу (только для чтения)
+docs.cap_joystick.direction.note1 = вправо и вверх — положительные, как и все координаты; отклонение наполовину вправо даёт 0.5, 0
+docs.cap_joystick.direction.note2 = 0, 0 в мёртвой зоне и когда его никто не держит
+
+# Joystick.knob (property)
+docs.cap_joystick.knob.summary = ручка — круг под пальцем
+docs.cap_joystick.knob.note1 = собственные color, alpha и texture джойстика оформляют основание
+docs.cap_joystick.knob.note2 = Move.knob.texture = load.texture("knob.png") показывает картинку вместо круга
+
+# Joystick.radius (property)
+docs.cap_joystick.radius.summary = насколько ручка отходит от центра; это же радиус круга основания
+
+# Joystick.strength (property)
+docs.cap_joystick.strength.summary = насколько он отклонён, целое число: от 0 (не отклонён) до 100 (у края) (только для чтения)
+docs.cap_joystick.strength.note1 = процент от радиуса; за краем остаётся 100
+
+# Joystick.type (property)
+docs.cap_joystick.type.summary = как ведёт себя джойстик: fixed всегда показан в центре своего прямоугольника, dynamic появляется там, где коснулся палец, following ещё и следует за пальцем, если тот ушёл дальше радиуса
+docs.cap_joystick.type.note1 = слова без кавычек или в кавычках: Move.type = "dynamic"
+docs.cap_joystick.type.note2 = джойстик dynamic или following скрыт, пока его не коснутся
+docs.cap_joystick.type.note3 = в классе fixed означает собственное свойство fixed объекта (true/false): пишите там type = "fixed"
+docs.cap_joystick.type.note4 = у джойстика нет физического тела: static, kinematic и body.* к нему не применяются
+
+# JoystickDirection.x (property)
+docs.cap_joystickDirection.x.summary = от -1 (влево) до 1 (вправо), умножено на силу (только для чтения)
+
+# JoystickDirection.y (property)
+docs.cap_joystickDirection.y.summary = от -1 (вниз) до 1 (вверх), умножено на силу (только для чтения)
+
+# JoystickKnob.color (property)
+docs.cap_joystickKnob.color.summary = цвет заливки ручки (белый, непрозрачность 70 %), оттенок её картинки
+docs.cap_joystickKnob.color.note1 = задайте цвет целиком: Move.knob.color = RGB(255, 0, 0)
+
+# JoystickKnob.size (property)
+docs.cap_joystickKnob.size.summary = диаметр ручки (если не задан — радиус, то есть половина основания)
+
+# JoystickKnob.texture (property)
+docs.cap_joystickKnob.texture.summary = картинка ручки вместо круга (nil = круг)
+
+# RGB (function)
+docs.cap_rGB.summary = цвет; каждая составляющая от 0 до 255
+
+# RGBA (function)
+docs.cap_rGBA.summary = цвет с непрозрачностью от 0 (невидимый) до 100 (непрозрачный)
+
+# Scroll.deadzone (property)
+docs.cap_scroll.deadzone.summary = насколько палец должен сдвинуться, чтобы началась прокрутка, а не нажатие (10)
+docs.cap_scroll.deadzone.note1 = pressed срабатывает сразу; когда палец выходит за мёртвую зону, объект получает released с event.scrolled == true
+docs.cap_scroll.deadzone.note2 = выполняйте действие в released: if not event.scrolled then ... end
+
+# Scroll.direction (property)
+docs.cap_scroll.direction.summary = в какую сторону прокручивается (vertical)
+docs.cap_scroll.direction.note1 = слова без кавычек или в кавычках: Shop.direction = "horizontal"
+
+# Scroll.momentum (property)
+docs.cap_scroll.momentum.summary = true: после быстрого свайпа прокрутка продолжается и замедляется (инерция)
+
+# Scroll.objects (property)
+docs.cap_scroll.objects.summary = объекты внутри области прокрутки, по имени (или сами объекты); заменяет список
+docs.cap_scroll.objects.note1 = имя забирает все объекты с этим именем, даже созданные позже (клоны из цикла тоже попадают)
+docs.cap_scroll.objects.note2 = ставьте их туда, где они должны быть, когда прокрутка в начале; их x и y и дальше показывают это место
+docs.cap_scroll.objects.note3 = внутрь нельзя: другой Scroll, Joystick и объекты с физическим телом (type)
+docs.cap_scroll.objects.note4 = Shop.objects = nil очищает её: объекты остаются там, где они на экране
+
+# Scroll.scroll (property)
+docs.cap_scroll.scroll.summary = насколько она прокручена от начала, в пикселях
+docs.cap_scroll.scroll.note1 = scroll.maxX и scroll.maxY: насколько можно прокрутить
+
+# ScrollPosition.maxX (property)
+docs.cap_scrollPosition.maxX.summary = насколько можно прокрутить вправо (только для чтения; 0, если содержимое помещается)
+
+# ScrollPosition.maxY (property)
+docs.cap_scrollPosition.maxY.summary = насколько можно прокрутить вниз (только для чтения; 0, если содержимое помещается)
+
+# ScrollPosition.x (property)
+docs.cap_scrollPosition.x.summary = сколько пикселей прокручено вправо от начала (от 0 до scroll.maxX)
+docs.cap_scrollPosition.x.note1 = Gallery.scroll.x.smooth = 0, 0.3 плавно прокручивает обратно
+
+# ScrollPosition.y (property)
+docs.cap_scrollPosition.y.summary = сколько пикселей прокручено вниз от начала (от 0 до scroll.maxY)
+docs.cap_scrollPosition.y.note1 = Shop.scroll.y.smooth = 0, 0.3 плавно прокручивает обратно наверх
+docs.cap_scrollPosition.y.note2 = слишком большое значение останавливается в конце
+
+# Sound.pause (method)
+docs.cap_sound.pause.summary = ставит на паузу все копии звука
+
+# Sound.play (method)
+docs.cap_sound.play.summary = играет копию звука (музыка начинается заново)
+docs.cap_sound.play.note1 = пишите audio.Jump.play, если объект тоже называется Jump
+
+# Sound.resume (method)
+docs.cap_sound.resume.summary = продолжает с того места, где остановила pause
+
+# Sound.stop (method)
+docs.cap_sound.stop.summary = останавливает все копии звука
+
+# Sound.volume (property)
+docs.cap_sound.volume.summary = от 0 (тишина) до 100 (полная громкость), для всех копий
+docs.cap_sound.volume.note1 = Music.volume.smooth = 0, 2 плавно затихает за 2 секунды
+
+# Text.color (property)
+docs.cap_text.color.summary = цвет букв
+
+# Text.font (property)
+docs.cap_text.font.summary = шрифт (nil = Noto Sans)
+docs.cap_text.font.note1 = шрифт — это файл .ttf или .otf из проекта, загруженный через load.font(path)
+
+# Text.scale (property)
+docs.cap_text.scale.summary = размер букв: 1 = буквы 32 px
+
+# Text.text (property)
+docs.cap_text.text.summary = показываемый текст (числа тоже)
+docs.cap_text.text.note1 = \\n начинает новую строку; obj.size — измеренный размер текста
+docs.cap_text.text.note2 = любое другое значение показывается так, как его выводит str(value): Score.text = score
+
+# Texture.flipX (property)
+docs.cap_texture.flipX.summary = true отражает только картинку (flipX отражает и картинку, и столкновение)
+docs.cap_texture.flipX.note1 = для картинки, нарисованной в другую сторону; flipX по-прежнему разворачивает объект
+docs.cap_texture.flipX.note2 = тело по контуру (body.shape "auto") отражается вместе с ней; файл столкновений — нет: задайте ещё collision.flipX
+
+# Texture.rounding (property)
+docs.cap_texture.rounding.summary = скругляет только картинку
+
+# Texture.scale (property)
+docs.cap_texture.scale.summary = размер картинки внутри объекта
+
+# Touch.id (property)
+docs.cap_touch.id.summary = id этого пальца
+
+# Touch.x (property)
+docs.cap_touch.x.summary = x этого пальца
+
+# Touch.y (property)
+docs.cap_touch.y.summary = y этого пальца
+
+# assert (function)
+docs.assert.summary = останавливается с ошибкой, если условие ложно
+
+# audio (module)
+docs.audio.summary = звуки и музыка по имени
+
+# audio.play (function)
+docs.audio.play.summary = играет звук, загруженный через load.audio, или звуковой файл
+docs.audio.play.note1 = audio.play("Music", true) повторяет бесконечно; Music.stop останавливает
+
+# audio.volume (property)
+docs.audio.volume.summary = громкость всех звуков: от 0 (тишина) до 100 (полная)
+
+# both (constant)
+docs.both.summary = область прокрутки, которая двигается во все стороны
+docs.both.note1 = то же, что "both" в кавычках
+
+# camera (module)
+docs.camera.summary = какая часть мира видна (пишется и как Camera)
+
+# camera.follow (function)
+docs.camera.follow.summary = камера следует за объектом
+
+# camera.limit (property)
+docs.camera.limit.summary = за этими линиями ничего не показывается
+
+# camera.offset (property)
+docs.camera.offset.summary = сдвиг от объекта, за которым следит камера
+
+# camera.reset (function)
+docs.camera.reset.summary = обратно в (0, 0), zoom 1, без слежения
+
+# camera.shake (function)
+docs.camera.shake.summary = весь вид трясётся какое-то время, затухая (закреплённые на экране объекты стоят на месте)
+docs.camera.shake.note1 = magnitude — в пикселях, frequency — колебаний в секунду, seconds — сколько длится
+docs.camera.shake.note2 = camera.shake(0, 0, 0) останавливает тряску; camera.x и camera.y не меняются
+docs.camera.shake.note3 = Camera.shake(...) — то же самое: Camera — другое написание camera
+
+# camera.smooth (property)
+docs.camera.smooth.summary = насколько мягко камера следует за объектом (0 = сразу)
+
+# camera.stop (function)
+docs.camera.stop.summary = перестаёт следить за объектом
+
+# camera.x (property)
+docs.camera.x.summary = центр камеры (слежение прекращается)
+
+# camera.y (property)
+docs.camera.y.summary = центр камеры (слежение прекращается)
+
+# camera.zoom (property)
+docs.camera.zoom.summary = 1 = обычный, 2 = всё вдвое больше
+
+# create (module)
+docs.create.summary = создаёт объекты
+
+# create.Animation (function)
+docs.create.cap_animation.summary = покадровая анимация: имя для списка картинок
+docs.create.cap_animation.note1 = потом запустите её на объекте: Player.animation.play("CatRun", 12, true)
+docs.create.cap_animation.note2 = картинки загружаются сразу: отсутствующий файл — ошибка этой строки
+
+# create.Circle (function)
+docs.create.cap_circle.summary = объект-круг
+
+# create.Joystick (function)
+docs.create.cap_joystick.summary = экранный джойстик: прямоугольник — область, где его можно взять пальцем, radius — насколько отходит ручка
+docs.create.cap_joystick.note1 = читайте его в update: Cat.move(Move.direction.x * 300 * dt, Move.direction.y * 300 * dt)
+docs.create.cap_joystick.note2 = Move.strength — от 0 до 100, Move.angle — в градусах (0 = вверх, 90 = вправо)
+docs.create.cap_joystick.note3 = Move.type = fixed (по умолчанию), dynamic или following; Move.fixed = true оставляет его на экране, когда камера движется
+
+# create.Picture (function)
+docs.create.cap_picture.summary = объект с картинкой (её собственного размера или width x height)
+docs.create.cap_picture.note1 = задайте и width, и height или ни того, ни другого (тогда берётся собственный размер картинки)
+
+# create.Scene (function)
+docs.create.cap_scene.summary = убрано: сцены создаются в редакторе
+
+# create.Scroll (function)
+docs.create.cap_scroll.summary = область прокрутки: объекты в ней двигаются вместе внутри неё и обрезаются по её краям
+docs.create.cap_scroll.note1 = добавляйте в неё объекты по имени: Shop.objects = "Skin1", "Skin2", "Back"
+docs.create.cap_scroll.note2 = она невидима; задайте ей цвет или картинку для фона: Shop.color = RGB(40, 40, 40)
+docs.create.cap_scroll.note3 = она двигается вместе с камерой, как любой объект; Shop.fixed = true оставляет её на экране
+
+# create.Square (function)
+docs.create.cap_square.summary = объект-прямоугольник
+
+# create.Text (function)
+docs.create.cap_text.summary = текстовый объект
+
+# create.animation (function)
+docs.create.animation.summary = покадровая анимация (create.animation тоже работает)
+
+# create.circle (function)
+docs.create.circle.summary = объект-круг (create.circle тоже работает)
+
+# create.class (property)
+docs.create.class.summary = объект одного из ваших классов
+
+# create.joystick (function)
+docs.create.joystick.summary = экранный джойстик (create.joystick тоже работает)
+
+# create.picture (function)
+docs.create.picture.summary = объект с картинкой (create.picture тоже работает)
+
+# create.scene (function)
+docs.create.scene.summary = убрано: сцены создаются в редакторе
+
+# create.scroll (function)
+docs.create.scroll.summary = область прокрутки (create.scroll тоже работает)
+
+# create.shape (property)
+docs.create.shape.summary = фигура, даже если у класса такое же имя
+
+# create.shape.Circle (method)
+docs.create.shape.cap_circle.summary = объект-круг
+
+# create.shape.Square (method)
+docs.create.shape.cap_square.summary = объект-прямоугольник
+
+# create.shape.circle (method)
+docs.create.shape.circle.summary = объект-круг (create.shape.circle тоже работает)
+
+# create.shape.square (method)
+docs.create.shape.square.summary = объект-прямоугольник (create.shape.square тоже работает)
+
+# create.square (function)
+docs.create.square.summary = объект-прямоугольник (create.square тоже работает)
+
+# create.text (function)
+docs.create.text.summary = текстовый объект (create.text тоже работает)
+
+# destroy (module)
+docs.destroy.summary = удаляет объекты
+
+# destroy.all (function)
+docs.destroy.all.summary = все объекты сцены
+
+# destroy.class (function)
+docs.destroy.class.summary = все объекты этого класса
+
+# destroy.object (function)
+docs.destroy.object.summary = объект с этим именем (или сам объект)
+
+# destroy.shape (function)
+docs.destroy.shape.summary = все фигуры этого вида ("Square" или "Circle")
+
+# device (module)
+docs.device.summary = телефон (или компьютер)
+
+# device.manufacturer (property)
+docs.device.manufacturer.summary = "Google"
+
+# device.model (property)
+docs.device.model.summary = "Pixel 7"
+
+# device.os (property)
+docs.device.os.summary = "Android" или "Linux"
+
+# device.osVersion (property)
+docs.device.osVersion.summary = "14"
+
+# draw (module)
+docs.draw.summary = рисует на один кадр, внутри func draw()
+
+# draw.circle (function)
+docs.draw.circle.summary = закрашенный круг
+
+# draw.clear (function)
+docs.draw.clear.summary = убрано: рисунки держатся один кадр
+
+# draw.fixed (property)
+docs.draw.fixed.summary = true: следующие рисунки не зависят от камеры
+
+# draw.line (function)
+docs.draw.line.summary = линия
+
+# draw.rect (function)
+docs.draw.rect.summary = закрашенный прямоугольник; x, y — левый верхний угол
+
+# dynamic (constant)
+docs.dynamic.summary = физическое тело, которое падает и которое можно толкать
+docs.dynamic.note1 = оно получает прямоугольник своего размера (круг для create.Circle) для столкновений
+docs.dynamic.note2 = для Joystick (Move.type = dynamic): появляется там, где коснулся палец
+
+# find (module)
+docs.find.summary = ищет объекты
+
+# find.class (function)
+docs.find.class.summary = список всех объектов этого класса
+
+# find.object (function)
+docs.find.object.summary = объект с этим именем или nil
+
+# find.objectAt (function)
+docs.find.objectAt.summary = объект на этом месте в find.objects(name); Enemy[index] — короткая запись
+docs.find.objectAt.note1 = Enemy[2] — короткая запись find.objectAt("Enemy", 2); 0 — самый старый, -1 — самый новый
+docs.find.objectAt.note2 = посчитайте их через len(find.objects("Enemy"))
+
+# find.objects (function)
+docs.find.objects.summary = список всех объектов с этим именем, самые старые первыми (пустой, если их нет)
+docs.find.objects.note1 = список — это снимок: объекты, созданные позже, в него не добавляются
+docs.find.objects.note2 = один объект из многих: find.objects("Enemy")[2] или короче: Enemy[2] (0 — самый старый)
+docs.find.objects.note3 = уничтоженный объект остаётся в списке: пропускайте его через if e.exists then
+
+# fixed (constant)
+docs.fixed.summary = джойстик, который всегда показан в центре своего прямоугольника (по умолчанию)
+docs.fixed.note1 = то же, что "fixed" в кавычках; в классе пишите type = "fixed" (там fixed — собственное свойство fixed объекта)
+docs.fixed.note2 = obj.fixed = true — это другое: оно оставляет объект на экране
+
+# float (function)
+docs.float.summary = число с дробной частью (читает и тексты)
+
+# following (constant)
+docs.following.summary = джойстик, который появляется там, где коснулся палец, и следует за пальцем, если тот ушёл дальше радиуса
+docs.following.note1 = то же, что "following" в кавычках; скрыт, пока его никто не держит
+
+# game (module)
+docs.game.summary = вся игра
+
+# game.exit (function)
+docs.game.exit.summary = закрывает игру
+
+# game.fpsLimit (property)
+docs.game.fpsLimit.summary = максимум кадров в секунду (0 = без ограничения)
+
+# game.gravity (property)
+docs.game.gravity.summary = гравитация мира; 100 = обычная, 0 = нет
+
+# game.multitouch (property)
+docs.game.multitouch.summary = false: игра видит только один палец
+
+# game.paused (property)
+docs.game.paused.summary = останавливает физику, update, плавные изменения, wait и звуки
+
+# game.restart (function)
+docs.game.restart.summary = запускает игру заново с главной сцены
+docs.game.restart.note1 = глобальные переменные сбрасываются; сохранённые значения остаются
+
+# game.timeScale (property)
+docs.game.timeScale.summary = замедление ниже 1, ускорение выше 1
+
+# handler.back (handler)
+docs.handler.back.summary = кнопка «Назад» в Android (без имени в кавычках)
+
+# handler.collision (handler)
+docs.handler.collision.summary = два объекта начали касаться
+docs.handler.collision.note1 = по классу: func collision.class("Player", "Enemy") ... end
+docs.handler.collision.note2 = в классе: func collision(other) ... end (этот объект коснулся other)
+docs.handler.collision.note3 = event.object — первый объект, event.other — тот, которого он коснулся
+
+# handler.hold (handler)
+docs.handler.hold.summary = 60 раз в секунду, пока палец на объекте
+docs.handler.hold.note1 = в классе: func hold() ... end
+
+# handler.pressed (handler)
+docs.handler.pressed.summary = палец коснулся объекта
+docs.handler.pressed.note1 = в классе: func pressed() ... end (на этот объект нажали)
+
+# handler.released (handler)
+docs.handler.released.summary = палец ушёл с объекта
+docs.handler.released.note1 = в классе: func released() ... end
+
+# hardware (module)
+docs.hardware.summary = чипы телефона
+
+# hardware.cpu (property)
+docs.hardware.cpu.summary = процессор
+
+# hardware.gpu (property)
+docs.hardware.gpu.summary = графический чип
+
+# hardware.ram (property)
+docs.hardware.ram.summary = память в МБ
+
+# horizontal (constant)
+docs.horizontal.summary = область прокрутки, которая двигается влево и вправо
+docs.horizontal.note1 = то же, что "horizontal" в кавычках
+
+# input (function)
+docs.input.summary = читает строку, которую ввёл пользователь (murka script)
+
+# int (function)
+docs.int.summary = целое число (отбрасывает дробную часть, читает тексты)
+docs.int.note1 = чтобы округлить число, используйте math.round(x)
+
+# isTouching.class (method)
+docs.isTouching.class.summary = true, пока касается объекта этого класса
+
+# kinematic (constant)
+docs.kinematic.summary = физическое тело, которое двигает только код
+docs.kinematic.note1 = оно сталкивается, только когда вы зададите ему форму: Lift.body.shape = "box"
+docs.kinematic.note2 = двигайте его через Lift.move(dx, dy); оно толкает динамические объекты и везёт их на себе
+
+# len (function)
+docs.len.summary = число символов текста или элементов списка или словаря
+
+# list.clear (method)
+docs.list.clear.summary = удаляет все элементы
+
+# list.contains (method)
+docs.list.contains.summary = true, если элемент есть в списке
+
+# list.copy (method)
+docs.list.copy.summary = новый список с теми же элементами
+
+# list.indexOf (method)
+docs.list.indexOf.summary = индекс элемента или nil
+
+# list.insert (method)
+docs.list.insert.summary = вставляет элемент по индексу
+
+# list.join (method)
+docs.list.join.summary = элементы в виде одного текста
+
+# list.pop (method)
+docs.list.pop.summary = удаляет и возвращает последний элемент
+
+# list.push (method)
+docs.list.push.summary = добавляет элемент в конец
+
+# list.remove (method)
+docs.list.remove.summary = удаляет первый элемент, равный этому
+
+# list.removeAt (method)
+docs.list.removeAt.summary = удаляет элемент по индексу и возвращает его
+
+# list.reverse (method)
+docs.list.reverse.summary = меняет порядок на обратный
+
+# list.slice (method)
+docs.list.slice.summary = элементы от start до end
+
+# list.sort (method)
+docs.list.sort.summary = сортирует список (числа или тексты)
+
+# load (module)
+docs.load.summary = загружает файлы и сохранённые значения
+
+# load.audio (function)
+docs.load.audio.summary = звуковой или музыкальный файл (WAV, OGG или MP3) под именем
+docs.load.audio.note1 = файл читается сразу: отсутствующий или повреждённый файл — ошибка этой строки
+docs.load.audio.note2 = потом играйте его: audio.play("Jump") или Jump.play
+
+# load.collision (function)
+docs.load.collision.summary = формы столкновения (файл .mcol из редактора столкновений)
+docs.load.collision.note1 = файлы .mcol создаются в редакторе столкновений (меню → Редактор столкновений)
+docs.load.collision.note2 = без файла столкновений объект с картинкой и так сталкивается по контуру картинки
+docs.load.collision.note3 = файл читается один раз за запуск: загружать его для многих объектов дёшево
+
+# load.data (function)
+docs.load.data.summary = сохранённое значение или значение по умолчанию
+
+# load.font (function)
+docs.load.font.summary = шрифт (TTF или OTF)
+docs.load.font.note1 = файл читается сразу: отсутствующий или повреждённый шрифт — ошибка этой строки
+docs.load.font.note2 = без шрифта тексты используют Noto Sans (латиница, кириллица и греческие буквы)
+
+# load.scene (function)
+docs.load.scene.summary = убрано: используйте scene.switch или scene.preload
+
+# load.texture (function)
+docs.load.texture.summary = картинка (PNG или JPEG)
+
+# map.clear (method)
+docs.map.clear.summary = удаляет все записи
+
+# map.contains (method)
+docs.map.contains.summary = true, если ключ есть в словаре
+
+# map.copy (method)
+docs.map.copy.summary = новый словарь с теми же записями
+
+# map.get (method)
+docs.map.get.summary = значение по ключу или значение по умолчанию
+
+# map.keys (method)
+docs.map.keys.summary = список ключей
+
+# map.remove (method)
+docs.map.remove.summary = удаляет ключ и возвращает его значение
+
+# map.set (method)
+docs.map.set.summary = сохраняет значение под ключом
+
+# map.values (method)
+docs.map.values.summary = список значений
+
+# math (module)
+docs.math.summary = математические функции и константы
+
+# math.abs (function)
+docs.math.abs.summary = значение без знака
+
+# math.atan2 (function)
+docs.math.atan2.summary = угол точки (x, y) в радианах
+
+# math.ceil (function)
+docs.math.ceil.summary = округляет вверх до целого числа
+
+# math.clamp (function)
+docs.math.clamp.summary = держит x между min и max
+
+# math.cos (function)
+docs.math.cos.summary = косинус
+
+# math.floor (function)
+docs.math.floor.summary = округляет вниз до целого числа
+
+# math.inf (constant)
+docs.math.inf.summary = число больше любого другого
+
+# math.lerp (function)
+docs.math.lerp.summary = значение между a и b в точке t (от 0 до 1)
+
+# math.max (function)
+docs.math.max.summary = наибольшее из чисел или из элементов одного списка
+docs.math.max.note1 = можно передать и один список: math.max(scores)
+
+# math.min (function)
+docs.math.min.summary = наименьшее из чисел или из элементов одного списка
+docs.math.min.note1 = можно передать и один список: math.min(scores)
+
+# math.nan (constant)
+docs.math.nan.summary = «не число»
+
+# math.pi (constant)
+docs.math.pi.summary = 3.14159...
+
+# math.round (function)
+docs.math.round.summary = округляет до ближайшего целого числа
+
+# math.sin (function)
+docs.math.sin.summary = синус
+
+# math.sqrt (function)
+docs.math.sqrt.summary = квадратный корень
+
+# math.tan (function)
+docs.math.tan.summary = тангенс
+
+# mistake.Animation.fps (mistake)
+docs.mistake.cap_animation.fps.summary = частота кадров — это animation.speed
+
+# mistake.Animation.frame (mistake)
+docs.mistake.cap_animation.frame.summary = кадры меняются сами; для одной неподвижной картинки задайте obj.texture
+
+# mistake.Animation.looping (mistake)
+docs.mistake.cap_animation.looping.summary = это animation.loop
+
+# mistake.Animation.set (mistake)
+docs.mistake.cap_animation.set.summary = анимация запускается через play: Player.animation.play("CatRun")
+
+# mistake.Animation.start (mistake)
+docs.mistake.cap_animation.start.summary = анимация запускается через play: Player.animation.play("CatRun")
+
+# mistake.Body.bounciness (mistake)
+docs.mistake.cap_body.bounciness.summary = упругость тела — это obj.body.bounce в процентах: 0 = не отскакивает, 100 = отскакивает бесконечно
+
+# mistake.Body.collision (mistake)
+docs.mistake.cap_body.collision.summary = файл столкновений принадлежит объекту, а не его телу: возможно, вы имели в виду 'collision'? пишите obj.collision
+
+# mistake.Body.material (mistake)
+docs.mistake.cap_body.material.summary = материал тела — это obj.body.friction (0 = лёд, 60 = обычно, 100 = цепко) и obj.body.bounce (0..100)
+
+# mistake.Body.physicsMaterial (mistake)
+docs.mistake.cap_body.physicsMaterial.summary = материал тела — это obj.body.friction (0 = лёд, 60 = обычно, 100 = цепко) и obj.body.bounce (0..100)
+
+# mistake.Body.restitution (mistake)
+docs.mistake.cap_body.restitution.summary = упругость тела — это obj.body.bounce в процентах: 0 = не отскакивает, 100 = отскакивает бесконечно
+
+# mistake.GameObject.Hide (mistake)
+docs.mistake.cap_gameObject.cap_hide.summary = чтобы скрыть объект, пишите obj.visible = false
+
+# mistake.GameObject.RigidBody (mistake)
+docs.mistake.cap_gameObject.cap_rigidBody.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.cap_rigidBody.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.Rigidbody (mistake)
+docs.mistake.cap_gameObject.cap_rigidbody.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.cap_rigidbody.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.Rigidbody2D (mistake)
+docs.mistake.cap_gameObject.cap_rigidbody2D.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.cap_rigidbody2D.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.addBody (mistake)
+docs.mistake.cap_gameObject.addBody.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.addBody.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.addForce (mistake)
+docs.mistake.cap_gameObject.addForce.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.cap_gameObject.addForce.note1 = чтобы двигаться вбок: Player.move(5, 0)
+
+# mistake.GameObject.addImpulse (mistake)
+docs.mistake.cap_gameObject.addImpulse.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.cap_gameObject.addImpulse.note1 = чтобы двигаться вбок: Player.move(5, 0)
+
+# mistake.GameObject.addRigidbody (mistake)
+docs.mistake.cap_gameObject.addRigidbody.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.addRigidbody.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.anim (mistake)
+docs.mistake.cap_gameObject.anim.summary = эта часть называется animation: Player.animation.play("CatRun")
+
+# mistake.GameObject.animate (mistake)
+docs.mistake.cap_gameObject.animate.summary = анимации играют через obj.animation: Player.animation.play("CatRun")
+
+# mistake.GameObject.animator (mistake)
+docs.mistake.cap_gameObject.animator.summary = эта часть называется animation: Player.animation.play("CatRun")
+
+# mistake.GameObject.applyCentralForce (mistake)
+docs.mistake.cap_gameObject.applyCentralForce.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.cap_gameObject.applyCentralForce.note1 = чтобы двигаться вбок: Player.move(5, 0)
+
+# mistake.GameObject.applyCentralImpulse (mistake)
+docs.mistake.cap_gameObject.applyCentralImpulse.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.cap_gameObject.applyCentralImpulse.note1 = чтобы двигаться вбок: Player.move(5, 0)
+
+# mistake.GameObject.applyForce (mistake)
+docs.mistake.cap_gameObject.applyForce.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.cap_gameObject.applyForce.note1 = чтобы двигаться вбок: Player.move(5, 0)
+
+# mistake.GameObject.applyImpulse (mistake)
+docs.mistake.cap_gameObject.applyImpulse.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.cap_gameObject.applyImpulse.note1 = чтобы двигаться вбок: Player.move(5, 0)
+
+# mistake.GameObject.applyLinearImpulse (mistake)
+docs.mistake.cap_gameObject.applyLinearImpulse.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.cap_gameObject.applyLinearImpulse.note1 = чтобы двигаться вбок: Player.move(5, 0)
+
+# mistake.GameObject.bodyType (mistake)
+docs.mistake.cap_gameObject.bodyType.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.bodyType.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.bounce (mistake)
+docs.mistake.cap_gameObject.bounce.summary = упругость тела — это obj.body.bounce в процентах: 0 = не отскакивает, 100 = отскакивает бесконечно
+
+# mistake.GameObject.bounciness (mistake)
+docs.mistake.cap_gameObject.bounciness.summary = упругость тела — это obj.body.bounce в процентах: 0 = не отскакивает, 100 = отскакивает бесконечно
+
+# mistake.GameObject.collider (mistake)
+docs.mistake.cap_gameObject.collider.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.collider.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.collidesWith (mistake)
+docs.mistake.cap_gameObject.collidesWith.summary = касание другого объекта — это obj.isTouching(name)
+docs.mistake.cap_gameObject.collidesWith.note1 = по классу: obj.isTouching.class("Platform")
+
+# mistake.GameObject.delete (mistake)
+docs.mistake.cap_gameObject.delete.summary = объекты удаляются через destroy.object(obj) или destroy.object("Name")
+
+# mistake.GameObject.destroy (mistake)
+docs.mistake.cap_gameObject.destroy.summary = объекты удаляются через destroy.object(obj) или destroy.object("Name")
+
+# mistake.GameObject.fixedRotation (mistake)
+docs.mistake.cap_gameObject.fixedRotation.summary = чтобы объект не наклонялся, пишите obj.body.canRotate = false
+
+# mistake.GameObject.flipY (mistake)
+docs.mistake.cap_gameObject.flipY.summary = картинки отражаются только по горизонтали: obj.flipX = true
+
+# mistake.GameObject.font (mistake)
+docs.mistake.cap_gameObject.font.summary = шрифт есть только у объектов Text: создайте такой через create.Text(...), потом задайте ему шрифт
+
+# mistake.GameObject.force (mistake)
+docs.mistake.cap_gameObject.force.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.cap_gameObject.force.note1 = чтобы двигаться вбок: Player.move(5, 0)
+
+# mistake.GameObject.freezeRotation (mistake)
+docs.mistake.cap_gameObject.freezeRotation.summary = чтобы объект не наклонялся, пишите obj.body.canRotate = false
+
+# mistake.GameObject.friction (mistake)
+docs.mistake.cap_gameObject.friction.summary = материал тела — это obj.body.friction (0 = лёд, 60 = обычно, 100 = цепко) и obj.body.bounce (0..100)
+
+# mistake.GameObject.gravityScale (mistake)
+docs.mistake.cap_gameObject.gravityScale.summary = гравитация одного объекта — это obj.gravity в процентах: 100 = обычная, 0 = парит
+
+# mistake.GameObject.gravity_scale (mistake)
+docs.mistake.cap_gameObject.gravity_us_scale.summary = гравитация одного объекта — это obj.gravity в процентах: 100 = обычная, 0 = парит
+
+# mistake.GameObject.grounded (mistake)
+docs.mistake.cap_gameObject.grounded.summary = стоит ли объект на чём-то — это obj.isGrounded
+
+# mistake.GameObject.hide (mistake)
+docs.mistake.cap_gameObject.hide.summary = чтобы скрыть объект, пишите obj.visible = false
+docs.mistake.cap_gameObject.hide.note1 = visible = false скрывает объект и его дочерние объекты; obj.alpha = 0 только делает его прозрачным
+
+# mistake.GameObject.hitTest (mistake)
+docs.mistake.cap_gameObject.hitTest.summary = касание другого объекта — это obj.isTouching(name)
+docs.mistake.cap_gameObject.hitTest.note1 = по классу: obj.isTouching.class("Platform")
+
+# mistake.GameObject.impulse (mistake)
+docs.mistake.cap_gameObject.impulse.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.cap_gameObject.impulse.note1 = чтобы двигаться вбок: Player.move(5, 0)
+
+# mistake.GameObject.isColliding (mistake)
+docs.mistake.cap_gameObject.isColliding.summary = касание другого объекта — это obj.isTouching(name)
+docs.mistake.cap_gameObject.isColliding.note1 = по классу: obj.isTouching.class("Platform")
+
+# mistake.GameObject.isCollidingWith (mistake)
+docs.mistake.cap_gameObject.isCollidingWith.summary = касание другого объекта — это obj.isTouching(name)
+docs.mistake.cap_gameObject.isCollidingWith.note1 = по классу: obj.isTouching.class("Platform")
+
+# mistake.GameObject.isDynamic (mistake)
+docs.mistake.cap_gameObject.isDynamic.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.isDynamic.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.isFlipped (mistake)
+docs.mistake.cap_gameObject.isFlipped.summary = картинка отражается по горизонтали через obj.flipX = true / false
+
+# mistake.GameObject.isKinematic (mistake)
+docs.mistake.cap_gameObject.isKinematic.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.isKinematic.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.isOnFloor (mistake)
+docs.mistake.cap_gameObject.isOnFloor.summary = стоит ли объект на чём-то — это obj.isGrounded
+
+# mistake.GameObject.isOnGround (mistake)
+docs.mistake.cap_gameObject.isOnGround.summary = стоит ли объект на чём-то — это obj.isGrounded
+
+# mistake.GameObject.isSensor (mistake)
+docs.mistake.cap_gameObject.isSensor.summary = тело, которое касается, но не толкает, — это obj.body.sensor = true
+
+# mistake.GameObject.isStatic (mistake)
+docs.mistake.cap_gameObject.isStatic.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.isStatic.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.isTrigger (mistake)
+docs.mistake.cap_gameObject.isTrigger.summary = тело, которое касается, но не толкает, — это obj.body.sensor = true
+
+# mistake.GameObject.isVisible (mistake)
+docs.mistake.cap_gameObject.isVisible.summary = объект показывают или скрывают через obj.visible = true / false
+
+# mistake.GameObject.is_grounded (mistake)
+docs.mistake.cap_gameObject.is_us_grounded.summary = стоит ли объект на чём-то — это obj.isGrounded
+
+# mistake.GameObject.is_on_floor (mistake)
+docs.mistake.cap_gameObject.is_us_on_us_floor.summary = стоит ли объект на чём-то — это obj.isGrounded
+
+# mistake.GameObject.is_visible (mistake)
+docs.mistake.cap_gameObject.is_us_visible.summary = объект показывают или скрывают через obj.visible = true / false
+
+# mistake.GameObject.kill (mistake)
+docs.mistake.cap_gameObject.kill.summary = объекты удаляются через destroy.object(obj) или destroy.object("Name")
+
+# mistake.GameObject.linearVelocity (mistake)
+docs.mistake.cap_gameObject.linearVelocity.summary = задать скорость нельзя: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) прыгает
+docs.mistake.cap_gameObject.linearVelocity.note1 = в hold() или physicsUpdate(dt) move(5, 0) — это 300 пикселей в секунду
+docs.mistake.cap_gameObject.linearVelocity.note2 = прыжок: Player.jump(500)
+
+# mistake.GameObject.linear_velocity (mistake)
+docs.mistake.cap_gameObject.linear_us_velocity.summary = задать скорость нельзя: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) прыгает
+docs.mistake.cap_gameObject.linear_us_velocity.note1 = в hold() или physicsUpdate(dt) move(5, 0) — это 300 пикселей в секунду
+docs.mistake.cap_gameObject.linear_us_velocity.note2 = прыжок: Player.jump(500)
+
+# mistake.GameObject.lockRotation (mistake)
+docs.mistake.cap_gameObject.lockRotation.summary = чтобы объект не наклонялся, пишите obj.body.canRotate = false
+
+# mistake.GameObject.material (mistake)
+docs.mistake.cap_gameObject.material.summary = материал тела — это obj.body.friction (0 = лёд, 60 = обычно, 100 = цепко) и obj.body.bounce (0..100)
+
+# mistake.GameObject.moveTo (mistake)
+docs.mistake.cap_gameObject.moveTo.summary = задайте положение через obj.xy = x, y; obj.move(dx, dy) сдвигает на шаг
+
+# mistake.GameObject.onFloor (mistake)
+docs.mistake.cap_gameObject.onFloor.summary = стоит ли объект на чём-то — это obj.isGrounded
+
+# mistake.GameObject.overlaps (mistake)
+docs.mistake.cap_gameObject.overlaps.summary = касание другого объекта — это obj.isTouching(name)
+docs.mistake.cap_gameObject.overlaps.note1 = по классу: obj.isTouching.class("Platform")
+
+# mistake.GameObject.pauseAnimation (mistake)
+docs.mistake.cap_gameObject.pauseAnimation.summary = анимации ставятся на паузу через obj.animation: Player.animation.pause
+
+# mistake.GameObject.physicsBody (mistake)
+docs.mistake.cap_gameObject.physicsBody.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.physicsBody.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.physicsMaterial (mistake)
+docs.mistake.cap_gameObject.physicsMaterial.summary = материал тела — это obj.body.friction (0 = лёд, 60 = обычно, 100 = цепко) и obj.body.bounce (0..100)
+
+# mistake.GameObject.play (mistake)
+docs.mistake.cap_gameObject.play.summary = анимации играют через obj.animation: Player.animation.play("CatRun")
+docs.mistake.cap_gameObject.play.note1 = звуки играют через audio.play("Jump")
+
+# mistake.GameObject.playAnimation (mistake)
+docs.mistake.cap_gameObject.playAnimation.summary = анимации играют через obj.animation: Player.animation.play("CatRun")
+
+# mistake.GameObject.push (mistake)
+docs.mistake.cap_gameObject.push.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.cap_gameObject.push.note1 = чтобы двигаться вбок: Player.move(5, 0)
+
+# mistake.GameObject.queueFree (mistake)
+docs.mistake.cap_gameObject.queueFree.summary = объекты удаляются через destroy.object(obj) или destroy.object("Name")
+
+# mistake.GameObject.remove (mistake)
+docs.mistake.cap_gameObject.remove.summary = объекты удаляются через destroy.object(obj) или destroy.object("Name")
+
+# mistake.GameObject.restitution (mistake)
+docs.mistake.cap_gameObject.restitution.summary = упругость тела — это obj.body.bounce в процентах: 0 = не отскакивает, 100 = отскакивает бесконечно
+
+# mistake.GameObject.resumeAnimation (mistake)
+docs.mistake.cap_gameObject.resumeAnimation.summary = анимация после паузы продолжается через obj.animation.resume
+
+# mistake.GameObject.rigidBody (mistake)
+docs.mistake.cap_gameObject.rigidBody.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.rigidBody.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.rigidbody (mistake)
+docs.mistake.cap_gameObject.rigidbody.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.rigidbody.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.rigidbody2d (mistake)
+docs.mistake.cap_gameObject.rigidbody2d.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.rigidbody2d.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.rotate (mistake)
+docs.mistake.cap_gameObject.rotate.summary = поворачивайте объект через его rotation: obj.rotation += degrees
+
+# mistake.GameObject.sensor (mistake)
+docs.mistake.cap_gameObject.sensor.summary = тело, которое касается, но не толкает, — это obj.body.sensor = true
+
+# mistake.GameObject.setBody (mistake)
+docs.mistake.cap_gameObject.setBody.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+docs.mistake.cap_gameObject.setBody.note1 = форма столкновения: obj.body.shape = "auto" (или "box", "circle", nil)
+
+# mistake.GameObject.setColor (mistake)
+docs.mistake.cap_gameObject.setColor.summary = задайте цвет через obj.color = r, g, b (или RGB(...), "#rrggbb")
+
+# mistake.GameObject.setFixedRotation (mistake)
+docs.mistake.cap_gameObject.setFixedRotation.summary = чтобы объект не наклонялся, пишите obj.body.canRotate = false
+
+# mistake.GameObject.setFlipX (mistake)
+docs.mistake.cap_gameObject.setFlipX.summary = картинка отражается по горизонтали через obj.flipX = true / false
+
+# mistake.GameObject.setGravityScale (mistake)
+docs.mistake.cap_gameObject.setGravityScale.summary = гравитация одного объекта — это obj.gravity в процентах: 100 = обычная, 0 = парит
+
+# mistake.GameObject.setHidden (mistake)
+docs.mistake.cap_gameObject.setHidden.summary = объект показывают или скрывают через obj.visible = true / false
+
+# mistake.GameObject.setLinearVelocity (mistake)
+docs.mistake.cap_gameObject.setLinearVelocity.summary = задать скорость нельзя: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) прыгает
+docs.mistake.cap_gameObject.setLinearVelocity.note1 = в hold() или physicsUpdate(dt) move(5, 0) — это 300 пикселей в секунду
+docs.mistake.cap_gameObject.setLinearVelocity.note2 = прыжок: Player.jump(500)
+
+# mistake.GameObject.setPosition (mistake)
+docs.mistake.cap_gameObject.setPosition.summary = задайте положение через obj.xy = x, y (или obj.x, obj.y)
+
+# mistake.GameObject.setVelocity (mistake)
+docs.mistake.cap_gameObject.setVelocity.summary = задать скорость нельзя: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) прыгает
+docs.mistake.cap_gameObject.setVelocity.note1 = в hold() или physicsUpdate(dt) move(5, 0) — это 300 пикселей в секунду
+docs.mistake.cap_gameObject.setVelocity.note2 = прыжок: Player.jump(500)
+
+# mistake.GameObject.setVisibility (mistake)
+docs.mistake.cap_gameObject.setVisibility.summary = объект показывают или скрывают через obj.visible = true / false
+
+# mistake.GameObject.setVisible (mistake)
+docs.mistake.cap_gameObject.setVisible.summary = объект показывают или скрывают через obj.visible = true / false
+
+# mistake.GameObject.show (mistake)
+docs.mistake.cap_gameObject.show.summary = чтобы показать скрытый объект, пишите obj.visible = true
+docs.mistake.cap_gameObject.show.note1 = visible = false скрывает объект и его дочерние объекты; obj.alpha = 0 только делает его прозрачным
+
+# mistake.GameObject.speedX (mistake)
+docs.mistake.cap_gameObject.speedX.summary = задать скорость нельзя: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) прыгает
+docs.mistake.cap_gameObject.speedX.note1 = в hold() или physicsUpdate(dt) move(5, 0) — это 300 пикселей в секунду
+docs.mistake.cap_gameObject.speedX.note2 = прыжок: Player.jump(500)
+
+# mistake.GameObject.speedY (mistake)
+docs.mistake.cap_gameObject.speedY.summary = задать скорость нельзя: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) прыгает
+docs.mistake.cap_gameObject.speedY.note1 = в hold() или physicsUpdate(dt) move(5, 0) — это 300 пикселей в секунду
+docs.mistake.cap_gameObject.speedY.note2 = прыжок: Player.jump(500)
+
+# mistake.GameObject.stopAnimation (mistake)
+docs.mistake.cap_gameObject.stopAnimation.summary = анимации останавливаются через obj.animation: Player.animation.stop
+docs.mistake.cap_gameObject.stopAnimation.note1 = Player.animation.pause останавливает на текущем кадре
+
+# mistake.GameObject.text (mistake)
+docs.mistake.cap_gameObject.text.summary = текст показывают только объекты Text: создайте такой через create.Text(...)
+
+# mistake.GameObject.toggleVisible (mistake)
+docs.mistake.cap_gameObject.toggleVisible.summary = объект показывают или скрывают через obj.visible = true / false
+
+# mistake.GameObject.touches (mistake)
+docs.mistake.cap_gameObject.touches.summary = касание другого объекта — это obj.isTouching(name)
+docs.mistake.cap_gameObject.touches.note1 = по классу: obj.isTouching.class("Platform")
+
+# mistake.GameObject.trigger (mistake)
+docs.mistake.cap_gameObject.trigger.summary = тело, которое касается, но не толкает, — это obj.body.sensor = true
+
+# mistake.GameObject.useGravity (mistake)
+docs.mistake.cap_gameObject.useGravity.summary = гравитация одного объекта — это obj.gravity в процентах: 100 = обычная, 0 = парит
+
+# mistake.GameObject.vel (mistake)
+docs.mistake.cap_gameObject.vel.summary = задать скорость нельзя: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) прыгает
+docs.mistake.cap_gameObject.vel.note1 = в hold() или physicsUpdate(dt) move(5, 0) — это 300 пикселей в секунду
+docs.mistake.cap_gameObject.vel.note2 = прыжок: Player.jump(500)
+
+# mistake.GameObject.velocity (mistake)
+docs.mistake.cap_gameObject.velocity.summary = задать скорость нельзя: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) прыгает
+docs.mistake.cap_gameObject.velocity.note1 = в hold() или physicsUpdate(dt) move(5, 0) — это 300 пикселей в секунду
+docs.mistake.cap_gameObject.velocity.note2 = прыжок: Player.jump(500)
+
+# mistake.GameObject.vx (mistake)
+docs.mistake.cap_gameObject.vx.summary = задать скорость нельзя: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) прыгает
+docs.mistake.cap_gameObject.vx.note1 = в hold() или physicsUpdate(dt) move(5, 0) — это 300 пикселей в секунду
+docs.mistake.cap_gameObject.vx.note2 = прыжок: Player.jump(500)
+
+# mistake.GameObject.vy (mistake)
+docs.mistake.cap_gameObject.vy.summary = задать скорость нельзя: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) прыгает
+docs.mistake.cap_gameObject.vy.note1 = в hold() или physicsUpdate(dt) move(5, 0) — это 300 пикселей в секунду
+docs.mistake.cap_gameObject.vy.note2 = прыжок: Player.jump(500)
+
+# mistake.Sound.fade (mistake)
+docs.mistake.cap_sound.fade.summary = плавно приглушайте через Music.volume.smooth = 0, 2
+
+# mistake.Sound.fadeOut (mistake)
+docs.mistake.cap_sound.fadeOut.summary = плавно приглушайте через Music.volume.smooth = 0, 2
+
+# mistake.Sound.getVolume (mistake)
+docs.mistake.cap_sound.getVolume.summary = задайте Music.volume, от 0 (тишина) до 100 (полная)
+
+# mistake.Sound.loop (mistake)
+docs.mistake.cap_sound.loop.summary = повторяйте бесконечно через Music.play(true) или audio.play(name, true)
+
+# mistake.Sound.looping (mistake)
+docs.mistake.cap_sound.looping.summary = повторяйте бесконечно через Music.play(true) или audio.play(name, true)
+
+# mistake.Sound.loops (mistake)
+docs.mistake.cap_sound.loops.summary = повторяйте бесконечно через Music.play(true) или audio.play(name, true)
+
+# mistake.Sound.mute (mistake)
+docs.mistake.cap_sound.mute.summary = пишите Music.volume = 0, а 100 — чтобы снова услышать
+
+# mistake.Sound.setLoop (mistake)
+docs.mistake.cap_sound.setLoop.summary = повторяйте бесконечно через Music.play(true) или audio.play(name, true)
+
+# mistake.Sound.setVolume (mistake)
+docs.mistake.cap_sound.setVolume.summary = задайте Music.volume, от 0 (тишина) до 100 (полная)
+
+# mistake.Sound.unpause (mistake)
+docs.mistake.cap_sound.unpause.summary = используйте Music.resume
+
+# mistake.Text.fontColor (mistake)
+docs.mistake.cap_text.fontColor.summary = цвет букв текста — это его color
+
+# mistake.Text.fontScale (mistake)
+docs.mistake.cap_text.fontScale.summary = размер букв текста — это его scale: 1 = буквы 32 px, 2 = 64 px
+docs.mistake.cap_text.fontScale.note1 = размер текста — это его область касания, измеренная по буквам; scale делает буквы крупнее
+
+# mistake.Text.fontSize (mistake)
+docs.mistake.cap_text.fontSize.summary = размер букв текста — это его scale: 1 = буквы 32 px, 2 = 64 px
+docs.mistake.cap_text.fontSize.note1 = размер текста — это его область касания, измеренная по буквам; scale делает буквы крупнее
+
+# mistake.Text.font_color (mistake)
+docs.mistake.cap_text.font_us_color.summary = цвет букв текста — это его color
+
+# mistake.Text.font_size (mistake)
+docs.mistake.cap_text.font_us_size.summary = размер букв текста — это его scale: 1 = буквы 32 px, 2 = 64 px
+docs.mistake.cap_text.font_us_size.note1 = размер текста — это его область касания, измеренная по буквам; scale делает буквы крупнее
+
+# mistake.Text.fontsize (mistake)
+docs.mistake.cap_text.fontsize.summary = размер букв текста — это его scale: 1 = буквы 32 px, 2 = 64 px
+docs.mistake.cap_text.fontsize.note1 = размер текста — это его область касания, измеренная по буквам; scale делает буквы крупнее
+
+# mistake.Text.letterSize (mistake)
+docs.mistake.cap_text.letterSize.summary = размер букв текста — это его scale: 1 = буквы 32 px, 2 = 64 px
+docs.mistake.cap_text.letterSize.note1 = размер текста — это его область касания, измеренная по буквам; scale делает буквы крупнее
+
+# mistake.Text.textColor (mistake)
+docs.mistake.cap_text.textColor.summary = цвет букв текста — это его color
+
+# mistake.Text.textScale (mistake)
+docs.mistake.cap_text.textScale.summary = размер букв текста — это его scale: 1 = буквы 32 px, 2 = 64 px
+docs.mistake.cap_text.textScale.note1 = размер текста — это его область касания, измеренная по буквам; scale делает буквы крупнее
+
+# mistake.Text.textSize (mistake)
+docs.mistake.cap_text.textSize.summary = размер букв текста — это его scale: 1 = буквы 32 px, 2 = 64 px
+docs.mistake.cap_text.textSize.note1 = размер текста — это его область касания, измеренная по буквам; scale делает буквы крупнее
+
+# mistake.Text.text_color (mistake)
+docs.mistake.cap_text.text_us_color.summary = цвет букв текста — это его color
+
+# mistake.Text.text_size (mistake)
+docs.mistake.cap_text.text_us_size.summary = размер букв текста — это его scale: 1 = буквы 32 px, 2 = 64 px
+docs.mistake.cap_text.text_us_size.note1 = размер текста — это его область касания, измеренная по буквам; scale делает буквы крупнее
+
+# mistake.audio.getVolume (mistake)
+docs.mistake.audio.getVolume.summary = задайте audio.volume, от 0 (тишина) до 100 (полная)
+
+# mistake.audio.load (mistake)
+docs.mistake.audio.load.summary = звуки загружаются через load.audio(name, path)
+
+# mistake.audio.loadSound (mistake)
+docs.mistake.audio.loadSound.summary = звуки загружаются через load.audio(name, path)
+
+# mistake.audio.masterVolume (mistake)
+docs.mistake.audio.masterVolume.summary = задайте audio.volume, от 0 (тишина) до 100 (полная)
+
+# mistake.audio.mute (mistake)
+docs.mistake.audio.mute.summary = пишите audio.volume = 0, а 100 — чтобы снова услышать
+
+# mistake.audio.pause (mistake)
+docs.mistake.audio.pause.summary = ставьте звук на паузу по имени: Music.pause, потом Music.resume
+
+# mistake.audio.pauseAll (mistake)
+docs.mistake.audio.pauseAll.summary = ставьте звук на паузу по имени: Music.pause, потом Music.resume
+
+# mistake.audio.playMusic (mistake)
+docs.mistake.audio.playMusic.summary = чтобы повторять музыку бесконечно, используйте audio.play(name, true)
+
+# mistake.audio.playSfx (mistake)
+docs.mistake.audio.playSfx.summary = используйте audio.play(name)
+
+# mistake.audio.playSound (mistake)
+docs.mistake.audio.playSound.summary = используйте audio.play(name)
+
+# mistake.audio.setMasterVolume (mistake)
+docs.mistake.audio.setMasterVolume.summary = задайте audio.volume, от 0 (тишина) до 100 (полная)
+
+# mistake.audio.setVolume (mistake)
+docs.mistake.audio.setVolume.summary = задайте audio.volume, от 0 (тишина) до 100 (полная)
+
+# mistake.audio.stop (mistake)
+docs.mistake.audio.stop.summary = останавливайте звук по имени: Music.stop; audio.volume = 0 глушит все звуки
+
+# mistake.audio.stopAll (mistake)
+docs.mistake.audio.stopAll.summary = останавливайте звук по имени: Music.stop; audio.volume = 0 глушит все звуки
+
+# mistake.create.AnimatedSprite (mistake)
+docs.mistake.create.cap_animatedSprite.summary = создайте анимацию через create.Animation, потом запустите её на любом объекте
+docs.mistake.create.cap_animatedSprite.note1 = Player.animation.play("CatRun", 12, true)
+
+# mistake.create.Sprite (mistake)
+docs.mistake.create.cap_sprite.summary = любой объект может показывать картинку: создайте квадрат и задайте его texture
+
+# mistake.create.animation (mistake)
+docs.mistake.create.animation.summary = Animation пишется с большой буквы A: create.Animation(...)
+
+# mistake.game.reload (mistake)
+docs.mistake.game.reload.summary = всю игру заново запускает game.restart; одну сцену — scene.reload
+
+# mistake.handler.BeginContact (mistake)
+docs.mistake.handler.cap_beginContact.summary = в этом движке событие называется collision
+docs.mistake.handler.cap_beginContact.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.OnClick (mistake)
+docs.mistake.handler.cap_onClick.summary = в этом движке событие нажатия — pressed
+
+# mistake.handler.OnCollision (mistake)
+docs.mistake.handler.cap_onCollision.summary = в этом движке событие называется collision
+docs.mistake.handler.cap_onCollision.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.OnCollisionEnter (mistake)
+docs.mistake.handler.cap_onCollisionEnter.summary = в этом движке событие называется collision
+docs.mistake.handler.cap_onCollisionEnter.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.OnCollisionEnter2D (mistake)
+docs.mistake.handler.cap_onCollisionEnter2D.summary = в этом движке событие называется collision
+docs.mistake.handler.cap_onCollisionEnter2D.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.OnMouseDown (mistake)
+docs.mistake.handler.cap_onMouseDown.summary = в этом движке событие нажатия — pressed
+
+# mistake.handler.OnTriggerEnter (mistake)
+docs.mistake.handler.cap_onTriggerEnter.summary = в этом движке событие называется collision
+docs.mistake.handler.cap_onTriggerEnter.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.OnTriggerEnter2D (mistake)
+docs.mistake.handler.cap_onTriggerEnter2D.summary = в этом движке событие называется collision
+docs.mistake.handler.cap_onTriggerEnter2D.note1 = в классе: func collision(other) ... end
+
+# mistake.handler._on_body_entered (mistake)
+docs.mistake.handler._us_on_us_body_us_entered.summary = в этом движке событие называется collision
+docs.mistake.handler._us_on_us_body_us_entered.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.beginContact (mistake)
+docs.mistake.handler.beginContact.summary = в этом движке событие называется collision
+docs.mistake.handler.beginContact.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.bodyEntered (mistake)
+docs.mistake.handler.bodyEntered.summary = в этом движке событие называется collision
+docs.mistake.handler.bodyEntered.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.click (mistake)
+docs.mistake.handler.click.summary = в этом движке событие нажатия — pressed
+
+# mistake.handler.collide (mistake)
+docs.mistake.handler.collide.summary = в этом движке событие называется collision
+docs.mistake.handler.collide.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.collisionEnter (mistake)
+docs.mistake.handler.collisionEnter.summary = в этом движке событие называется collision
+docs.mistake.handler.collisionEnter.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.onBeginContact (mistake)
+docs.mistake.handler.onBeginContact.summary = в этом движке событие называется collision
+docs.mistake.handler.onBeginContact.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.onClick (mistake)
+docs.mistake.handler.onClick.summary = в этом движке событие нажатия — pressed
+
+# mistake.handler.onCollide (mistake)
+docs.mistake.handler.onCollide.summary = в этом движке событие называется collision
+docs.mistake.handler.onCollide.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.onCollision (mistake)
+docs.mistake.handler.onCollision.summary = в этом движке событие называется collision
+docs.mistake.handler.onCollision.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.onCollisionEnter (mistake)
+docs.mistake.handler.onCollisionEnter.summary = в этом движке событие называется collision
+docs.mistake.handler.onCollisionEnter.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.onCollisionEnter2D (mistake)
+docs.mistake.handler.onCollisionEnter2D.summary = в этом движке событие называется collision
+docs.mistake.handler.onCollisionEnter2D.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.onContact (mistake)
+docs.mistake.handler.onContact.summary = в этом движке событие называется collision
+docs.mistake.handler.onContact.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.onMouseDown (mistake)
+docs.mistake.handler.onMouseDown.summary = в этом движке событие нажатия — pressed
+
+# mistake.handler.onTap (mistake)
+docs.mistake.handler.onTap.summary = в этом движке событие нажатия — pressed
+
+# mistake.handler.onTouch (mistake)
+docs.mistake.handler.onTouch.summary = в этом движке событие нажатия — pressed
+
+# mistake.handler.onTriggerEnter (mistake)
+docs.mistake.handler.onTriggerEnter.summary = в этом движке событие называется collision
+docs.mistake.handler.onTriggerEnter.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.on_body_entered (mistake)
+docs.mistake.handler.on_us_body_us_entered.summary = в этом движке событие называется collision
+docs.mistake.handler.on_us_body_us_entered.note1 = в классе: func collision(other) ... end
+
+# mistake.handler.tap (mistake)
+docs.mistake.handler.tap.summary = в этом движке событие нажатия — pressed
+
+# mistake.list.count (mistake)
+docs.mistake.list.count.summary = используйте len(list), чтобы узнать число элементов
+
+# mistake.list.len (mistake)
+docs.mistake.list.len.summary = используйте len(list), чтобы узнать число элементов
+
+# mistake.list.length (mistake)
+docs.mistake.list.length.summary = используйте len(list), чтобы узнать число элементов
+
+# mistake.list.size (mistake)
+docs.mistake.list.size.summary = используйте len(list), чтобы узнать число элементов
+
+# mistake.list.toString (mistake)
+docs.mistake.list.toString.summary = используйте str(value), чтобы получить текст
+
+# mistake.load.Animation (mistake)
+docs.mistake.load.cap_animation.summary = анимации создаются через create.Animation(name, pictures...)
+
+# mistake.load.all (mistake)
+docs.mistake.load.all.summary = читайте каждое сохранённое значение через load.data(key); глобальные переменные, сохранённые save.all(), тоже
+
+# mistake.load.animation (mistake)
+docs.mistake.load.animation.summary = анимации создаются через create.Animation(name, pictures...)
+
+# mistake.load.music (mistake)
+docs.mistake.load.music.summary = звуки и музыка загружаются через load.audio(name, path)
+
+# mistake.load.save (mistake)
+docs.mistake.load.save.summary = сохранённые значения читаются через load.data(key)
+
+# mistake.load.sfx (mistake)
+docs.mistake.load.sfx.summary = звуки и музыка загружаются через load.audio(name, path)
+
+# mistake.load.sound (mistake)
+docs.mistake.load.sound.summary = звуки и музыка загружаются через load.audio(name, path)
+
+# mistake.load.value (mistake)
+docs.mistake.load.value.summary = сохранённые значения читаются через load.data(key)
+
+# mistake.map.count (mistake)
+docs.mistake.map.count.summary = используйте len(map), чтобы узнать число ключей
+
+# mistake.map.len (mistake)
+docs.mistake.map.len.summary = используйте len(map), чтобы узнать число ключей
+
+# mistake.map.length (mistake)
+docs.mistake.map.length.summary = используйте len(map), чтобы узнать число ключей
+
+# mistake.map.size (mistake)
+docs.mistake.map.size.summary = используйте len(map), чтобы узнать число ключей
+
+# mistake.map.toString (mistake)
+docs.mistake.map.toString.summary = используйте str(value), чтобы получить текст
+
+# mistake.math.pow (mistake)
+docs.mistake.math.pow.summary = для степени используйте a ** b
+docs.mistake.math.pow.note1 = '^' в MurkaPL — не степень, а побитовое исключающее ИЛИ (xor)
+
+# mistake.math.power (mistake)
+docs.mistake.math.power.summary = для степени используйте a ** b
+docs.mistake.math.power.note1 = '^' в MurkaPL — не степень, а побитовое исключающее ИЛИ (xor)
+
+# mistake.math.random (mistake)
+docs.mistake.math.random.summary = случайные числа — в модуле random: random.int(min, max) или random.float()
+
+# mistake.name.Audio (mistake)
+docs.mistake.name.cap_audio.summary = звуки — в модуле audio: load.audio(name, path), потом audio.play(name)
+
+# mistake.name.AudioManager (mistake)
+docs.mistake.name.cap_audioManager.summary = звуки — в модуле audio: load.audio(name, path), потом audio.play(name)
+
+# mistake.name.False (mistake)
+docs.mistake.name.cap_false.summary = используйте false: true, false и nil пишутся строчными буквами
+
+# mistake.name.Hide (mistake)
+docs.mistake.name.cap_hide.summary = чтобы скрыть объект, пишите visible = false (вне класса — obj.visible)
+
+# mistake.name.Music (mistake)
+docs.mistake.name.cap_music.summary = звуки — в модуле audio: load.audio(name, path), потом audio.play(name)
+
+# mistake.name.NULL (mistake)
+docs.mistake.name.cap_nULL.summary = используйте nil для «нет значения»
+
+# mistake.name.Nil (mistake)
+docs.mistake.name.cap_nil.summary = используйте nil для «нет значения» (строчными буквами)
+
+# mistake.name.None (mistake)
+docs.mistake.name.cap_none.summary = используйте nil для «нет значения»
+
+# mistake.name.Physics (mistake)
+docs.mistake.name.cap_physics.summary = настройки физики — это game.gravity и type объектов
+
+# mistake.name.PlaySound (mistake)
+docs.mistake.name.cap_playSound.summary = используйте audio.play(name) (сначала загрузите звук через load.audio)
+
+# mistake.name.RigidBody2D (mistake)
+docs.mistake.name.cap_rigidBody2D.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+
+# mistake.name.Rigidbody2D (mistake)
+docs.mistake.name.cap_rigidbody2D.summary = физическое тело — это свойство type объекта: dynamic, static, kinematic или nil
+
+# mistake.name.Save (mistake)
+docs.mistake.name.cap_save.summary = модуль пишется строчными буквами: save.data(key, value), load.data(key)
+
+# mistake.name.Scene (mistake)
+docs.mistake.name.cap_scene.summary = модуль пишется строчными буквами: scene.switch("Level2")
+
+# mistake.name.Sound (mistake)
+docs.mistake.name.cap_sound.summary = звуки — в модуле audio: load.audio(name, path), потом audio.play(name)
+
+# mistake.name.SoundManager (mistake)
+docs.mistake.name.cap_soundManager.summary = звуки — в модуле audio: load.audio(name, path), потом audio.play(name)
+
+# mistake.name.String (mistake)
+docs.mistake.name.cap_string.summary = используйте str(value), чтобы получить текст
+
+# mistake.name.True (mistake)
+docs.mistake.name.cap_true.summary = используйте true: true, false и nil пишутся строчными буквами
+
+# mistake.name.addForce (mistake)
+docs.mistake.name.addForce.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.name.addForce.note1 = в классе: jump(500), move(5, 0)
+
+# mistake.name.applyForce (mistake)
+docs.mistake.name.applyForce.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.name.applyForce.note1 = в классе: jump(500), move(5, 0)
+
+# mistake.name.applyImpulse (mistake)
+docs.mistake.name.applyImpulse.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.name.applyImpulse.note1 = в классе: jump(500), move(5, 0)
+
+# mistake.name.applyLinearImpulse (mistake)
+docs.mistake.name.applyLinearImpulse.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.name.applyLinearImpulse.note1 = в классе: jump(500), move(5, 0)
+
+# mistake.name.console (mistake)
+docs.mistake.name.console.summary = используйте print(...), чтобы вывести значения в консоль
+
+# mistake.name.echo (mistake)
+docs.mistake.name.echo.summary = используйте print(...), чтобы вывести значения в консоль
+
+# mistake.name.flipY (mistake)
+docs.mistake.name.flipY.summary = картинки отражаются только по горизонтали: flipX = true (вне класса — obj.flipX)
+
+# mistake.name.hide (mistake)
+docs.mistake.name.hide.summary = чтобы скрыть объект, пишите visible = false (вне класса — obj.visible)
+docs.mistake.name.hide.note1 = visible = false скрывает объект и его дочерние объекты; obj.alpha = 0 только делает его прозрачным
+
+# mistake.name.impulse (mistake)
+docs.mistake.name.impulse.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.name.impulse.note1 = в классе: jump(500), move(5, 0)
+
+# mistake.name.isFlipped (mistake)
+docs.mistake.name.isFlipped.summary = картинка отражается по горизонтали через flipX = true / false (вне класса — obj.flipX)
+
+# mistake.name.isOnFloor (mistake)
+docs.mistake.name.isOnFloor.summary = стоит ли объект на чём-то — это isGrounded (вне класса — obj.isGrounded)
+
+# mistake.name.isVisible (mistake)
+docs.mistake.name.isVisible.summary = объект показывают или скрывают через visible = true / false (вне класса — obj.visible)
+
+# mistake.name.is_grounded (mistake)
+docs.mistake.name.is_us_grounded.summary = стоит ли объект на чём-то — это isGrounded (вне класса — obj.isGrounded)
+
+# mistake.name.is_on_floor (mistake)
+docs.mistake.name.is_us_on_us_floor.summary = стоит ли объект на чём-то — это isGrounded (вне класса — obj.isGrounded)
+
+# mistake.name.is_visible (mistake)
+docs.mistake.name.is_us_visible.summary = объект показывают или скрывают через visible = true / false (вне класса — obj.visible)
+
+# mistake.name.length (mistake)
+docs.mistake.name.length.summary = используйте len(value) для длины текста, списка или словаря
+
+# mistake.name.moveAndCollide (mistake)
+docs.mistake.name.moveAndCollide.summary = движение с учётом столкновений — это move(dx, dy) (вне класса — obj.move(dx, dy))
+
+# mistake.name.moveAndSlide (mistake)
+docs.mistake.name.moveAndSlide.summary = движение с учётом столкновений — это move(dx, dy) (вне класса — obj.move(dx, dy))
+
+# mistake.name.move_and_collide (mistake)
+docs.mistake.name.move_us_and_us_collide.summary = движение с учётом столкновений — это move(dx, dy) (вне класса — obj.move(dx, dy))
+
+# mistake.name.move_and_slide (mistake)
+docs.mistake.name.move_us_and_us_slide.summary = движение с учётом столкновений — это move(dx, dy) (вне класса — obj.move(dx, dy))
+
+# mistake.name.music (mistake)
+docs.mistake.name.music.summary = звуки — в модуле audio: load.audio(name, path), потом audio.play(name)
+
+# mistake.name.null (mistake)
+docs.mistake.name.null.summary = используйте nil для «нет значения»
+
+# mistake.name.nullptr (mistake)
+docs.mistake.name.nullptr.summary = используйте nil для «нет значения»
+
+# mistake.name.onFloor (mistake)
+docs.mistake.name.onFloor.summary = стоит ли объект на чём-то — это isGrounded (вне класса — obj.isGrounded)
+
+# mistake.name.play (mistake)
+docs.mistake.name.play.summary = используйте audio.play(name) (сначала загрузите звук через load.audio)
+
+# mistake.name.playMusic (mistake)
+docs.mistake.name.playMusic.summary = используйте audio.play(name) (сначала загрузите звук через load.audio)
+
+# mistake.name.playSound (mistake)
+docs.mistake.name.playSound.summary = используйте audio.play(name) (сначала загрузите звук через load.audio)
+
+# mistake.name.play_sound (mistake)
+docs.mistake.name.play_us_sound.summary = используйте audio.play(name) (сначала загрузите звук через load.audio)
+
+# mistake.name.pow (mistake)
+docs.mistake.name.pow.summary = для степени используйте a ** b
+docs.mistake.name.pow.note1 = '^' в MurkaPL — не степень, а побитовое исключающее ИЛИ (xor)
+
+# mistake.name.printf (mistake)
+docs.mistake.name.printf.summary = используйте print(...) с f-строкой
+
+# mistake.name.println (mistake)
+docs.mistake.name.println.summary = используйте print(...), чтобы вывести значения в консоль
+
+# mistake.name.puts (mistake)
+docs.mistake.name.puts.summary = используйте print(...), чтобы вывести значения в консоль
+
+# mistake.name.setFlipX (mistake)
+docs.mistake.name.setFlipX.summary = картинка отражается по горизонтали через flipX = true / false (вне класса — obj.flipX)
+
+# mistake.name.setHidden (mistake)
+docs.mistake.name.setHidden.summary = объект показывают или скрывают через visible = true / false (вне класса — obj.visible)
+
+# mistake.name.setVelocity (mistake)
+docs.mistake.name.setVelocity.summary = сил здесь нет: obj.move(dx, dy) двигает с учётом столкновений, obj.jump(speed) толкает вверх
+docs.mistake.name.setVelocity.note1 = в классе: jump(500), move(5, 0)
+
+# mistake.name.setVisibility (mistake)
+docs.mistake.name.setVisibility.summary = объект показывают или скрывают через visible = true / false (вне класса — obj.visible)
+
+# mistake.name.setVisible (mistake)
+docs.mistake.name.setVisible.summary = объект показывают или скрывают через visible = true / false (вне класса — obj.visible)
+
+# mistake.name.sfx (mistake)
+docs.mistake.name.sfx.summary = звуки — в модуле audio: load.audio(name, path), потом audio.play(name)
+
+# mistake.name.show (mistake)
+docs.mistake.name.show.summary = чтобы показать скрытый объект, пишите visible = true (вне класса — obj.visible)
+docs.mistake.name.show.note1 = visible = false скрывает объект и его дочерние объекты; obj.alpha = 0 только делает его прозрачным
+
+# mistake.name.size (mistake)
+docs.mistake.name.size.summary = используйте len(value) для длины текста, списка или словаря
+
+# mistake.name.sound (mistake)
+docs.mistake.name.sound.summary = звуки — в модуле audio: load.audio(name, path), потом audio.play(name)
+
+# mistake.name.strlen (mistake)
+docs.mistake.name.strlen.summary = используйте len(value) для длины текста, списка или словаря
+
+# mistake.name.this (mistake)
+docs.mistake.name.this.summary = используйте self для самого объекта (внутри класса)
+
+# mistake.name.toString (mistake)
+docs.mistake.name.toString.summary = используйте str(value), чтобы получить текст
+
+# mistake.name.to_string (mistake)
+docs.mistake.name.to_us_string.summary = используйте str(value), чтобы получить текст
+
+# mistake.name.toggleVisible (mistake)
+docs.mistake.name.toggleVisible.summary = объект показывают или скрывают через visible = true / false (вне класса — obj.visible)
+
+# mistake.name.tostring (mistake)
+docs.mistake.name.tostring.summary = используйте str(value), чтобы получить текст
+
+# mistake.name.undefined (mistake)
+docs.mistake.name.undefined.summary = используйте nil для «нет значения»
+
+# mistake.save.game (mistake)
+docs.mistake.save.game.summary = save.all() сохраняет все глобальные переменные; save.data(key, value) сохраняет одно значение
+
+# mistake.save.get (mistake)
+docs.mistake.save.get.summary = сохранённые значения читаются через load.data(key)
+
+# mistake.save.load (mistake)
+docs.mistake.save.load.summary = сохранённые значения читаются через load.data(key)
+
+# mistake.save.read (mistake)
+docs.mistake.save.read.summary = сохранённые значения читаются через load.data(key)
+
+# mistake.scene.next (mistake)
+docs.mistake.scene.next.summary = у сцен есть имена: scene.switch("Level2")
+
+# mistake.scene.restart (mistake)
+docs.mistake.scene.restart.summary = scene.reload запускает эту сцену заново; game.restart запускает заново всю игру
+
+# mistake.string.contains (mistake)
+docs.mistake.string.contains.summary = используйте "a" in text или text.find("a"), который возвращает nil, если такого нет
+
+# mistake.string.includes (mistake)
+docs.mistake.string.includes.summary = используйте "a" in text или text.find("a"), который возвращает nil, если такого нет
+
+# mistake.string.len (mistake)
+docs.mistake.string.len.summary = используйте len(text), чтобы узнать число символов
+
+# mistake.string.length (mistake)
+docs.mistake.string.length.summary = используйте len(text), чтобы узнать число символов
+
+# mistake.string.size (mistake)
+docs.mistake.string.size.summary = используйте len(text), чтобы узнать число символов
+
+# mistake.string.toString (mistake)
+docs.mistake.string.toString.summary = текст уже является текстом; str(value) делает текст из любого значения
+
+# param.color (param)
+docs.param.color.summary = цвет — это одно значение: RGB(255, 255, 255), RGBA(255, 0, 0, 50) или "#ffffff"
+
+# param.name (param)
+docs.param.name.summary = имя — это текст в кавычках: "Player"
+
+# param.path (param)
+docs.param.path.summary = путь к файлу — это текст в кавычках, относительно папки проекта: "cat.png"
+
+# print (function)
+docs.print.summary = выводит значения в консоль через пробел
+
+# random (module)
+docs.random.summary = случайные числа
+
+# random.choice (function)
+docs.random.choice.summary = случайный элемент списка
+
+# random.float (function)
+docs.random.float.summary = число от 0 до 1
+
+# random.int (function)
+docs.random.int.summary = целое число от min до max
+
+# random.seed (function)
+docs.random.seed.summary = перезапускает числа; одинаковый seed даёт одинаковые числа
+
+# range (function)
+docs.range.summary = целые числа от start до stop (не включая stop)
+
+# save (module)
+docs.save.summary = хранит значения между запусками игры
+
+# save.all (function)
+docs.save.all.summary = сохраняет каждую глобальную переменную под её собственным именем
+
+# save.data (function)
+docs.save.data.summary = сохраняет значение под ключом
+
+# save.delete (function)
+docs.save.delete.summary = забывает сохранённое значение
+
+# scene (module)
+docs.scene.summary = переключает сцены
+
+# scene.load (function)
+docs.scene.load.summary = переименовано: используйте scene.preload или scene.switch
+
+# scene.preload (function)
+docs.scene.preload.summary = готовит сцену заранее, чтобы переход был быстрым
+docs.scene.preload.note1 = он только готовит: перейти туда — scene.switch("Level2")
+
+# scene.reload (function)
+docs.scene.reload.summary = запускает текущую сцену заново
+
+# scene.switch (function)
+docs.scene.switch.summary = переходит на другую сцену
+
+# scene.unload (function)
+docs.scene.unload.summary = забывает подготовленную сцену
+
+# screen (module)
+docs.screen.summary = видимая область игры
+
+# screen.dpi (property)
+docs.screen.dpi.summary = точек на дюйм на экране
+
+# screen.height (property)
+docs.screen.height.summary = высота видимой области в игровых пикселях
+docs.screen.height.note1 = меняется, когда игра с автоориентацией поворачивается вместе с телефоном: читайте её в update
+
+# screen.orientation (property)
+docs.screen.orientation.summary = "portrait" или "landscape": как игра показана сейчас
+docs.screen.orientation.note1 = игра с ориентацией «Авто» в настройках проекта поворачивается вместе с телефоном: значение меняется при повороте
+docs.screen.orientation.note2 = никогда не "auto"
+
+# screen.width (property)
+docs.screen.width.summary = ширина видимой области в игровых пикселях
+docs.screen.width.note1 = меняется, когда игра с автоориентацией поворачивается вместе с телефоном: читайте её в update
+
+# static (constant)
+docs.static.summary = физическое тело, которое никогда не двигается
+docs.static.note1 = полы, стены и платформы: они останавливают динамические объекты
+
+# str (function)
+docs.str.summary = значение в виде текста
+
+# string.endsWith (method)
+docs.string.endsWith.summary = true, если текст заканчивается этим
+
+# string.find (method)
+docs.string.find.summary = индекс, где находится текст, или nil
+
+# string.lower (method)
+docs.string.lower.summary = текст строчными буквами
+
+# string.replace (method)
+docs.string.replace.summary = заменяет каждый старый текст новым
+
+# string.split (method)
+docs.string.split.summary = части между разделителями в виде списка
+
+# string.startsWith (method)
+docs.string.startsWith.summary = true, если текст начинается с этого
+
+# string.sub (method)
+docs.string.sub.summary = символы от start до end
+
+# string.trim (method)
+docs.string.trim.summary = текст без пробелов по краям
+
+# string.upper (method)
+docs.string.upper.summary = текст ЗАГЛАВНЫМИ буквами
+
+# touch (module)
+docs.touch.summary = пальцы на экране
+
+# touch.count (property)
+docs.touch.count.summary = сколько пальцев касается экрана
+
+# touch.id (property)
+docs.touch.id.summary = id первого пальца или nil
+
+# touch.pressed (property)
+docs.touch.pressed.summary = true, пока палец касается экрана
+
+# touch.x (property)
+docs.touch.x.summary = x первого пальца (мировые координаты)
+
+# touch.y (property)
+docs.touch.y.summary = y первого пальца (мировые координаты)
+
+# type (function)
+docs.type.summary = имя типа: "int", "string", "list", ...
+
+# vertical (constant)
+docs.vertical.summary = область прокрутки, которая двигается вверх и вниз (по умолчанию)
+docs.vertical.note1 = то же, что "vertical" в кавычках
+
+# wait (function)
+docs.wait.summary = приостанавливает этот код; игра тем временем продолжается

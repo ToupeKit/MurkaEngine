@@ -1,0 +1,5 @@
+assert(true, "x")
+assert(0)
+assert("")
+print("ok")  # expect: ok
+assert(1 == 2, "boom")  # expect-runtime-error: 5: assertion failed: boom

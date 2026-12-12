@@ -1,0 +1,1 @@
+x = math.clamp(1, math.nan, 5)     # expect-runtime-error: clamp bounds must not be nan

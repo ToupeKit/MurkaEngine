@@ -1,0 +1,14 @@
+from "a" import X
+from "a" import Y as Z, X as W
+import "a"
+import "a" as a2
+print(X, Z, W, a.X, a2.f == a.f)
+print(a2.imported)
+try
+  print(a._p)
+catch e
+  print(e.message)
+end
+# expect: 1 2 1 1 true
+# expect: 1
+# expect: '_p' is private to module 'a.murka'

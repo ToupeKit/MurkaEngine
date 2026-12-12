@@ -1,0 +1,18 @@
+# The user's two-button game (docs/engine-api.md §16). Pictures are decoded from M6 on;
+# until then sprites/player.jpg only has to exist.
+class Player
+    self.texture = load.texture("sprites/player.jpg")
+    self.type = dynamic
+end
+
+create.class.Player("Player", 300, 300)
+create.shape.Square("InLeft", -300, -100, 100, 100)
+create.Square("InRight", -150, -100, 100, 100)
+
+func hold("InLeft")
+    Player.move(-5, 0)             # stops at walls
+end
+
+func hold("InRight")
+    Player.move(5, 0)
+end

@@ -1,0 +1,21 @@
+try
+    break                        # expect-error: 'break' outside a loop
+finally
+end
+func f()
+    try
+        continue                 # expect-error: 'continue' outside a loop
+    finally
+    end
+end
+try
+    var q: int = 1
+    var q: int = 2               # expect-error: 'q' is already declared in this module
+catch e
+end
+const K = 1
+try
+    K = 2                        # expect-error: cannot assign to constant 'K'
+catch e
+    e = 3
+end

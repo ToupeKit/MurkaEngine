@@ -1,0 +1,5 @@
+s = "hello world"
+print(s.sub(0, 5), s.sub(6), s.sub(-5), s.sub(-5, -3))  # expect: hello world world wo
+print(s.sub(3, 3) == "", s.sub(8, 2) == "", s.sub(-100, 100) == s)   # expect: true true true
+u = "привет, мир"
+print(u.sub(0, 6), u.sub(8), u.sub(-3, -1))   # expect: привет мир ми

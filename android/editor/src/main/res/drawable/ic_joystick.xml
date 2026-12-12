@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A joystick (knob, stick, base); drawn for MurkaEngine. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:tint="?android:attr/colorControlNormal"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M12,2.5a3.5,3.5 0,1 1,0 7a3.5,3.5 0,1 1,0 -7zM11,9h2v6h-2zM6,15h12a2,2 0,0 1,2 2v1a2,2 0,0 1,-2 2H6a2,2 0,0 1,-2 -2v-1a2,2 0,0 1,2 -2z" />
+</vector>

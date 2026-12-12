@@ -1,0 +1,4 @@
+import "a"
+print(a.A().hi(), a.A().base())
+# expect: true
+# expect: A:base base

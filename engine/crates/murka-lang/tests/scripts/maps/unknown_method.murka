@@ -1,0 +1,2 @@
+m = {}
+m.gett("a")                     # expect-runtime-error: map has no method 'gett' (did you mean 'get'?)

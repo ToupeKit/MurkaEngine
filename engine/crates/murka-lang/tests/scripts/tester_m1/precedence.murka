@@ -1,0 +1,15 @@
+# Section 6.1 precedence and associativity.
+print(1 + 2 * 3 ** 2)                 # expect: 19
+print(2 ** 3 ** 2)                    # expect: 512
+print(2 ** 3 ** 0)                    # expect: 2
+print(-2 ** 2, (-2) ** 2)             # expect: -4 4
+print(2 ** -2, -2 ** -2)              # expect: 0.25 -0.25
+print(- 2 ** 2 ** 2)                  # expect: -16
+print(~2 ** 2, 2 ** ~1)               # expect: -5 0.25
+print(10 - 3 - 2, 100 / 10 / 5)       # expect: 5 2.0
+print(1 // 2 // 3, 100 // 7 % 4)      # expect: 0 2
+print(2 * 3 % 4)                      # expect: 2
+print(1 | 2 ^ 3 & 4)                  # expect: 3
+print(1 << 2 + 1)                     # expect: 8
+print(not 1 == 2, not (1 == 2))       # expect: true true
+print(not nil and false)              # expect: false

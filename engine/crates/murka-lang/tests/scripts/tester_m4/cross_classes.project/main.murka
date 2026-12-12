@@ -1,0 +1,25 @@
+import "shapes/circle" as c
+from "shapes/base" import Shape
+import "shapes/mid"
+var s: Shape = c.Circle(2)
+print(s.describe(), s.area())
+var t: mid.Mid = c.Circle(3)
+print(t is mid.Mid, t is Shape, t is c.Circle, mid.Mid(1) is c.Circle)
+print(type(t), t, mid.K)
+try
+  var u: c.Circle = mid.Mid(1)
+catch e
+  print(e.message)
+end
+try
+  var w: Shape = nil
+  x = 5
+  w = x
+catch e
+  print(e.message)
+end
+# expect: Circle/Mid/I am mid-2 12
+# expect: true true true false
+# expect: Circle <Circle> 7
+# expect: cannot assign Mid to 'u' (locked to c.Circle)
+# expect: cannot assign int to 'w' (locked to Shape)

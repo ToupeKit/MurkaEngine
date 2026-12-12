@@ -1,0 +1,27 @@
+var z = 1
+z = z + 1
+print(z)                        # expect: 2
+const MAX = 3
+print(MAX * 2)                  # expect: 6
+a, b = 1, 2
+a, b = b, a                     # all values are evaluated before any store
+print(a, b)                     # expect: 2 1
+n = 1
+n += 2; n -= 1; n *= 10; print(n)   # expect: 20
+n /= 4; print(n)                # expect: 5.0
+n = 17; n //= 5; print(n)       # expect: 3
+n %= 2; print(n)                # expect: 1
+n = 3; n **= 2; print(n)        # expect: 9
+var nothing
+print(nothing)                  # expect: nil
+s = "a"
+s += "b"
+s *= 2
+print(s)                        # expect: abab
+func consts()
+    const K = 2
+    var v = K * 20
+    v += 2
+    return v
+end
+print(consts())                 # expect: 42

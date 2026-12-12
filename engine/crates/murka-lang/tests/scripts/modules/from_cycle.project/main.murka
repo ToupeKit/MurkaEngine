@@ -1,0 +1,4 @@
+# `from ... import` inside a cycle fails at import time when the name is not defined yet;
+# names defined before the cycle closes work.
+import "a"
+# expect-runtime-error: b.murka:2: 'later' is not defined yet: module 'a.murka' is still loading (import cycle: a.murka -> b.murka -> a.murka)

@@ -1,0 +1,7 @@
+class Player
+    hp = 1
+    func jump() return 1 end
+end
+p = Player()
+print(p.jump())                   # expect: 1
+x = p.jmup()                      # expect-runtime-error: Player has no method 'jmup' (did you mean 'jump'?)

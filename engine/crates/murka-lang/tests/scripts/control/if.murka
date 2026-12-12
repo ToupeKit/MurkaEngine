@@ -1,0 +1,23 @@
+func classify(n)
+    if n < 0 then
+        return "negative"
+    elif n == 0 then
+        return "zero"
+    elif n < 10 then
+        return "small"
+    else
+        return "large"
+    end
+end
+print(classify(-5), classify(0), classify(5), classify(50))  # expect: negative zero small large
+x = 5
+if x > 3 then print("gt3") end                      # expect: gt3
+if x > 10 then print("no") end
+if x > 10 then print("no") else print("else") end   # expect: else
+if false then
+elif nil then
+else
+    print("empty branches are fine")                # expect: empty branches are fine
+end
+if x then if x > 1 then print("nested") end end     # expect: nested
+if 0 then print("0 is true") end                    # expect: 0 is true

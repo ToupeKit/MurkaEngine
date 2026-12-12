@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Background layer of the Saturn and Kitten launcher icons (the pictures' own color). -->
+    <color name="ic_launcher_background">#D5BAE4</color>
+    <!-- Window background before Compose draws (matches the default schemes' surfaces). -->
+    <color name="window_background">#FEF7FF</color>
+</resources>

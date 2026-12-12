@@ -1,0 +1,2 @@
+l = [1, 2]
+l.sort(func() return 1 end)    # expect-runtime-error: <anonymous>() takes 0 arguments but 1 was given

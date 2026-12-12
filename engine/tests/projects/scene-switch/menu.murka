@@ -1,0 +1,11 @@
+# The menu: counts its visits in a global, starts the level after a tap.
+global visits = 0
+visits += 1
+print(f"menu, visit {visits}")
+create.Square("Play", 0, 0, 200, 80)
+
+func pressed("Play")
+    print("play pressed")
+    wait(0.5)
+    scene.switch("Level")
+end

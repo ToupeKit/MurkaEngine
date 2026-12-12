@@ -1,0 +1,9 @@
+if true then
+  func inner() return 5 end
+  print(inner())  # expect: 5
+end
+func outer()
+  func helper(n) return n * 2 end
+  return helper(4)
+end
+print(outer())  # expect: 8

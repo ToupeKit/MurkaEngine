@@ -1,0 +1,6 @@
+func f()
+    const K = 1
+    return func()
+        K = 2                   # expect-error: cannot assign to constant 'K'
+    end
+end

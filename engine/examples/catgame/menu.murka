@@ -1,0 +1,69 @@
+# Котик и рыбки (milestone M12): an example that uses every v1 runtime feature.
+#
+#   Menu scene (this file + menu.mscn): the best score from the save file, a running cat
+#   (frame animation), a pulsing button (smooth changes), sounds, scene preloading.
+#   Game scene (game.murka + game.mscn): physics, collisions, touch buttons, texts,
+#   animations, saves, scene.reload, scene.switch back here, game.paused, game.restart.
+#
+#   murka run examples/catgame          (the best score is kept between runs)
+#
+# Pictures and sounds are made by tools/gen-catgame-assets.py.
+
+# ---- things for the whole game: sounds and animations (they survive scene switches) ------
+
+load.audio("JumpSound", "sounds/jump.wav")
+load.audio("CatchSound", "sounds/catch.wav")
+load.audio("OverSound", "sounds/over.wav")
+
+# The frames look right; flipX mirrors them to run left.
+create.Animation("Run", "pictures/cat_run1.png", "pictures/cat_run2.png",
+    "pictures/cat_run3.png", "pictures/cat_run4.png")
+
+# The last game's score (a global survives the switch from the game scene back here).
+global lastScore = -1
+
+# ---- the menu -----------------------------------------------------------------------------
+
+create.Text("Best", 0, 90, 1, RGB(42, 74, 102), f"Рекорд: {load.data("best", 0)}")
+create.Text("Games", -480, -320, 0.6, RGB(42, 74, 102), f"Игр: {load.data("games", 0)}").fixed = true
+if lastScore >= 0 then
+    create.Text("Last", 0, -110, 0.8, RGB(42, 74, 102), f"Последняя игра: {lastScore}")
+end
+
+# The game scene's pictures are decoded now, so pressing Play starts it at once.
+scene.preload("Game")
+
+func pressed("PlayButton")
+    audio.play("JumpSound")
+    PlayButton.color = 255, 190, 110
+    scene.switch("Game")
+end
+
+func pressed("ResetButton")
+    save.delete("best")
+    save.delete("games")
+    Best.text = "Рекорд: 0"
+    Games.text = "Игр: 0"
+    ResetButton.alpha.smooth = 20, 0.3
+end
+
+func back()
+    game.exit
+end
+
+# The cat runs back and forth under the title: a frame animation plus smooth moves.
+func ready()
+    MenuCat.animation.play("Run", 10, true)
+end
+
+while true do
+    MenuCat.x.smooth = 360, 3
+    PlayButton.scale.smooth = 1.08, 0.75
+    wait(0.75)
+    PlayButton.scale.smooth = 1, 0.75
+    wait(2.25)
+    MenuCat.flipX = true
+    MenuCat.x.smooth = -360, 3
+    wait(3)
+    MenuCat.flipX = false
+end

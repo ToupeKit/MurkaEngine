@@ -1,0 +1,5 @@
+func check(v)
+    assert(v)                   # expect-runtime-error: assertion failed
+end
+check(1)
+check(nil)

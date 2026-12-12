@@ -1,0 +1,11 @@
+if 1 then print("t") elif 2 then print("x") else print("e") end  # expect: t
+if nil then print(1) elif false then print(2) else print(3) end  # expect: 3
+if nil then print(1) elif 0 then print(2) else print(3) end  # expect: 2
+if false then print(1) end
+if true then end
+if true then
+else
+  print("no")
+end
+if false then print(1) elif false then print(2) end
+print("end")  # expect: end

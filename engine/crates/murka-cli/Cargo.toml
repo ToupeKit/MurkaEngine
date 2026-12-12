@@ -1,0 +1,36 @@
+[package]
+name = "murka-cli"
+description = "Desktop runner: the murka binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "murka"
+path = "src/main.rs"
+
+[dependencies]
+# Direct edge for `murka script`, which runs MurkaPL with only the core library (§14).
+murka-lang.workspace = true
+# `--lang` / MURKA_LANG: the language of the engine's messages (docs/m15.1.md §10.2).
+murka-i18n.workspace = true
+murka-runtime.workspace = true
+murka-core.workspace = true
+murka-audio.workspace = true
+murka-render.workspace = true
+# `murka export`, `keygen`, `apk-check` (docs/export.md §12).
+murka-export.workspace = true
+glow.workspace = true
+png.workspace = true
+winit.workspace = true
+glutin.workspace = true
+glutin-winit.workspace = true
+raw-window-handle.workspace = true
+# Desktop audio output (ALSA backend; ARCHITECTURE.md §9).
+cpal.workspace = true
+
+[lints]
+workspace = true

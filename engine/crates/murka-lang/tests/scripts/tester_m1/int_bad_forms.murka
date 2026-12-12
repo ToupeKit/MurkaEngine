@@ -1,0 +1,1 @@
+print(int("0x10"))  # expect-runtime-error: 1: cannot convert the string "0x10" to int

@@ -1,0 +1,16 @@
+[package]
+name = "murka-render"
+description = "OpenGL ES 3.0 / GL 3.3 renderer for MurkaEngine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+murka-core.workspace = true
+glow.workspace = true
+
+[lints]
+workspace = true

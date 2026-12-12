@@ -1,0 +1,6 @@
+print("util loaded")
+count = 0
+func inc()
+  count += 1
+  return count
+end

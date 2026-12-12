@@ -1,0 +1,4 @@
+x = 9223372036854775807
+print("before")  # expect: before
+y = x + 1  # expect-runtime-error: integer overflow: 9223372036854775807 + 1 does not fit in an int
+print("after")

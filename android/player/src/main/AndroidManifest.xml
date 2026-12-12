@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The player template (docs/ARCHITECTURE.md §13.1, §13.4). Export patches the package name,
+    version, label, icon and orientation of the binary manifest, so:
+    - every component is named with its fully qualified class name;
+    - there are no content providers or other values derived from the application id (two
+      exported games must never conflict on install).
+    The label and orientation placeholders come from the packed game's project.mproj.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        appCategory="game": Android 16 ignores orientation and resizability restrictions of
+        apps targeting API 36 on large screens (sw600dp+), except for games.
+        enableOnBackInvokedCallback: Back via OnBackInvokedCallback on Android 13+.
+    -->
+    <application
+        android:allowBackup="true"
+        android:appCategory="game"
+        android:enableOnBackInvokedCallback="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="${gameName}"
+        android:theme="@style/Theme.Murka.Player">
+
+        <activity
+            android:name="com.kbs.murkaengine.player.core.PlayerActivity"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="${gameOrientation}">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

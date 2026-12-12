@@ -1,0 +1,11 @@
+total = 0
+while true do
+    line = input("n? ")
+    if line == nil then break end
+    total += int(line)
+end
+print(total)
+# input: 1
+# input: 2
+# input: 39
+# expect: n? n? n? n? 42

@@ -1,0 +1,2 @@
+x = 1
+s = f"value: {x + "a"}"         # expect-runtime-error: cannot add int and string

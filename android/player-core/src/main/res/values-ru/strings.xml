@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Texts of the game player (the error screen of editor runs). Russian. -->
+<resources>
+    <string name="murka_error_title">Игра остановлена из-за ошибки</string>
+    <string name="murka_error_location">%1$s, строка %2$d</string>
+    <string name="murka_error_more">и ещё ошибок: %1$d (см. консоль)</string>
+    <string name="murka_error_trace">Вызвано из</string>
+    <string name="murka_error_back">Назад в редактор</string>
+</resources>

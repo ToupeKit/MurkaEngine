@@ -1,0 +1,5 @@
+print("before")
+from "a" import nothing
+print("never")
+# expect: before
+# expect-runtime-error: 2: module 'a.murka' has no member 'nothing'

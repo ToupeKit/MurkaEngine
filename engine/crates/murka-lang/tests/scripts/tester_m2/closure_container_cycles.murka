@@ -1,0 +1,26 @@
+func mk()
+    box = [0]
+    f = func()
+        box[0] += 1
+        return box
+    end
+    box.push(f)         # list -> closure -> upvalue -> list
+    return f
+end
+f = mk()
+for i in range(300) do
+    junk = [i, str(i) + "x"]
+    mk()
+end
+f()
+r = f()
+print(r[0], len(r))    # expect: 2 2
+
+m = {}
+m["self"] = m
+m["fn"] = func() return m end
+for i in range(300) do
+    j = {a: [i]}
+end
+print(m["fn"]()["self"]["fn"]() == m)    # expect: true
+print(m)    # expect: {"self": {...}, "fn": <func <anonymous>>}

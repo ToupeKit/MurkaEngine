@@ -1,0 +1,3 @@
+print("b start")
+import "c"
+print("b end")

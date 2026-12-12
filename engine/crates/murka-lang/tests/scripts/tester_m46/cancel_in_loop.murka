@@ -1,0 +1,18 @@
+func loopy()
+    try
+        for x in [1, 2, 3] do
+            wait
+            print("x", x)
+        end
+    finally
+        print("never")
+    end
+end
+h = spawnOwned(7, loopy)
+wait
+wait
+cancelOwner(7)
+wait(1)
+print("end", fiberCount())
+# expect: x 1
+# expect: end 1

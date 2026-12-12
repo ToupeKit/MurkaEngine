@@ -1,0 +1,85 @@
+# try / catch / finally / throw (§12.1).
+try
+    print("body")                 # expect: body
+    throw Error("level file is broken")
+    print("not reached")
+catch err
+    print("caught:", err.message) # expect: caught: level file is broken
+    print(err is Error, type(err), err.value)  # expect: true Error nil
+finally
+    print("finally")              # expect: finally
+end
+
+try
+    print("no error")             # expect: no error
+catch
+    print("not reached")
+finally
+    print("finally 2")            # expect: finally 2
+end
+
+# catch without a name.
+try
+    throw "x"
+catch
+    print("anonymous catch")      # expect: anonymous catch
+end
+
+# Any value can be thrown; it is wrapped in an Error.
+try
+    throw 42
+catch e
+    print(e.message, e.value, type(e.message), type(e.value))  # expect: 42 42 string int
+end
+try
+    throw nil
+catch e
+    print(e.message, e.value)     # expect: nil nil
+end
+try
+    throw [1, "a"]
+catch e
+    print(e.message, e.value)     # expect: [1, "a"] [1, "a"]
+end
+
+# Error() with defaults, str(err) and print(err) give the message.
+e = Error()
+print(e.message == "", e.value, e.trace)   # expect: true nil nil
+e2 = Error("boom", {code: 7})
+print(e2, str(e2), e2.value)               # expect: boom boom {"code": 7}
+print(f"{e2}!")                            # expect: boom!
+
+# The trace lists every frame, innermost first.
+func inner()
+    throw Error("deep")
+end
+func outer()
+    inner()
+end
+try
+    outer()
+catch e
+    print(e.trace)   # expect: ["try/basics.murka:54 in inner", "try/basics.murka:57 in outer", "try/basics.murka:60 in <module>"]
+end
+
+# Nested tries: the innermost handler wins; errors inside catch go outward.
+try
+    try
+        throw "inner"
+    catch e
+        print("inner caught", e.message)   # expect: inner caught inner
+        throw "from catch"
+    end
+catch e
+    print("outer caught", e.message)       # expect: outer caught from catch
+end
+
+# A try in a function: the error does not leak after it was caught.
+func safe_div(a, b)
+    try
+        return a // b
+    catch e
+        return e.message
+    end
+end
+print(safe_div(7, 2), safe_div(1, 0))      # expect: 3 integer division by zero
