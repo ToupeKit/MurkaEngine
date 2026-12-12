@@ -11,8 +11,6 @@ import org.junit.Test
 class ExportFormatTest {
     @Test
     fun formats() {
-        assertTrue(ExportFormat.Apk.installable)
-        assertFalse(ExportFormat.Aab.installable)
         assertEquals("aab", ExportFormat.Aab.extension)
         assertEquals("application/vnd.android.package-archive", ExportFormat.Apk.mime)
         assertEquals(ExportFormat.Aab, ExportFormat.fromName("Aab"))

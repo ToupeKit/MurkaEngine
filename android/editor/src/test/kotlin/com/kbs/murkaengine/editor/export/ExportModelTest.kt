@@ -1,6 +1,5 @@
 package com.kbs.murkaengine.editor.export
 
-import android.content.pm.PackageInstaller
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -94,21 +93,5 @@ class ExportModelTest {
         assertEquals(WarningText.Plain("Something new"), WarningText.of(ExportWarning("later", "something new"), "com.x.cat"))
         assertEquals(WarningText.Plain("Package name x"), WarningText.of(ExportWarning("javaKeywordPackage", "package name x"), "com.x.cat"))
         assertEquals(WarningText.Plain("Old engine"), WarningText.of(ExportWarning("", "old engine"), "com.x.cat"))
-    }
-
-    @Test
-    fun installFailures() {
-        assertEquals(
-            InstallFailure.SignatureConflict,
-            ApkInstaller.failureOf(PackageInstaller.STATUS_FAILURE, "INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match"),
-        )
-        assertEquals(InstallFailure.Downgrade, ApkInstaller.failureOf(PackageInstaller.STATUS_FAILURE_CONFLICT, "INSTALL_FAILED_VERSION_DOWNGRADE"))
-        assertEquals(InstallFailure.Incompatible, ApkInstaller.failureOf(PackageInstaller.STATUS_FAILURE, "INSTALL_FAILED_NO_MATCHING_ABIS"))
-        assertEquals(InstallFailure.SignatureConflict, ApkInstaller.failureOf(PackageInstaller.STATUS_FAILURE_CONFLICT, ""))
-        assertEquals(InstallFailure.Cancelled, ApkInstaller.failureOf(PackageInstaller.STATUS_FAILURE_ABORTED, ""))
-        assertEquals(InstallFailure.Storage, ApkInstaller.failureOf(PackageInstaller.STATUS_FAILURE_STORAGE, ""))
-        assertEquals(InstallFailure.Blocked, ApkInstaller.failureOf(PackageInstaller.STATUS_FAILURE_BLOCKED, ""))
-        assertEquals(InstallFailure.Invalid, ApkInstaller.failureOf(PackageInstaller.STATUS_FAILURE_INVALID, ""))
-        assertEquals(InstallFailure.Other, ApkInstaller.failureOf(PackageInstaller.STATUS_FAILURE, "x"))
     }
 }

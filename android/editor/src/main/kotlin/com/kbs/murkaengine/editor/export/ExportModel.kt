@@ -20,11 +20,9 @@ enum class ExportFormat(
     val extension: String,
     /** The MIME type for "Save to…" and "Share" (AAB has no registered one). */
     val mime: String,
-    /** Android installs it (the result sheet offers Install). */
-    val installable: Boolean,
 ) {
-    Apk("apk", "apk", "application/vnd.android.package-archive", true),
-    Aab("aab", "aab", "application/octet-stream", false),
+    Apk("apk", "apk", "application/vnd.android.package-archive"),
+    Aab("aab", "aab", "application/octet-stream"),
     ;
 
     companion object {

@@ -205,14 +205,15 @@ update), **Max FPS**, **Orientation**, **Background color** (default `#1d1d26`),
 ### 4.9 App settings
 
 **Language** (English, Русский, Українська), **Color**, **Theme** (System, Light, Dark, Black),
-**App icon** (Saturn, Kitten, Volumetric), **Code editor** → **Auto-indent**.
+**App icon** (Saturn with stars, Saturn, Kitten, Volumetric), **Code editor** → **Auto-indent**.
 
 ### 4.10 Export and keys
 
 - **Export project (.zip)**: a backup of all project files (no signing keys). **Import project
   (.zip)** in the project list.
 - **Build APK**: choose **Processor type (ABI)** (**Both** is safest), **Build type** **Bytecode
-  VM**, **Signing**, then **Export APK**. Result: **Install**, **Save to…**, **Share**.
+  VM**, **Signing**, then **Export APK**. Result: **Save to…**,
+  **Share**. To install the game, save the APK and open it in the **Files** app.
 - **Build AAB**: the file for Google Play (cannot be installed directly). The key of your first
   upload becomes the game's upload key.
 - Install problems: a game with the same package and another key must be uninstalled first; a newer

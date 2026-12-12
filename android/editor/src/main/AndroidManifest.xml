@@ -11,10 +11,9 @@
     process (docs/ARCHITECTURE.md §13.1): a crash or a stuck script never takes the editor
     down, and the process ends with every run. The orientation is locked at run time from the
     project (EXTRA_ORIENTATION).
-    Game export (docs/export.md §13.4): REQUEST_INSTALL_PACKAGES for the "Install" button
-    (a PackageInstaller session; the user allows "Install unknown apps" once), the
-    InstallResultReceiver that gets the session's status, and a FileProvider that shares the
-    exported APK (cache/export/) with other apps.
+    Game export (docs/export.md §13.4): a FileProvider shares the exported APK (cache/export/)
+    with other apps. Do NOT add REQUEST_INSTALL_PACKAGES: with it Google Play Protect blocks the
+    editor as a harmful app (tested 2026-12-12 with builds that differ only in this permission).
     Languages (docs/m15.1.md §10.1): English, Russian, Ukrainian, chosen in App settings and
     applied with AppCompatDelegate.setApplicationLocales. localeConfig lists them for the system's
     per-app language screen (Android 13+, stored by the system). On Android 8-12 AppLocale keeps
@@ -24,8 +23,6 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name="com.kbs.murkaengine.editor.EditorApplication"
@@ -51,10 +48,6 @@
             android:exported="false"
             android:process=":game"
             android:theme="@style/Theme.Murka.Game" />
-
-        <receiver
-            android:name="com.kbs.murkaengine.editor.export.InstallResultReceiver"
-            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

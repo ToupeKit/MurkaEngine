@@ -70,7 +70,7 @@ the chosen key; tap = key sheet), under it the always-visible **Create key** and
 buttons, **Reset to default key** when an own key is chosen, a debug-engine note in debug editor
 builds, Cancel / Export APK. Two columns on wide windows (landscape), one scrolling column
 otherwise. Then: password dialog (own key, once per session), progress sheet (steps, Cancel),
-result sheet (Install / Save to… / Share) or the script problem list (tap = open the file at the
+result sheet (Save to… / Share) or the script problem list (tap = open the file at the
 line). Key sheet: default key + saved keys (choose; menu Save a copy… / Delete), Import key file…,
 Create key. **Build AAB** (E9) opens the same dialog titled "Export AAB" (upload icon, "An app
 bundle for Google Play", action Export AAB); armeabi-v7a alone always gets the Google Play
@@ -81,7 +81,7 @@ sheet is "Building the AAB"; its result sheet has **Save to…** (main action) a
 Project list: **Import project (.zip)** (top bar; also on the empty list) and
 "Export as .zip" in each card's menu.
 **Design: `docs/export.md`** (architect, 2026-12-05): dialog details §13.3, keys (import, create on
-the phone, default key, passwords only in memory) §11, result sheet Install / Save to… / Share
+the phone, default key, passwords only in memory) §11, result sheet Save to… / Share
 §13.4, project zip §14; user questions 70–73 in its §22.
 
 ## App settings (M13.1)

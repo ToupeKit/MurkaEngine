@@ -296,18 +296,6 @@ class M15TesterTest {
         assertTrue(WarningText.of(ExportWarning("javaKeywordPackage", "msg"), "org.tester.app") is WarningText.Plain)
     }
 
-    @Test
-    fun installFailureMessagesWithOddStatuses() {
-        for (status in listOf(Int.MIN_VALUE, -1, 0, 1, 99, Int.MAX_VALUE)) {
-            assertNotNull(ApkInstaller.failureOf(status, ""))
-            assertNotNull(ApkInstaller.failureOf(status, "x".repeat(100_000)))
-        }
-        // the message wins over the status (a cancel code with a signature message is a conflict)
-        assertEquals(InstallFailure.SignatureConflict, ApkInstaller.failureOf(3, "INSTALL_FAILED_UPDATE_INCOMPATIBLE"))
-        // lower case system text is not recognised: documents the (case sensitive) rule
-        assertEquals(InstallFailure.Other, ApkInstaller.failureOf(1, "install_failed_version_downgrade"))
-    }
-
     // ---- ChoiceLayout ---------------------------------------------------------------------
 
     @Test
