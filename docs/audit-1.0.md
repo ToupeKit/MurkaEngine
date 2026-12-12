@@ -437,3 +437,13 @@ build-time jars (C5), with the justification given there.
 - A2's FIFO and symlink-loop tests now delete their temp folders (a leftover FIFO hung another
   crate's test).
 - One clippy lint in a new audit test.
+
+## After the release (2026-12-12)
+
+- **Google Play Protect blocked the released APK as "Harmful app".** Cause, found with test builds
+  that differ in one thing: `REQUEST_INSTALL_PACKAGES`. It was not the signing key, R8, the build
+  type or the package name; M15.1 was blocked too. The audit had listed the permission as OK (it is
+  not a vulnerability) and earlier versions were installed through adb, so the warning was never
+  seen. The Install button, `ApkInstaller`, `InstallResultReceiver` and the permission were removed
+  (question 107a; `docs/export.md` §13.4).
+- The release key was replaced the same day; updates are signed with the new key.

@@ -117,8 +117,6 @@ class ExportRunner(private val app: EditorApplication) {
         }
         this.format = format
         _state.value = ExportState.Running(projectId, ExportStep.Saving, format = format)
-        // A new APK may have the old one's path: its install status starts fresh.
-        ApkInstaller.reset()
         job = app.appScope.launch {
             _state.value = try {
                 export(projectId, format, abis, keyId, passwords).withFormat(format)

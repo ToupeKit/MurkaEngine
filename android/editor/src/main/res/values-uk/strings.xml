@@ -749,11 +749,11 @@
     <string name="export_cert">Сертифікат SHA-256: %1$s</string>
     <string name="export_warnings">Попередження</string>
     <string name="export_warning_no_icon">Гра не має значка, тому буде показано стандартний значок MurkaEngine: виберіть свій у розділі Налаштування проєкту → Значок гри.</string>
-    <string name="export_install">Встановити</string>
+    <string name="export_ready_hint">Щоб установити гру, натисніть «Зберегти в…» і відкрийте збережений файл у застосунку «Файли».</string>
     <string name="export_save">Зберегти в…</string>
     <string name="export_share">Поділитися</string>
     <string name="export_share_title">Поділитися APK</string>
-    <string name="export_saved">APK збережено</string>
+    <string name="export_saved">APK збережено. Щоб установити гру, відкрийте цей файл у застосунку «Файли».</string>
     <string name="export_save_failed">Не вдалося зберегти APK: %1$s</string>
     <string name="export_failed_title">Не вдалося зібрати APK</string>
     <string name="export_cancelled">Експорт скасовано</string>
@@ -773,21 +773,6 @@
     <string name="export_aab_save_failed">Не вдалося зберегти AAB: %1$s</string>
     <string name="export_aab_failed_title">Не вдалося зібрати AAB</string>
     <string name="export_warning_no_64_bit">В AAB немає рушія arm64-v8a, а Google Play не приймає застосунки без 64-бітного коду: експортуйте знову з arm64-v8a або «Обидва».</string>
-
-    <!-- Installing an exported game -->
-    <string name="install_permission_title">Дозвольте встановлювати ігри</string>
-    <string name="install_permission_text">Щоб встановити гру, дозвольте MurkaEngine встановлювати застосунки (Налаштування → Встановлення невідомих застосунків). Це потрібно зробити лише раз; потім поверніться й знову натисніть «Встановити».</string>
-    <string name="install_permission_open">Відкрити налаштування</string>
-    <string name="install_installing">Встановлення…</string>
-    <string name="install_done">Встановлено. Гра з\'явилася в списку застосунків.</string>
-    <string name="install_conflict">Гру з цим пакетом уже встановлено з іншим ключем: спершу видаліть її (її збереження буде втрачено) або експортуйте з тим самим ключем.</string>
-    <string name="install_downgrade">Уже встановлено новішу версію цієї гри: збільште код версії в налаштуваннях проєкту або спершу видаліть гру.</string>
-    <string name="install_incompatible">Цей телефон не може запустити цей APK: експортуйте його для arm64-v8a або «Обидва».</string>
-    <string name="install_storage">На телефоні недостатньо місця, щоб встановити гру.</string>
-    <string name="install_cancelled">Встановлення скасовано.</string>
-    <string name="install_blocked">Телефон заблокував встановлення (політика пристрою або перевірка безпеки).</string>
-    <string name="install_invalid">APK пошкоджений; експортуйте його знову.</string>
-    <string name="install_other">Не вдалося встановити: %1$s</string>
 
     <!-- Project zip import -->
     <string name="zip_import_menu">Імпорт проєкту (.zip)</string>

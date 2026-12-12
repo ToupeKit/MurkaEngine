@@ -727,11 +727,11 @@
     <string name="export_cert">Certificate SHA-256: %1$s</string>
     <string name="export_warnings">Warnings</string>
     <string name="export_warning_no_icon">The game has no icon, so it shows MurkaEngine\'s placeholder: choose one in Project settings → Game icon.</string>
-    <string name="export_install">Install</string>
+    <string name="export_ready_hint">To install the game, tap Save to… and open the saved file in the Files app.</string>
     <string name="export_save">Save to…</string>
     <string name="export_share">Share</string>
     <string name="export_share_title">Share the APK</string>
-    <string name="export_saved">The APK was saved</string>
+    <string name="export_saved">The APK was saved. To install the game, open the file in the Files app.</string>
     <string name="export_save_failed">The APK could not be saved: %1$s</string>
     <string name="export_failed_title">The APK could not be built</string>
     <string name="export_cancelled">The export was cancelled</string>
@@ -749,21 +749,6 @@
     <string name="export_aab_save_failed">The app bundle could not be saved: %1$s</string>
     <string name="export_aab_failed_title">The AAB could not be built</string>
     <string name="export_warning_no_64_bit">The bundle has no arm64-v8a engine, and Google Play refuses apps without 64-bit code: export again with arm64-v8a or Both.</string>
-
-    <!-- Installing an exported game -->
-    <string name="install_permission_title">Allow installing games</string>
-    <string name="install_permission_text">To install your game, allow MurkaEngine to install apps (Settings → Install unknown apps). This is needed only once; then come back and tap Install again.</string>
-    <string name="install_permission_open">Open settings</string>
-    <string name="install_installing">Installing…</string>
-    <string name="install_done">Installed. The game is in your app list.</string>
-    <string name="install_conflict">A game with this package is installed with a different key: uninstall it first (its saves are lost), or export with the same key.</string>
-    <string name="install_downgrade">A newer version of this game is installed: raise the version code in the project settings, or uninstall the game first.</string>
-    <string name="install_incompatible">This phone cannot run this APK: export it for arm64-v8a or Both.</string>
-    <string name="install_storage">Not enough space on the phone to install the game.</string>
-    <string name="install_cancelled">The installation was cancelled.</string>
-    <string name="install_blocked">The phone blocked the installation (a device policy or a security check).</string>
-    <string name="install_invalid">The APK is damaged; export it again.</string>
-    <string name="install_other">The installation failed: %1$s</string>
 
     <!-- Project zip import -->
     <string name="zip_import_menu">Import project (.zip)</string>

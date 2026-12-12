@@ -725,7 +725,7 @@ immediately.
 | **Language** | **English**, **Русский**, **Українська**. Changes the editor screens and the engine's error messages. |
 | **Color** | **Wallpaper colors** (Android 12 or newer), **Purple**, **Blue**, **Green**, **Red**, **Orange**, **Yellow**, **Gray**. The color theme of the editor. |
 | **Theme** | **System**, **Light**, **Dark**, **Black**. |
-| **App icon** | **Saturn**, **Kitten**, **Volumetric**. The launcher may refresh, and the home screen shortcut may disappear (add it again from the app list). |
+| **App icon** | **Saturn with stars**, **Saturn**, **Kitten**, **Volumetric**. The launcher may refresh, and the home screen shortcut may disappear (add it again from the app list). |
 | **Code editor** → **Auto-indent** | Off by default. On: the line after `if`, `func`, `for` ... is indented. Off: Enter starts the new line at the left edge. |
 
 ### 4.15 Project zip: export and import
@@ -757,12 +757,13 @@ installed directly.
 5. Tap **Export APK**. If your key has a password, the editor asks for it (once per session).
 6. The editor saves changed files, checks the scripts and builds the APK. If a script has an error,
    the export stops and lists the problems. Tap one to open its file. Fix it and try again.
-7. When the APK is ready, you can choose **Install**, **Save to…** or **Share**.
+7. When the APK is ready, you can choose **Save to…** or **Share**.
 
-To **Install**, Android may ask you to allow MurkaEngine to install apps (**Install unknown apps**).
-This is needed only once.
+**Install the game on your phone:** tap **Save to…**, choose a folder (for example Downloads), then
+open the saved file in the **Files** app of your phone and tap **Install**. Android may ask you to
+allow the Files app to install apps (**Install unknown apps**). This is needed only once.
 
-Possible install problems:
+Possible install problems (Android describes them in its own words):
 
 - **A game with this package is installed with a different key**: uninstall the old game first
   (its saves are lost), or export with the same key as before.

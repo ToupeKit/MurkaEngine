@@ -25,12 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -39,7 +36,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,17 +49,13 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kbs.murkaengine.editor.EditorApplication
 import com.kbs.murkaengine.editor.R
 import com.kbs.murkaengine.editor.engine.Diagnostic
-import com.kbs.murkaengine.editor.export.ApkInstaller
 import com.kbs.murkaengine.editor.export.ApkResult
 import com.kbs.murkaengine.editor.export.ExportError
 import com.kbs.murkaengine.editor.export.ExportFormat
 import com.kbs.murkaengine.editor.export.ExportWarning
-import com.kbs.murkaengine.editor.export.InstallFailure
-import com.kbs.murkaengine.editor.export.InstallStatus
 import com.kbs.murkaengine.editor.export.KeyRegistry
 import com.kbs.murkaengine.editor.export.WarningText
 import com.kbs.murkaengine.editor.project.PackageName
@@ -98,24 +90,18 @@ private fun ResultSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.
 
 /**
  * The finished APK (docs/export.md §13.3 step 5, §13.4): name, version and size, warnings,
- * then Install (PackageInstaller session), Save to… (system "Save as") and Share
- * (FileProvider). Nothing is saved anywhere by itself (question 73a). An app bundle (E9) gets
- * Save to… and Share only: Android cannot install an .aab, it goes to Google Play.
+ * then Save to… (system "Save as") and Share (FileProvider). Nothing is saved anywhere by
+ * itself (question 73a). The editor does not install games itself (question 107a): Google Play
+ * Protect blocks it as harmful when it holds REQUEST_INSTALL_PACKAGES; a hint tells the user to
+ * open the saved APK in the Files app.
  */
 @Composable
 fun ExportDoneSheet(app: EditorApplication, result: ApkResult, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    // System screens (the install confirmation, settings, share) are started from the
-    // activity, not from the sheet's own window.
+    // The share screen is started from the activity, not from the sheet's own window.
     val activity = LocalActivity.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    // The APK and its status are one state value, read on every composition: the sheet
-    // recomposes on every change of the install (a status read only when the path matched
-    // once kept the sheet on Idle, with no spinner and no confirmation).
-    val installState by ApkInstaller.state.collectAsStateWithLifecycle()
-    val install = installState.statusOf(result.file.path)
-    var askPermission by rememberSaveable { mutableStateOf(false) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun startScreen(intent: Intent) {
@@ -123,20 +109,6 @@ fun ExportDoneSheet(app: EditorApplication, result: ApkResult, onDismiss: () -> 
             activity.startActivity(intent)
         } else {
             context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
-    }
-
-    // The system's confirmation screen is started by the visible activity (never from the
-    // status receiver: that would be a background activity start).
-    LaunchedEffect(install) {
-        val s = install as? InstallStatus.NeedsUser ?: return@LaunchedEffect
-        try {
-            startScreen(s.intent)
-            ApkInstaller.userActionStarted()
-        } catch (e: ActivityNotFoundException) {
-            ApkInstaller.userActionFailed(e.message ?: e.javaClass.simpleName)
-        } catch (e: SecurityException) {
-            ApkInstaller.userActionFailed(e.message ?: e.javaClass.simpleName)
         }
     }
 
@@ -173,14 +145,6 @@ fun ExportDoneSheet(app: EditorApplication, result: ApkResult, onDismiss: () -> 
         }
     }
 
-    fun install() {
-        if (!ApkInstaller.canInstall(context)) {
-            askPermission = true
-            return
-        }
-        app.appScope.launch { ApkInstaller.install(app, result.file, result.packageName) }
-    }
-
     ResultSheet(onDismiss) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.CheckCircle, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
@@ -200,37 +164,21 @@ fun ExportDoneSheet(app: EditorApplication, result: ApkResult, onDismiss: () -> 
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (aab) {
-            Text(
-                stringResource(R.string.export_aab_ready_hint),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
+        Text(
+            stringResource(if (aab) R.string.export_aab_ready_hint else R.string.export_ready_hint),
+            style = MaterialTheme.typography.bodyMedium,
+        )
         if (result.warnings.isNotEmpty()) {
             Text(stringResource(R.string.export_warnings), style = MaterialTheme.typography.titleSmall)
             result.warnings.forEach { Text("• ${warningText(it, result.packageName)}", style = MaterialTheme.typography.bodyMedium) }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Confirming keeps Install enabled: the confirmation may close without an answer.
-            val installing = install is InstallStatus.Installing || install is InstallStatus.NeedsUser
-            if (result.format.installable) {
-                Button(onClick = ::install, enabled = !installing, shapes = ButtonDefaults.shapes()) {
-                    Icon(icon(R.drawable.ic_phone_android), null, Modifier.size(18.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text(stringResource(R.string.export_install))
-                }
-                FilledTonalButton(onClick = { saveLauncher.launch(result.file.name) }, shapes = ButtonDefaults.shapes()) {
-                    Icon(icon(R.drawable.ic_download), null, Modifier.size(18.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text(stringResource(R.string.export_save))
-                }
-            } else {
-                // Save to… is the main action of a bundle (it is uploaded from a computer or Files).
-                Button(onClick = { saveLauncher.launch(result.file.name) }, shapes = ButtonDefaults.shapes()) {
-                    Icon(icon(R.drawable.ic_download), null, Modifier.size(18.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text(stringResource(R.string.export_save))
-                }
+            // The main action of both formats: a game is installed from the saved file (Files app),
+            // a bundle is uploaded from it.
+            Button(onClick = { saveLauncher.launch(result.file.name) }, shapes = ButtonDefaults.shapes()) {
+                Icon(icon(R.drawable.ic_download), null, Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.export_save))
             }
             OutlinedButton(onClick = ::share, shapes = ButtonDefaults.shapes()) {
                 Icon(Icons.Filled.Share, null, Modifier.size(18.dp))
@@ -238,29 +186,9 @@ fun ExportDoneSheet(app: EditorApplication, result: ApkResult, onDismiss: () -> 
                 Text(stringResource(R.string.export_share))
             }
         }
-        if (result.format.installable) InstallStatusLine(install)
         message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 
-    if (askPermission) {
-        AlertDialog(
-            onDismissRequest = { askPermission = false },
-            icon = { Icon(icon(R.drawable.ic_phone_android), null) },
-            title = { Text(stringResource(R.string.install_permission_title)) },
-            text = { Text(stringResource(R.string.install_permission_text)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    askPermission = false
-                    try {
-                        startScreen(ApkInstaller.permissionIntent(context))
-                    } catch (_: ActivityNotFoundException) {
-                        message = resources.getString(R.string.error_no_app_for_link)
-                    }
-                }) { Text(stringResource(R.string.install_permission_open)) }
-            },
-            dismissButton = { TextButton(onClick = { askPermission = false }) { Text(stringResource(R.string.action_cancel)) } },
-        )
-    }
 }
 
 /** The editor's wording of an export warning (the engine's texts are the CLI's). */
@@ -274,32 +202,6 @@ private fun warningText(warning: ExportWarning, packageName: String): String {
         is WarningText.JavaKeyword -> stringResource(R.string.package_warning_keyword, shown, t.word, PackageName.EXAMPLE)
         WarningText.Uppercase -> stringResource(R.string.package_warning_uppercase, shown)
         is WarningText.Plain -> t.text
-    }
-}
-
-@Composable
-private fun InstallStatusLine(status: InstallStatus) {
-    when (status) {
-        InstallStatus.Idle -> Unit
-        InstallStatus.Installing, is InstallStatus.NeedsUser, InstallStatus.Confirming -> Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            Spacer(Modifier.size(12.dp))
-            Text(stringResource(R.string.install_installing))
-        }
-        InstallStatus.Installed -> Text(stringResource(R.string.install_done), color = MaterialTheme.colorScheme.primary)
-        is InstallStatus.Failed -> Text(
-            when (status.failure) {
-                InstallFailure.SignatureConflict -> stringResource(R.string.install_conflict)
-                InstallFailure.Downgrade -> stringResource(R.string.install_downgrade)
-                InstallFailure.Incompatible -> stringResource(R.string.install_incompatible)
-                InstallFailure.Storage -> stringResource(R.string.install_storage)
-                InstallFailure.Cancelled -> stringResource(R.string.install_cancelled)
-                InstallFailure.Blocked -> stringResource(R.string.install_blocked)
-                InstallFailure.Invalid -> stringResource(R.string.install_invalid)
-                InstallFailure.Other -> stringResource(R.string.install_other, status.systemMessage)
-            },
-            color = MaterialTheme.colorScheme.error,
-        )
     }
 }
 

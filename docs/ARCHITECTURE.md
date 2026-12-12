@@ -1188,9 +1188,10 @@ an editor asset copied to `cacheDir/template/`; `libmurka.so` for each ABI is re
 editor's own installed APK, so **the template and the editor must be built from the same
 source**. `ExportRunner` (app scope) saves, checks scripts, prepares the key (default key
 `noBackupFilesDir/keys/default.p12`, own keys listed in `keys.json` there, passwords in memory
-only), exports into `cacheDir/export/<project id>/`, and the result sheet installs the APK with
-a `PackageInstaller` session (`REQUEST_INSTALL_PACKAGES`), saves it via `ACTION_CREATE_DOCUMENT`
-or shares it through the editor's `FileProvider` (`com.kbs.murkaengine.files`). Project `.zip`
+only), exports into `cacheDir/export/<project id>/`, and the result sheet saves the APK via
+`ACTION_CREATE_DOCUMENT` or shares it through the editor's `FileProvider` (`com.kbs.murkaengine.files`). The
+editor does not install games: with `REQUEST_INSTALL_PACKAGES` Google Play Protect blocks it as
+harmful (`docs/export.md` §13.4). Project `.zip`
 export/import is Kotlin (`export/ProjectZip.kt`). Details and deviations: `docs/export.md`
 §21.1.
 

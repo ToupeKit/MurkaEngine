@@ -18,7 +18,7 @@ the editor.
 | X3 | Native libraries | Taken **from the editor's own installed APK** (`lib/<abi>/libmurka.so`): the editor already ships the very same `libmurka.so` for both ABIs. No second copy in the editor; the exported game runs exactly the engine the user tested with. |
 | X4 | Signing | v2 + v3 (minSdk 26 needs no v1). RSA keys only in v1 of the feature (what Android Studio and `keytool` make by default). |
 | X5 | Keys | The user's own key (PKCS#12 `.p12`/`.pfx`, `.jks`, `.keystore` in PKCS#12 or JKS format), imported into the editor's private storage, or a **default key** made on the phone at the first export ("for testing"). Keys can be **created on the phone** (PKCS#12). Passwords are never written to disk. |
-| X6 | Output | The APK is built in the editor's cache, then the result sheet offers **Install / Save to… / Share** (question 71, 73). |
+| X6 | Output | The APK is built in the editor's cache, then the result sheet offers **Save to… / Share** (question 73; Install removed by 107a, §13.4). |
 | X7 | AAB | Feasible on the device with a prebuilt "AAB kit" and a JAR (v1) signer; proposed as a **separate step after APK works** (question 70). |
 | X8 | Project zip | Export/import in Kotlin (`java.util.zip`), with zip-slip and size protection. |
 | X9 | License notices | `assets/engine/NOTICES.txt` + `assets/engine/fonts/OFL.txt` in every exported game; a `check.sh` step proves every Rust crate in `libmurka.so` is listed. |
@@ -499,12 +499,11 @@ keystoreCreate(path: String, password: CharArray, alias: String, name: String, d
 | `export/ExportRunner.kt` | saves files, syncs the run mirror (`WorkspaceSession.rustProjectDir()`), runs `checkProject`, copies the template asset to `cacheDir/template/player-template.apk` (again when the editor is updated), builds the request, calls JNI, polls progress, cancels |
 | `export/KeyRegistry.kt` | `keys.json`, import/copy/delete, default key creation |
 | `export/PasswordCache.kt` | in-memory passwords per key id (CharArray, wiped on clear) |
-| `export/ApkInstaller.kt` | `PackageInstaller` session install, status receiver, user-action intent, error texts |
 | `export/ProjectZip.kt` | project zip export/import (§14) |
 | `settings/AppSettings.kt` | + last ABI choice (global), chosen key per project |
 | `ui/export/ExportApkDialog.kt` | the mockup dialog (§13.3) |
 | `ui/export/KeySheet.kt`, `CreateKeyDialog.kt`, `PasswordDialog.kt` | key choice, creation, passwords |
-| `ui/export/ExportProgressSheet.kt`, `ExportResultSheet.kt` | progress with Cancel; result with Install / Save to… / Share |
+| `ui/export/ExportProgressSheet.kt`, `ExportResultSheet.kt` | progress with Cancel; result with Save to… / Share |
 | `ui/projects/ProjectSettingsScreen.kt` | the Export section: Build APK, Export project (.zip) (Build AAB comes with E9) |
 | `ui/projects/ProjectListScreen.kt` | "Import project (.zip)" (top bar and empty list), "Export as .zip" in the card menu |
 | `ui/projects/ProjectZipUi.kt` | zip export launcher, `ImportProjectDialog` |
@@ -533,20 +532,16 @@ keystoreCreate(path: String, password: CharArray, alias: String, name: String, d
    engine", "Signing". Script errors stop here and list the problems (tap = open the file at the
    line, like the console).
 5. **Result sheet**: "Cat Runner 1.0.0 is ready (6.1 MB)", warnings (e.g. `com.example`), and
-   **Install** / **Save to…** / **Share** (question 71, 73).
+   **Save to…** / **Share** (question 73; Install was removed, §13.4).
 
-### 13.4 Install, save, share
+### 13.4 Save, share (and why there is no Install)
 
-- **Install**: `PackageInstaller` session (Google's recommended API; `ACTION_INSTALL_PACKAGE` is
-  deprecated). Needs `<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>`
-  in the editor manifest ("Apps targeting APIs greater than 25 must hold this permission",
-  developer.android.com `Manifest.permission`). If `packageManager.canRequestPackageInstalls()`
-  is false, a dialog explains and opens `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` for
-  MurkaEngine. Results are turned into plain messages: signature conflict ("A game with this
-  package is installed with a different key: uninstall it first (its saves are lost), or export
-  with the same key"), incompatible ABI, not enough space, cancelled.
-  Google Play restricts this permission to some app categories; the editor is distributed
-  outside Play for now, so it is fine (android-expert re-checks before any Play release).
+- **No Install button** (question 107a, 2026-12-12; it replaces 71a). The editor must not hold
+  `REQUEST_INSTALL_PACKAGES`: Google Play Protect blocked the 1.0 APK as "Harmful app". Builds that
+  differ in one thing were tried on the user's phone: another signing key, R8 off, names not
+  obfuscated, a debug build, another package name and the old M15.1 were all blocked; the build
+  without this permission was not. `ApkInstaller` and `InstallResultReceiver` were removed. The
+  result sheet tells the user to save the APK and open it in the Files app.
 - **Save to…**: `ACTION_CREATE_DOCUMENT`, MIME `application/vnd.android.package-archive`, the
   suggested name `<name>-<version>.apk` from Rust's `apk_file_name`.
 - **Share**: `ACTION_SEND` through the editor's `FileProvider` (`androidx.core`, already in the
@@ -838,7 +833,7 @@ Built as designed, with these differences and details:
   A failed export with `wrongPassword` / `keyPasswordNeeded` offers "Try again", which asks the
   password again (with the key password field for JKS keys that have their own).
   Script errors open a problem list; a tap opens the file at the line in the workspace.
-- **Install (E7).** `ApkInstaller`: `PackageInstaller` session (`MODE_FULL_INSTALL`,
+- **Install (E7; removed on 2026-12-12, §13.4).** `ApkInstaller`: `PackageInstaller` session (`MODE_FULL_INSTALL`,
   `openWrite("base.apk")`, `fsync`, commit with the IntentSender of a **mutable explicit**
   `PendingIntent` to the non-exported `InstallResultReceiver`: since target SDK 35 an immutable
   one makes `commit` throw, and Android 14 forbids mutable implicit ones).
@@ -953,6 +948,7 @@ User answer 70a: APK first, then AAB inside M15. Built as §16 planned, with the
 ### 22.1 User answers (2026-12-05)
 
 - **70a:** APK first (E1–E8); AAB as step E9 inside M15 right after the APK works.
-- **71a:** "Install" button; the editor asks once for "Install unknown apps".
+- **71a:** "Install" button; the editor asks once for "Install unknown apps". **Replaced on
+  2026-12-12 by 107a:** no Install button, because Play Protect blocks the editor with it (§13.4).
 - **72a:** the picture fills the whole adaptive icon; round masks cut its corners.
 - **73a:** a result window with Install / Save to… / Share; nothing is saved automatically.
