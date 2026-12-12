@@ -23,6 +23,13 @@ Two versions in three languages: **full** (everything explained in detail, for b
 | 🇷🇺 Русский | [Полное руководство](docs/manual/ru/full.md) | [Краткое руководство](docs/manual/ru/compact.md) |
 | 🇺🇦 Українська | [Повний посібник](docs/manual/uk/full.md) | [Стислий посібник](docs/manual/uk/compact.md) |
 
+## Commit history note
+
+On 2026-12-12, before the repository was made public, the author and committer email of every
+commit was replaced with the GitHub no-reply address
+(`208387772+ToupeKit@users.noreply.github.com`). Nothing else changed: the files, messages, names,
+dates and order of all commits are the same as before; only the commit hashes are new.
+
 ## License
 
 GPLv3 with additional terms (see [`LICENSE`](LICENSE) and
