@@ -1258,12 +1258,19 @@ const CASES: &[(&str, &str)] = &[
         "OK ",
     ),
     (
-        "func wait(n) end\nwait 2 then",
-        "CE missing parentheses: write wait(2) to call 'wait' with a value",
+        "func wait(n) end\nwait 2 then\n    print(1)\nend",
+        "CE wait 2 then: a call does not start a block; write the lines that come after it below it",
     ),
+    // `x 3` is a call without parentheses (docs/m16.md §1); a dynamic variable is found
+    // to be a value only at run time.
     (
         "x = 5\nx 3",
-        "CE missing parentheses: write x(3) to call 'x' with a value",
+        "RE 'x' is a value, not an action: to change it write x = 3 (out )",
+    ),
+    ("x = 5\nx(3)", "RE cannot call int (out )"),
+    (
+        "var x: int = 5\nx 3",
+        "CE 'x' is a value, not an action: to change it write x = 3",
     ),
     ("l = [3]\nl.pop\nprint(l)", "OK []|"),
     (

@@ -1906,9 +1906,96 @@ docs.touch.y.summary = y of the first finger (world coordinates)
 # type (function)
 docs.type.summary = the type name: "int", "string", "list", ...
 
+# shapeWord.auto (constant)
+docs.shapeWord.auto.summary = the picture's outline (a rectangle without a picture, a circle for circles)
+docs.shapeWord.auto.note1 = the same as "auto" in quotes; without quotes only after body.shape =
+
+# shapeWord.box (constant)
+docs.shapeWord.box.summary = a rectangle of the object's size
+docs.shapeWord.box.note1 = the same as "box" in quotes; without quotes only after body.shape =
+
+# shapeWord.circle (constant)
+docs.shapeWord.circle.summary = a circle that fits the object
+docs.shapeWord.circle.note1 = the same as "circle" in quotes; without quotes only after body.shape =
+
+# shapeWord.texture (constant)
+docs.shapeWord.texture.summary = always the picture's outline
+docs.shapeWord.texture.note1 = in a class body too: body.shape = texture is the outline, not the texture property
+
+# shapeWord.collision (constant)
+docs.shapeWord.collision.summary = the shapes of obj.collision = load.collision(path)
+docs.shapeWord.collision.note1 = the same as "collision" in quotes; without quotes only after body.shape =
+
 # vertical (constant)
 docs.vertical.summary = a scroll that moves up and down (the default)
 docs.vertical.note1 = the same as "vertical" in quotes
 
 # wait (function)
 docs.wait.summary = pauses this code; the game goes on meanwhile
+docs.wait.note1 = on a line of its own also without parentheses: wait 2, wait 500 ms (ms, s, m, h)
+
+# every (block, docs/m16.md §5)
+docs.every.summary = runs the lines inside again and again, once every time of game time
+docs.every.note1 = units: ms, s, m, h; no unit means seconds; break inside stops it
+docs.every.note2 = write it at the top level of a file, in a class body or in ready()
+
+# ---- Groups (docs/m16.md §6).
+
+# create.Group (function)
+docs.create.cap_group.summary = a group of objects: change them all with one line
+docs.create.cap_group.note1 = objects by name (in quotes or bare) or the objects themselves; a name also takes objects made later
+docs.create.cap_group.note2 = Menu.visible = false, Menu.alpha.smooth = 0, 0.5 and Menu.x += 300 change every object of the group
+docs.create.cap_group.note3 = pressed("Menu") runs when any object of the group is pressed
+docs.create.cap_group.note4 = when an object has the same name, write group.Menu for the group
+
+# create.group (function)
+docs.create.group.summary = a group of objects (create.group works too)
+
+# find.group (function)
+docs.find.group.summary = the group with this name, or nil
+
+# destroy.group (function)
+docs.destroy.group.summary = every object of the group, and the group
+docs.destroy.group.note1 = to keep the objects and only end the group: Menu.objects = nil
+
+# group (module)
+docs.group.summary = groups by name; write group.Menu when an object is also named Menu
+
+# Group.visible (property)
+docs.cap_group.visible.summary = shows or hides every object of the group
+docs.cap_group.visible.note1 = reading gives the first object's value
+
+# Group.alpha (property)
+docs.cap_group.alpha.summary = the alpha of every object of the group (0 to 100)
+
+# Group.color (property)
+docs.cap_group.color.summary = the color of every object of the group
+
+# Group.x (property)
+docs.cap_group.x.summary = moves the whole group: the first object gets x, the others keep their distance
+
+# Group.y (property)
+docs.cap_group.y.summary = moves the whole group up or down: the first object gets y
+
+# Group.xy (property)
+docs.cap_group.xy.summary = moves the whole group: the first object gets x, y
+
+# Group.objects (property)
+docs.cap_group.objects.summary = the objects of the group (a list to read); setting it replaces them
+docs.cap_group.objects.note1 = Menu.objects = nil empties the group; the objects stay
+docs.cap_group.objects.note2 = for what a group does not set (rotation, texture, jump), use a loop over objects
+
+# Group.count (property)
+docs.cap_group.count.summary = how many objects the group has now (read only)
+
+# Group.name (property)
+docs.cap_group.name.summary = the name of the group (read only)
+
+# Group.exists (property)
+docs.cap_group.exists.summary = true while the group exists (destroy.group and a new scene end it)
+
+# Group.add (method)
+docs.cap_group.add.summary = adds objects or names to the group
+
+# Group.remove (method)
+docs.cap_group.remove.summary = takes objects or names out of the group (the objects stay in the scene)

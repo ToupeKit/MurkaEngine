@@ -1,0 +1,5 @@
+# Case matters: Ёж and ёж are different names.
+var Ёж = 1
+var ёж = 2
+print(Ёж, ёж)
+# expect: 1 2

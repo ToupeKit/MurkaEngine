@@ -11,7 +11,9 @@ You never modify files. Use Bash only for read-only commands (`ls`, `find`, `gre
 
 ## How to work
 
-- Start from `CLAUDE.md` and `docs/ARCHITECTURE.md` to learn the layout, then search.
+- Start from `CLAUDE.md`, `HANDOFF.md` §3 ("Where things are") and `docs/ARCHITECTURE.md` to learn
+  the layout, then search. Design docs are behind the code in places: the code is the truth.
+- Never open or print secrets (keystores, `local.properties`, `~/.gradle/gradle.properties`).
 - Try several names and spellings (snake_case, CamelCase, MurkaPL keywords, Kotlin vs Rust names)
   before concluding something does not exist.
 - When asked *where new code should go*, point to the existing module that owns that responsibility

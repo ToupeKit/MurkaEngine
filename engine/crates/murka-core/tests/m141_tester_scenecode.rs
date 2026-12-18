@@ -205,7 +205,7 @@ fn crlf_and_missing_final_newline() {
     let no_nl = "create.Square(\"Cat\", 0, 0, 40, 40)\nCat.type = dynamic";
     let out = try_set(no_nl, "\"box\"").unwrap();
     still_valid(&out);
-    assert!(out.contains("Cat.body.shape = \"box\""), "{out}");
+    assert!(out.contains("Cat.body.shape = box"), "{out}");
     assert!(!out.contains("dynamicCat"), "glued lines: {out}");
     // object created on the last line without newline
     let last = "create.Square(\"Cat\", 0, 0, 40, 40)";

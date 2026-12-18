@@ -1544,13 +1544,24 @@ has a concrete demo or test.
 | M14 | **Visual scene editor** (redesigned, `docs/scene-editor.md`; user decision 31б: changes are written into the scene script's top-level `create.*` lines, not `.mscn`): `create.Picture`, scene-code reader/editor in Rust with verified minimal text edits, preview by `murka-render` in a `GLSurfaceView`, move/resize/rotate handles, grid and snapping, properties panel, add/copy/paste/delete/draw order, camera frame, undo/redo, scenes in the drawer. | Build the example game's scene entirely on the phone. |
 | M14.1 | **Collision editor** (`docs/collision-editor.md`; Rust part C1–C6 built): `.mcol` files, `load.collision`, `obj.collision`, `texture.flipX`/`collision.flipX`, `body.shape` `"auto"` = picture outline (62b), convex pieces, `murka collision`, JNI; then the Compose editor (C7) and scene-editor integration (C8). | A concave `.mcol` shape and a traced picture hold a ball (`tests/projects/collision`); the editor edits and traces on the phone. |
 | M15 | **Export** (design `docs/export.md`, phases E1–E9): crate `murka-export`, player template in editor assets, asset injection, manifest/icon patch, alignment (incl. 16 KB `.so`), v2/v3 signing, keystore management, license notices, project zip export/import, AAB (question 70). | An exported APK installs and runs on a device without the editor. **Version 1.** |
+| M15.1 | **Pre-release additions** (`docs/m15.1.md`): `function`, `find.objects`/`Enemy[i]`, lowercase kinds, shake, `Scroll`, `Joystick`, orientation "auto", editor and engine languages (en/ru/uk, `murka-i18n`). | Done; release 1.0. |
+
+After release 1.0 (the user's list of 2026-12-17, split by answer 109a):
+
+| # | Milestone | Done when |
+|---|-----------|-----------|
+| M16 | **Language** (designed, `docs/m16.md`, answers 110–115, questions 116–120): calls without parentheses as statements (`wait 2`, `jump 500`), bare `body.shape` words, Unicode (Cyrillic) names everywhere, event handlers without `func`, `every N unit do ... end` timers, groups (`create.Group`, `group.Name`, `find.group`, `destroy.group`). | Language suite and engine tests cover each part; examples run unchanged; editor highlights the new forms. |
+| M17 | **Graphics, physics, UI** (planned, not designed): curves with anti-aliasing (`draw.curve`, `create.curve`), automatic screen adaptation (anchors, project setting), particles (smoke, sparks, explosion, rain, snow; count), UI widgets (input field, slider, toggle), raycast, joints. | — |
+| M18 | **Fonts and AOT** (planned, not designed): replace `ttf-parser` with `skrifa` (`fontdue` depends on `ttf-parser`, so the rasterizer changes too; RUSTSEC-2026-0192), AOT build option in export (the dialog already shows "AOT (not available yet)"). | — |
+| M19 | **Local AI models** (planned, not designed): `llama.cpp` only, GGUF models from official or `bartowski` Hugging Face accounts, downloaded from the releases of a separate GitHub repository, nothing preinstalled; an own API key option. | — |
 
 The visual drag-and-drop scene viewport (the Rust renderer in a GL view inside the editor, with
 selection and move/rotate/scale handles), planned for right after v1, moved into M14.
 
 Later (unordered): keyframe property
-animation tracks, Unicode identifiers, syntax highlighting, hot reload, `.mbc` bytecode, physics
-interpolation, UI nodes (buttons, panels), particles, tilemaps, visual scripting.
+animation tracks, hot reload, `.mbc` bytecode, physics interpolation, tilemaps, visual scripting.
+(Unicode identifiers moved to M16; particles and UI widgets to M17; syntax highlighting exists
+since M13.2.)
 
 ---
 
@@ -1573,7 +1584,7 @@ follow them. Ids `D2`–`D17` are used for references from other sections and do
 | D5 | Truthiness | **Lua style**: only `nil` and `false` are false. | `murkapl.md` §3.1 |
 | D6 | Comments | **`#`** line comments. | `murkapl.md` §2.1 |
 | D7 | Block keywords | **`then`** after `if`/`elif` conditions and **`do`** after `while`/`for` headers are **required**. | `murkapl.md` §2.6, §7 |
-| D8 | Identifiers | **ASCII only in v0.1.** Unicode (e.g. Cyrillic) identifiers are planned; the lexer is designed so they can be enabled without breaking anything. | `murkapl.md` §2.2 |
+| D8 | Identifiers | **ASCII only in v0.1.** Unicode (e.g. Cyrillic) identifiers are planned; the lexer is designed so they can be enabled without breaking anything. **Superseded by answer 112a (2026-12-17):** Unicode names everywhere in M16 (`docs/m16.md` §3: `char::is_alphabetic`, no NFC, look-alike hints). | `murkapl.md` §2.2, `m16.md` §3 |
 | D9 | Uncaught script errors | **Exported games: log and continue. Editor runs: stop and show an error screen** (message, trace, back to editor). | §6.4, `murkapl.md` §12.2 |
 | D10 | Script timeout | **5 s in editor runs** (also desktop `murka run`), **disabled in exported games**. | §6.4, `murkapl.md` §21.6 |
 | D11 | Project storage on Android | The user **chooses per project**: app-internal storage or a user-visible shared folder (SAF). Zip **import and export exist for both**. | §11.4 |

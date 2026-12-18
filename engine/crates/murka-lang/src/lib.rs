@@ -42,6 +42,7 @@ pub mod docs;
 pub mod heap;
 pub mod io;
 pub mod lexer;
+pub mod lookalike;
 pub mod map;
 mod methods;
 pub mod ops;
@@ -65,7 +66,7 @@ pub use io::{
     BufferSink, InputSource, LineInput, MemoryLoader, OutputSink, SourceLoader, StdinInput,
     StdoutSink,
 };
-pub use parser::{parse, parse_with_aliases};
+pub use parser::{ParseOptions, parse, parse_with_options};
 pub use project::ProjectIndex;
 pub use resolver::{
     Arity, CallbackParams, CompileEnv, GlobalInfo, HandlerEvent, HostInfo, LiteralArgCheck,

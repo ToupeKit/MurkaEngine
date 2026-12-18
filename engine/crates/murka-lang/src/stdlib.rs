@@ -75,7 +75,18 @@ pub(crate) static DOCS: &[Doc] = &[
         "pauses this code; the game goes on meanwhile",
         "wait(2)",
     )
+    .notes(&["on a line of its own also without parentheses: wait 2, wait 500 ms (ms, s, m, h)"])
     .aliases(&["sleep", "delay"]),
+    Doc::function(
+        "every",
+        "every time unit do ... end",
+        "runs the lines inside again and again, once every time of game time",
+        "every 1 s do score += 1 end",
+    )
+    .notes(&[
+        "units: ms, s, m, h; no unit means seconds; break inside stops it",
+        "write it at the top level of a file, in a class body or in ready()",
+    ]),
 ];
 
 /// Common mistakes of beginners and of people who know another language (`True`, `null`,
@@ -582,6 +593,37 @@ fn wait<H>(vm: &mut Vm<H>, _: &mut H, args: &[Value]) -> Result<Value, RuntimeEr
         return Err(RuntimeError::new(t!(LangWaitInfinite)));
     }
     vm.suspend(WaitRequest { seconds })
+}
+
+/// The hidden native [`crate::compiler::WAIT_UNIT_NATIVE`]: `[value, unit word]` of `wait
+/// delay ms` → the value in seconds. A value that is not a number is a `wait` error with the
+/// usage (`wait nil ms`); `wait()` itself checks the seconds after that.
+pub(crate) fn wait_unit<H>(
+    vm: &mut Vm<H>,
+    _: &mut H,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let &[value, unit] = args else {
+        return Err(RuntimeError::new(
+            "internal error: a wait unit takes two values",
+        ));
+    };
+    let n = match value {
+        Value::Int(i) => i as f64,
+        Value::Float(f) => f,
+        other => {
+            let hints = vm.docs().hints("wait");
+            return Err(
+                RuntimeError::new(t!(LangWaitExpectsNumber, ty = vm.type_name(other)))
+                    .with_hints(hints),
+            );
+        }
+    };
+    let unit = vm
+        .as_str(unit)
+        .and_then(crate::ast::TimeUnit::from_word)
+        .unwrap_or(crate::ast::TimeUnit::S);
+    Ok(Value::Float(unit.to_seconds(n)))
 }
 
 #[cfg(test)]

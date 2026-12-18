@@ -96,7 +96,7 @@ scene.edit.objects_self = Scroll не может содержать сам се�
 scene.edit.objects_kind = '{name}' нельзя поместить в Scroll: в Scroll нельзя класть другой Scroll, Joystick или объект с физическим телом
 scene.edit.group_banner = Несколько объектов называются {name}. Строка вроде `{name}.alpha = 50` меняет только первый {name}, поэтому поворот, непрозрачность, цвет, видимость и физику этого объекта здесь задать нельзя
 scene.edit.group_hint_values = положение, размер и значения из его строки create действуют для каждого {name} (ещё {others})
-scene.edit.group_hint_tip = совет: для группы сделайте класс (его тело задаёт эти значения каждому объекту) или используйте Picture
+scene.edit.group_hint_tip = совет: для объектов с одним именем сделайте класс (его тело задаёт эти значения каждому объекту) или используйте Picture
 scene.edit.locked_name = '{name}' — не простое имя, поэтому {key} здесь задать нельзя
 scene.edit.locked_name_hint = переименуйте объект без пробелов, чтобы задавать это здесь
 scene.edit.locked_code = {key} у {name} задаётся в коде, строка {line}
@@ -152,7 +152,7 @@ scene.rename.syntax_error = в {file} синтаксическая ошибка 
 scene.rename.why_text = имя в виде текста
 scene.rename.why_fstring = f-строка с этим именем
 scene.rename.note_group_kept = Остальные объекты с именем {old} ({count}) сохранят имя, а код, который использует {old}, не изменится
-scene.rename.note_group_made = Объект с именем {new} уже есть; оба станут группой с именем {new}
+scene.rename.note_group_made = Объект с именем {new} уже есть; оба будут называться {new}
 scene.rename.name_is = В {file}, строка {line}, '{name}' — это {meaning}; выберите другое имя
 scene.rename.would_mean_object = В {file}, строка {line}, '{name}' стало бы означать объект; выберите другое имя
 

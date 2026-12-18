@@ -160,6 +160,10 @@ If the code has a mistake, the editor underlines it and the bar under the editor
   `fonts/`. If the name exists: **Keep both** or **Replace**.
 - Formats: pictures PNG, JPEG; sounds WAV, OGG, MP3; fonts TTF, OTF.
 - Paths in code start at the project folder: `"pictures/cat.png"`. Names are case-sensitive.
+- File, folder and scene names may use any language (`"картинки/кот.png"`, `"Уровень1"`). Not
+  allowed in new names: `/ \ : * ? " < > |`, a space or dot at the start or end.
+- A very old zip with DOS-encoded names cannot be imported: pack it again with 7-Zip or **Export
+  project (.zip)**.
 
 ### 4.5 Scenes
 
@@ -243,7 +247,12 @@ global coins = 0              # a global: every file sees it; it survives scene 
 a, b = 1, 2                   # several at once
 pos = 100, 200                # one name, several values: the list [100, 200]
 print(lives, speed, MAX, score, coins, a, b, pos)
+var скорость = 5              # names may use letters of any language
 ```
+
+- Names: letters of any language, digits, `_`; not starting with a digit. Keywords and engine
+  names stay English. Look-alike letters (Cyrillic `х` vs Latin `x`) give an error that names the
+  letter: type it again on the right keyboard.
 
 - Case matters. Blocks end with `end`. `if ... then`, `while ... do`, `for ... do`.
 - Variables are local by default (to the function, or to the file at the top level). `var` always
@@ -315,7 +324,17 @@ end
 for i, item in ["a", "b"] do print(i, item) end
 for key, value in {x: 1} do print(key, value) end
 for ch in "cat" do print(ch) end
+
+every 1 s do                    # repeats every second (ms, s, m, h; no unit = seconds)
+    hp += 1
+    if hp >= 20 then break end  # break stops the timer
+end
 ```
+
+- `every`: first run after the time; the lines after the block run at once. Only at the top level
+  (also inside `if`), in `ready()` and in a class body (a timer per object). Stops with the scene
+  or its object. `wait` works inside; `return` does not. At most 10 000 timers at once: a class-body
+  `every` that creates objects of its own class is an error (put it at the top level).
 
 ### 5.4 Functions
 
@@ -336,7 +355,13 @@ end
 
 reset                           # a call without arguments needs no ()
 print(add(2), add(2, 3), twice(4), triple(5))
+print "hi"                      # alone on a line: no () needed, also with values
 ```
+
+- A call that is a whole line may skip `()`: `wait 2`, `jump 500`, `move 5, 0`,
+  `Player.jump 500`. Inside an expression `()` is needed: `var n = random.int(1, 6)`.
+  `jump -5` = `jump(-5)`. `Кот.x 5` is an error: write `Кот.x = 5`. `wait 2 then` is an error:
+  write the next lines below `wait 2`.
 
 - Typed parameters: `func hurt(amount: int)`.
 - Functions can use and change variables of outer functions (closures).
@@ -401,6 +426,7 @@ print(utils.double(2), double(3))
 
 print("wait...")
 wait(1)                        # pauses this code; the game goes on
+wait 500 ms                    # without (): units ms, s, m, h
 print("done")
 
 try
@@ -416,7 +442,8 @@ end
   `import "lib/x" as y`. Names starting with `_` are private. Scene scripts cannot be imported.
 - Classes and globals need no import.
 - `wait` works in top-level code, `ready()`, handlers and `back()`; not in `update`,
-  `physicsUpdate`, `draw`, `input`. `wait` alone waits one frame.
+  `physicsUpdate`, `draw`, `input`. `wait` alone waits one frame. Units work only without `()`:
+  `wait 500 ms`, not `wait(500 ms)`.
 - `Error` has `message`, `value`, `trace`. `class MyError extends Error`.
 
 ### 5.7 Built-ins
@@ -425,7 +452,7 @@ end
 |----------|---|
 | `print(...)`, `str(v)`, `int(v)`, `float(v)`, `type(v)`, `len(v)` | basic functions |
 | `range(stop)`, `range(start, stop, step)` | number rows (end not included) |
-| `assert(cond, msg)`, `wait(s)`, `Error(msg)` | checks, waiting, errors |
+| `assert(cond, msg)`, `wait(s)` / `wait 2` / `wait 500 ms`, `Error(msg)` | checks, waiting, errors |
 | `RGB(r, g, b)`, `RGBA(r, g, b, a)` | colors |
 | `math.sqrt abs floor ceil round min max clamp lerp sin cos tan atan2`, `math.pi inf nan` | math (angles in radians) |
 | `random.int(a, b)`, `random.float()`, `random.choice(list)`, `random.seed(n)` | random |
@@ -442,7 +469,8 @@ Indexes start at 0; `-1` is the last item. `s.find` gives `nil` when not found.
 
 `and as break catch class const continue do elif else end extends false finally for from func
 function global if import in is nil not or return self super then throw true try var while`
-(reserved: `await enum export match signal yield`).
+(reserved: `await enum export match signal yield`). Not keywords (special only in their place):
+`every`, `ms s m h`, event names, shape words.
 
 ---
 
@@ -482,12 +510,15 @@ end
 
 - `Player.x` finds the object named `Player` in the current scene each time it runs.
 - `var w = create.Square(...)` keeps the object.
-- Names made at run time: `find.object(f"Enemy{i}")`.
+- Names made at run time: `find.object(f"Enemy{i}")`. Names may be in any language:
+  `create.Square("Кот", ...)`, then `Кот.x = 100`.
 - Several objects may share a name: `Enemy` = the oldest, `Enemy[1]` = the second,
   `Enemy[-1]` = the newest, `find.objects("Enemy")` = all; handlers react to each.
-- `obj.exists` is `false` after `destroy`.
+- `obj.exists` is `false` after `destroy`; a bare `Coin.exists` or `Menu.exists` is `false`
+  (no error) when nothing of that name is in the scene.
 - Newer objects are drawn on top; `fixed = true` objects are above all.
 - The name `"Camera"` is reserved for the camera.
+- To change all objects of one name at once, use a group (section 6.13).
 
 ```murka
 for i in range(3) do
@@ -562,22 +593,23 @@ create.Square("Button", 0, 0, 200, 100)
 create.Square("Left", -250, -500, 150, 150)
 create.Square("Hero", 0, -300, 80, 80)
 
-func pressed("Button")              # finger down on Button
+pressed("Button")                   # finger down on Button
     print("pressed at", event.touch.x, event.touch.y)
 end
 
-func hold("Left")                   # 60 times a second while held
+hold("Left")                        # 60 times a second while held
     Hero.move(-5, 0)
 end
 
-func released("Button")             # finger lifted or slid off
-    print("released")
-end
+released("Button") print("released") end    # finger lifted or slid off; one line
 
-func back()                         # the Android Back button
+back()                              # the Android Back button
     game.exit
 end
 ```
+
+`func` in front is optional: `func pressed("Button") ... end` is the same. A handler with a
+parameter needs it: `func collision(other)`. A group name works as the name: `pressed("Menu")`.
 
 | Handler | Meaning |
 |---------|---------|
@@ -594,9 +626,10 @@ by themselves.
 
 | Module | Members |
 |--------|---------|
-| `create` | `Square(name, x, y, w, h)`, `Circle(name, x, y, r)`, `Text(name, x, y, scale, color, text)`, `Picture(name, x, y, path [, w, h])`, `Scroll(name, x, y, w, h)`, `Joystick(name, x, y, w, h, radius)`, `Animation(name, pictures...)`, `class.Name(name, x, y, ...)`, `shape.Square/Circle(...)`; lowercase kinds work too (`create.square`) |
-| `destroy` | `object(nameOrObject)`, `shape("Square")`, `class("Enemy")`, `all()` |
-| `find` | `object(name)` (or `nil`), `objects(name)`, `objectAt(name, i)`, `class(name)` |
+| `create` | `Square(name, x, y, w, h)`, `Circle(name, x, y, r)`, `Text(name, x, y, scale, color, text)`, `Picture(name, x, y, path [, w, h])`, `Scroll(name, x, y, w, h)`, `Joystick(name, x, y, w, h, radius)`, `Animation(name, pictures...)`, `class.Name(name, x, y, ...)`, `shape.Square/Circle(...)`, `Group(name, objects...)`; lowercase kinds work too (`create.square`, `create.group`) |
+| `destroy` | `object(nameOrObject)`, `shape("Square")`, `class("Enemy")`, `group("Menu")` (its objects too), `all()` |
+| `find` | `object(name)` (or `nil`), `objects(name)`, `objectAt(name, i)`, `class(name)`, `group(name)` (or `nil`) |
+| `group` | `group.Menu`: the group, when an object has the same name |
 | `load` | `texture(path)`, `font(path)`, `audio(name, path)`, `collision(path)`, `data(key [, default])` |
 | `save` | `data(key, value)`, `delete(key)`, `all()` (saves all globals) |
 | `scene` | `switch(name)`, `reload()`, `preload(name)`, `unload(name)` |
@@ -710,7 +743,7 @@ end
 | `isGrounded`, `isTouching(...)` | touching checks |
 | `gravity`, `game.gravity` | percent |
 | `body.canRotate`, `body.friction` (0–200, 60), `body.bounce` (0–100, 0), `body.sensor`, `body.rounding` | body settings |
-| `body.shape` | `"auto"` (picture outline / box / circle), `"box"`, `"circle"`, `"texture"`, `"collision"`, `nil` |
+| `body.shape` | `auto` (picture outline / box / circle), `box`, `circle`, `texture`, `collision` (with or without quotes: `body.shape = box`), `nil` |
 | `collision` | `load.collision("collisions/x.mcol")`; `collision.flipX` |
 | `groundCheck.distance` (2), `groundCheck.angle` (45) | how `isGrounded` looks for ground |
 
@@ -803,6 +836,31 @@ end
 With **Auto** orientation, `screen.width`, `screen.height` and `screen.orientation` change when
 the phone turns. There is no callback.
 
+### 6.13 Groups
+
+```murka
+create.Square("PlayButton", 0, 0, 300, 100)
+create.Text("Title", 0, 300, 2, RGB(255, 255, 255), "My Game")
+create.Group("Menu", PlayButton, Title)    # names (bare or in quotes) or objects
+Menu.x += 300                              # every object moves 300 px right
+Menu.alpha.smooth = 0, 0.5                 # every object fades out
+create.Group("Coins", "Coin")              # every Coin, also ones made later
+
+pressed("Menu")                            # any object of the group
+    print(event.object.name)
+end
+```
+
+- A group sets `visible`, `alpha`, `color`, `x`, `y`, `xy` (and their `.smooth`) on every object.
+  `x`/`y` move all by the same amount; reading gives the first object's value. Other things: `for o
+  in Menu.objects do o.rotation = 45 end`.
+- `Menu.objects` (list; `= nil` empties it), `Menu.add(...)`, `Menu.remove(...)`, `Menu.count`,
+  `find.group("Menu")`, `destroy.group("Menu")` (destroys its objects too).
+- A group is not an object (not drawn) and ends with its scene. `=` on an empty group does
+  nothing; reading from it (also `Menu.x += 5`) is an error.
+- An object and a group with one name: the bare name is the object (warning); `group.Shop` is the
+  group.
+
 ---
 
 ## 7. Project files
@@ -871,7 +929,7 @@ template and engine libraries (see `murka --help`).
 
 Android 8.0+, arm64-v8a and armeabi-v7a. 60 physics steps per second. 32 sounds at once. Pictures
 PNG/JPEG up to 16384 px a side. Fonts TTF/OTF; no text wrapping; no Arabic, Indic scripts or color
-emoji. Script timeout 5 s in editor runs. 1000 nested calls. Names: Latin letters, digits, `_`.
+emoji. Script timeout 5 s in editor runs. 1000 nested calls. Names: letters of any language, digits, `_`.
 Collision files: 256 shapes, 1000 points per polygon. Signing keys: RSA 2048+. No 3D, no
 `draw.text`.
 
@@ -884,7 +942,13 @@ Collision files: 256 shapes, 1000 points per polygon. Signing keys: RSA 2048+. N
 | `expected 'then' ...` / `expected 'do' ...` | add `then` after `if` conditions, `do` after `while`/`for` |
 | `... has no matching 'end'` | add the missing `end` |
 | `undefined name 'X' (did you mean ...)` | fix the typo (case matters); math needs `math.` |
-| `missing parentheses: write wait(2)` | calls with values need `( )` |
+| `missing parentheses: inside an expression write wait(2)` | inside an expression calls need `( )`; without them only on a line of its own |
+| `wait 2 then: a call does not start a block` | write the next lines below `wait 2` |
+| `'Кот.x' is a value, not an action` | `Кот.x = 5` |
+| `... looks like the keyword 'then', but its letter 'е' is Cyrillic` / `... it looks like 'count'` | a look-alike letter: type it again on the English keyboard |
+| `every needs a time and do` / `unknown time unit` | `every 1 s do ... end`; units `ms s m h` |
+| `every can be written only at the top level ...` | move `every` to the top level or `ready()` |
+| `group 'Menu' has no objects` / `a group cannot set 'rotation'` | add objects first / use a loop over `Menu.objects` |
 | `this line does nothing` | use the value in an `if` or an assignment |
 | `only fields, constants, methods and property settings are allowed in a class body` | move code into `func ready()` |
 | `'type' is a built-in name ...` | write `self.type = ...` in methods |
@@ -953,6 +1017,10 @@ Not working as expected?
 - **Can I mix `.murka` and `.mpl`?** Yes.
 - **How do I make a button?** A shape, picture or text with `fixed = true` and
   `func pressed("Name") ... end`.
+- **Can names be in Russian or Ukrainian?** Yes: objects, variables, functions, classes, scenes
+  and files (`Кот.x = 100`).
+- **How do I change many objects at once?** `create.Group("Menu", A, B)`, then
+  `Menu.visible = false`.
 - **How do I make many enemies?** Create them in a loop with one name, then use
   `func collision("Player", "Enemy")`, `Enemy[i]` or `find.objects("Enemy")`.
 - **Why is my game faster on one phone?** Multiply speeds by `dt`, or move things in `hold` /

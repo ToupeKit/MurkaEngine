@@ -141,6 +141,47 @@ pub(crate) static DOCS: &[Doc] = &[
         "move it with Lift.move(dx, dy); it pushes dynamic objects and carries them",
     ])
     .aliases(&["Kinematic", "KINEMATIC"]),
+    // The shape words of `body.shape` (`docs/m16.md` §2): bare only after `body.shape =`.
+    Doc::constant(
+        "shapeWord.auto",
+        "obj.body.shape = auto",
+        "the picture's outline (a rectangle without a picture, a circle for circles)",
+        "Cat.body.shape = auto",
+    )
+    .notes(&["the same as \"auto\" in quotes; without quotes only after body.shape ="])
+    .aliases(&["Auto", "automatic", "default"]),
+    Doc::constant(
+        "shapeWord.box",
+        "obj.body.shape = box",
+        "a rectangle of the object's size",
+        "Cat.body.shape = box",
+    )
+    .notes(&["the same as \"box\" in quotes; without quotes only after body.shape ="])
+    .aliases(&["Box", "rect", "rectangle", "square"]),
+    Doc::constant(
+        "shapeWord.circle",
+        "obj.body.shape = circle",
+        "a circle that fits the object",
+        "Ball.body.shape = circle",
+    )
+    .notes(&["the same as \"circle\" in quotes; without quotes only after body.shape ="])
+    .aliases(&["Circle", "round", "ball"]),
+    Doc::constant(
+        "shapeWord.texture",
+        "obj.body.shape = texture",
+        "always the picture's outline",
+        "Cat.body.shape = texture",
+    )
+    .notes(&["in a class body too: body.shape = texture is the outline, not the texture property"])
+    .aliases(&["Texture", "outline", "picture"]),
+    Doc::constant(
+        "shapeWord.collision",
+        "obj.body.shape = collision",
+        "the shapes of obj.collision = load.collision(path)",
+        "Cat.body.shape = collision",
+    )
+    .notes(&["the same as \"collision\" in quotes; without quotes only after body.shape ="])
+    .aliases(&["Collision", "collider"]),
     Doc::constant(
         "vertical",
         "Shop.direction = vertical",
@@ -3217,5 +3258,120 @@ pub(crate) static DOCS: &[Doc] = &[
         "game.restart()",
         "the whole game starts again with game.restart; one scene with scene.reload",
         "game.restart",
+    ),
+    // ---- groups (docs/m16.md §6) -------------------------------------------------------
+    Doc::function(
+        "create.Group",
+        "create.Group(name, objects...)",
+        "a group of objects: change them all with one line",
+        "create.Group(\"Menu\", PlayButton, Score)",
+    ).notes(&[
+        "objects by name (in quotes or bare) or the objects themselves; a name also takes objects made later",
+        "Menu.visible = false, Menu.alpha.smooth = 0, 0.5 and Menu.x += 300 change every object of the group",
+        "pressed(\"Menu\") runs when any object of the group is pressed",
+        "when an object has the same name, write group.Menu for the group",
+    ]),
+    Doc::function(
+        "create.group",
+        "create.Group(name, objects...)",
+        "a group of objects (create.group works too)",
+        "create.group(\"Coins\", \"Coin\")",
+    ),
+    Doc::function(
+        "find.group",
+        "find.group(name)",
+        "the group with this name, or nil",
+        "var menu = find.group(\"Menu\")",
+    ),
+    Doc::function(
+        "destroy.group",
+        "destroy.group(name)",
+        "every object of the group, and the group",
+        "destroy.group(\"Menu\")",
+    ).notes(&[
+        "to keep the objects and only end the group: Menu.objects = nil",
+    ]),
+    Doc::module(
+        "group",
+        "groups by name; write group.Menu when an object is also named Menu",
+        "group.Menu.visible = false",
+        &["create.Group", "find.group", "destroy.group"],
+    ),
+    Doc::property(
+        "Group.visible",
+        "group.visible = true / false",
+        "shows or hides every object of the group",
+        "Menu.visible = false",
+    ).notes(&[
+        "reading gives the first object's value",
+    ]),
+    Doc::property(
+        "Group.alpha",
+        "group.alpha = percent",
+        "the alpha of every object of the group (0 to 100)",
+        "Menu.alpha.smooth = 0, 0.5",
+    ),
+    Doc::property(
+        "Group.color",
+        "group.color = color",
+        "the color of every object of the group",
+        "Menu.color = RGB(255, 0, 0)",
+    ),
+    Doc::property(
+        "Group.x",
+        "group.x = x",
+        "moves the whole group: the first object gets x, the others keep their distance",
+        "Menu.x += 300",
+    ),
+    Doc::property(
+        "Group.y",
+        "group.y = y",
+        "moves the whole group up or down: the first object gets y",
+        "Menu.y -= 100",
+    ),
+    Doc::property(
+        "Group.xy",
+        "group.xy = x, y",
+        "moves the whole group: the first object gets x, y",
+        "Menu.xy = 0, 0",
+    ),
+    Doc::property(
+        "Group.objects",
+        "group.objects = \"Name\", obj, ...",
+        "the objects of the group (a list to read); setting it replaces them",
+        "for o in Menu.objects do o.rotation = 45 end",
+    ).notes(&[
+        "Menu.objects = nil empties the group; the objects stay",
+        "for what a group does not set (rotation, texture, jump), use a loop over objects",
+    ]),
+    Doc::property(
+        "Group.count",
+        "group.count",
+        "how many objects the group has now (read only)",
+        "print(Menu.count)",
+    ),
+    Doc::property(
+        "Group.name",
+        "group.name",
+        "the name of the group (read only)",
+        "print(Menu.name)",
+    ),
+    Doc::property(
+        "Group.exists",
+        "group.exists",
+        "true while the group exists (destroy.group and a new scene end it)",
+        "if Menu.exists then Menu.visible = true end",
+    ),
+    Doc::method(
+        "Group.add",
+        "group.add(objects...)",
+        "adds objects or names to the group",
+        "Menu.add(Coin)",
+    ),
+    Doc::method(
+        "Group.remove",
+        "group.remove(objects...)",
+        "takes objects or names out of the group (the objects stay in the scene)",
+        "Menu.remove(Score)",
     ),
 ];

@@ -29,8 +29,13 @@ fn every_core_example_runs() {
     let mut failures = Vec::new();
     let mut count = 0;
     for d in vm.docs().all() {
-        if d.example.is_empty() || d.example.contains("input(") || d.name == "wait" {
-            // wait() needs a fiber (an engine callback or handler); see the murka-core test
+        if d.example.is_empty()
+            || d.example.contains("input(")
+            || d.name == "wait"
+            || d.name == "every"
+        {
+            // wait() needs a fiber (an engine callback or handler) and every the engine's
+            // timers; see the murka-core test
             continue;
         }
         let mut prelude = CORE_PRELUDE.to_owned();

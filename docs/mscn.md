@@ -262,6 +262,12 @@ comments belong in scripts).
 - **Implemented (M5):** the registered value constructors are `RGB(r, g, b)` and `RGBA(r, g, b, a)`
   (`Vec2`, `CapsuleShape`, `SpriteFrames` in the examples above are illustrative only). Map keys and
   node names that are not plain identifiers (or are keywords such as `end`) are written in quotes.
+- **M16 (Unicode names, `docs/m16.md` §3.5):** the reader accepts bare names and keys with letters
+  of any language (`node Кот: GameObject`), because it is the MurkaPL lexer. The writer still
+  writes a name or key bare only when it is an **ASCII** identifier (`is_ascii_plain_name`) and
+  quotes the others (`node "Кот": GameObject`), so files written by M16 stay readable by 1.0
+  players and by the editor's Kotlin data reader. The same holds for `.mcol` files, save data and
+  `project.mproj` (scene names such as `"Уровень1"` are quoted keys of `scenes`).
 
 ## 5. Canonical form (what the writer produces)
 

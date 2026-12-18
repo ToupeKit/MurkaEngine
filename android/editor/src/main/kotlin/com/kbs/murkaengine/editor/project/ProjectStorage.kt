@@ -6,6 +6,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.text.Normalizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -78,10 +79,72 @@ object ProjectPaths {
 
     fun join(dir: String, name: String): String = if (dir.isEmpty()) name else "$dir/$name"
 
-    /** A file or folder name the user typed: one path part, no `/`, not `.`/`..`. */
+    /**
+     * A name that is safe as one path part: no `/`, not `.`/`..`. Also the check of names
+     * that already exist (a folder's listing), so it stays as loose as file systems are;
+     * names the editor makes pass [newNameProblem] too.
+     */
     fun isValidName(name: String): Boolean =
         name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\\' !in name &&
             name.none { it.code < 0x20 || it.code == 0x7f } && name.length <= 255
+
+    /**
+     * [name] in the one-code-point form (NFC: `й`, not `и` + U+0306), the form keyboards type.
+     * Every name the editor makes goes through it: the engine compares paths exactly
+     * (docs/m16.md §3S.3), so a decomposed file name would never match the script's text.
+     */
+    fun nfc(name: String): String = Normalizer.normalize(name, Normalizer.Form.NFC)
+
+    /** Why a name cannot be given to a new file or folder ([newNameProblem]). */
+    sealed interface NameProblem {
+        data object Empty : NameProblem
+
+        /** A character file systems refuse (`:` on SD cards, `?` on Windows) or a control one. */
+        data class BadChar(val char: String) : NameProblem
+
+        /** A space or a dot at the start or the end. */
+        data object Edge : NameProblem
+
+        /** A Windows device name (`CON`, `NUL`, `COM1`, ...), with any extension. */
+        data object Reserved : NameProblem
+
+        /** More than 255 bytes in UTF-8 (a Cyrillic letter takes two). */
+        data object TooLong : NameProblem
+
+        /** A separate accent mark that has no one-letter form. */
+        data class AccentMark(val code: String) : NameProblem
+    }
+
+    private const val FORBIDDEN = "/\\:*?\"<>|"
+    private val DEVICE_NAMES = setOf("con", "prn", "aux", "nul") +
+        (1..9).flatMap { listOf("com$it", "lpt$it") }
+
+    /**
+     * Why [name] (already [nfc]) cannot be the name of a new file or folder, or null when it
+     * can (docs/m16.md §3S.4). Letters of any language are fine; the rules keep a project
+     * usable in the shared folder, on SD cards and in a zip unpacked on Windows.
+     */
+    fun newNameProblem(name: String): NameProblem? {
+        if (name.isEmpty() || name == "." || name == "..") return NameProblem.Empty
+        var i = 0
+        while (i < name.length) {
+            val cp = name.codePointAt(i)
+            if (cp < 0x20 || cp == 0x7f || (cp < 0x80 && cp.toChar() in FORBIDDEN)) {
+                return NameProblem.BadChar(String(Character.toChars(cp)))
+            }
+            i += Character.charCount(cp)
+        }
+        if (name.first() == ' ' || name.first() == '.' || name.last() == ' ' || name.last() == '.') return NameProblem.Edge
+        if (name.substringBefore('.').trimEnd().lowercase() in DEVICE_NAMES) return NameProblem.Reserved
+        if (name.toByteArray(Charsets.UTF_8).size > 255) return NameProblem.TooLong
+        var j = 0
+        while (j < name.length) {
+            val cp = name.codePointAt(j)
+            if (isCombiningMark(cp)) return NameProblem.AccentMark("U+" + Integer.toHexString(cp).uppercase().padStart(4, '0'))
+            j += Character.charCount(cp)
+        }
+        return null
+    }
 
     internal val dirsFirst = compareBy<FileEntry>({ !it.isDirectory }, { it.name.lowercase() }, { it.name })
 }

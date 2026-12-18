@@ -45,6 +45,16 @@ pub struct HostInfo {
     /// compiles to `audio.Jump` (engine-api.md §2.4). Without it, sound names are looked up
     /// through the host-name hook like object names.
     pub sound_module: Option<String>,
+    /// The engine module whose members are the groups (`group`): a bare group name `Menu`
+    /// compiles to `group.Menu` (`docs/m16.md` §6.5). Without it, group names are looked
+    /// up through the host-name hook like object names.
+    pub group_module: Option<String>,
+    /// Calls whose arguments from a position on are object names (dotted path, `*` matches
+    /// any name; position from 0): a bare known object name there is compiled as its text,
+    /// so it means every object of that name, also ones made later (`create.Group("Menu",
+    /// PlayButton)`, `group.*.add`; `docs/m16.md` §6.3). A bare group name before `.add`
+    /// counts as `group.<name>.add`.
+    pub object_name_args: Vec<(String, u8)>,
     /// Top-level functions the host calls as scene callbacks (`ready`, `update`, `draw`,
     /// `input`, ...). Such a function named like a built-in does not hide the built-in
     /// (engine-api.md §20 L16); the host still finds it with [`crate::Vm::module_var`].
@@ -82,6 +92,12 @@ pub struct HostInfo {
     /// `Enemy[i]` on a bare known object name compiles to a call `module.member("Enemy", i)`
     /// of this engine function (`("find", "objectAt")`); `None`: indexing a name is plain.
     pub object_index_call: Option<(String, String)>,
+    /// `A.exists` on a bare known object name compiles to `module.member("A") != nil` with this
+    /// engine function (`("find", "object")`), so it is `false` when no object of that name
+    /// is in the scene instead of an error (`docs/m16.md` §6). `None`: a plain member read.
+    pub object_exists_call: Option<(String, String)>,
+    /// The same for a bare known group name: `Menu.exists` → `find.group("Menu") != nil`.
+    pub group_exists_call: Option<(String, String)>,
     /// The argument counts of built-in functions by call path (`print`, `math.round`,
     /// `create.Text`), for the compile-time check of calls that surely mean the built-in.
     /// The VM fills it from the prelude ([`crate::Vm::set_prelude`]).
@@ -103,6 +119,10 @@ pub struct HostInfo {
     /// `Shop.direction = both`) → the hint lines under the error when the word is not one
     /// (`Move.type = hello`): what the property accepts.
     pub choice_hints: HashMap<String, Vec<String>>,
+    /// Words a property takes without quotes in one place only: after `obj.property =` and
+    /// in a comparison with it (`"body.shape"` → `auto`, `box`, ...; `docs/m16.md` §2).
+    /// There the bare word is the text, unless the user made a variable of that name.
+    pub property_words: HashMap<String, Vec<String>>,
 }
 
 /// The check of one literal argument of an engine call (see [`HostInfo::literal_args`]).
@@ -422,6 +442,8 @@ pub enum NameKind {
     Object,
     /// A sound (`load.audio("Jump", ...)`).
     Sound,
+    /// A group of objects (`create.Group("Menu", ...)`, `docs/m16.md` §6.5).
+    Group,
 }
 
 /// Names visible to every module (the built-in prelude), in the VM's prelude order, plus
@@ -527,6 +549,11 @@ impl CompileEnv {
     /// True if `name` is a known sound name (engine-api.md §2.4).
     pub fn is_sound_name(&self, name: &str) -> bool {
         self.host.sound_names.contains(name) || self.project.sound_names().contains(name)
+    }
+
+    /// True if `name` is a known group name (`docs/m16.md` §6.5).
+    pub fn is_group_name(&self, name: &str) -> bool {
+        self.project.group_names().contains(name)
     }
 }
 
@@ -709,7 +736,9 @@ impl ModuleScope {
                 | StmtKind::Return(_)
                 | StmtKind::Break
                 | StmtKind::Continue
-                | StmtKind::Throw(_) => {}
+                | StmtKind::Throw(_)
+                // The body of `every` is a function: its names are its own.
+                | StmtKind::Every(_) => {}
             }
         }
     }
@@ -789,12 +818,7 @@ pub(crate) fn import_binding_name(path: &str) -> String {
     stem.to_owned()
 }
 
-pub(crate) fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(crate::lexer::is_ident_start)
-        && chars.all(crate::lexer::is_ident_continue)
-        && crate::token::keyword(name).is_none()
-}
+pub(crate) use crate::lexer::is_identifier;
 
 /// The lock of a variable: its `CheckType` index and the type (for compile-time checks).
 #[derive(Clone, Debug, PartialEq)]
@@ -1160,18 +1184,41 @@ impl<'e> Resolver<'e> {
         name: &str,
         extra: impl IntoIterator<Item = &'a str>,
     ) -> Option<String> {
+        suggest(name, self.candidates(extra))
+    }
+
+    /// A known name that looks the same as the undefined `name` but has a letter of another
+    /// script (`сount` with a Cyrillic `с` for `count`), with that letter of `name`.
+    pub fn lookalike<'a>(
+        &'a self,
+        name: &str,
+        extra: impl IntoIterator<Item = &'a str>,
+    ) -> Option<(String, char, crate::lookalike::Script)> {
+        crate::lookalike::find(name, self.candidates(extra))
+            .map(|(candidate, ch, script)| (candidate.to_owned(), ch, script))
+    }
+
+    /// Every name an undefined name could have meant, also `extra` names.
+    fn candidates<'a>(&'a self, extra: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
         let mut candidates: Vec<&str> = extra.into_iter().collect();
         for f in &self.functions {
             candidates.extend(f.locals.keys().map(String::as_str));
         }
         candidates.extend(self.module.vars.iter().map(|v| v.name.as_str()));
         candidates.extend(self.globals.iter().map(String::as_str));
-        candidates.extend(self.env.prelude_names().iter().map(String::as_str));
+        // Hidden prelude names (`<every>`) cannot be written, so they are never suggested.
+        candidates.extend(
+            self.env
+                .prelude_names()
+                .iter()
+                .map(String::as_str)
+                .filter(|n| !n.starts_with('<')),
+        );
         candidates.extend(self.env.host().host_names.iter().map(String::as_str));
         candidates.extend(self.env.host().sound_names.iter().map(String::as_str));
         candidates.extend(self.env.project().object_names().iter().map(String::as_str));
         candidates.extend(self.env.project().sound_names().iter().map(String::as_str));
-        suggest(name, candidates)
+        candidates
     }
 }
 
@@ -1198,8 +1245,13 @@ pub(crate) fn suggest<'a>(
         if candidate == name {
             continue;
         }
-        let d = edit_distance(name, candidate);
-        if d > limit && !candidate.eq_ignore_ascii_case(name) {
+        // A name that only looks different (a Cyrillic `с` for a Latin `c`) is the best match.
+        let d = if crate::lookalike::difference(name, candidate).is_some() {
+            0
+        } else {
+            edit_distance(name, candidate)
+        };
+        if d > limit && !same_ignoring_case(candidate, name) {
             continue;
         }
         let better = match best {
@@ -1213,10 +1265,17 @@ pub(crate) fn suggest<'a>(
     best.map(|(_, c)| c.to_owned())
 }
 
+/// Do `a` and `b` differ only in the letter case (in any script: `кот` and `Кот`)?
+pub(crate) fn same_ignoring_case(a: &str, b: &str) -> bool {
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .eq(b.chars().flat_map(char::to_lowercase))
+}
+
 /// Edit distance over characters (Levenshtein plus swapped neighbors, `bonsu` → `bonus`,
 /// as one edit); a case-only difference counts as one edit.
 pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
-    if a.eq_ignore_ascii_case(b) {
+    if same_ignoring_case(a, b) {
         return 1;
     }
     let a: Vec<char> = a.chars().collect();

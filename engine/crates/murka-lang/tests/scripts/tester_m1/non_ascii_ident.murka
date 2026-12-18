@@ -1,3 +1,7 @@
-var скорость = 5  # expect-error: 1: non-ASCII identifiers are not supported yet
-x = 5 + é  # expect-error: 2: non-ASCII identifiers are not supported yet
-abcé = 1  # expect-error: 3: non-ASCII identifiers are not supported yet
+var ско😺рость = 5  # expect-error: 1: '😺' cannot be part of a name: names use letters, digits and _
+x = 5 + é²  # expect-error: 2: '²' cannot be part of a name: names use letters, digits and _
+var мой = 1  # expect-error: 3: this name has a separate accent mark (U+0306); type the letter again as one letter (й, ё, ї)
+if true then
+еnd  # expect-error: 5: 'еnd' looks like the keyword 'end', but its letter 'е' is Cyrillic; type the word with Latin letters
+м'ята = 1
+# expect-error: 6: an apostrophe ' starts a text, so it cannot be inside a name; write the name without it or with _

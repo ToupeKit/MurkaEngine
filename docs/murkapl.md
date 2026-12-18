@@ -12,13 +12,15 @@ Code lives in `engine/crates/murka-lang` (see `docs/ARCHITECTURE.md`).
 > handler declarations, keywords after `.`, `global`, `static` unreserved; part B: the project
 > index, known object and sound names, optional `self`, the host's default base class,
 > class-body property lines, callbacks that never hide built-ins) and of milestone M4.6 (fibers
-> and `wait`, §21.4) are implemented and described in the sections below; the rest (range
-> checks) is listed in section 16.1 and is **not implemented yet**. No part of the language or VM depends on specific API names.
+> and `wait`, §21.4) are implemented and described in the sections below; so are the range checks
+> (M5) and the language changes of **M16** (`docs/m16.md`: Unicode names, calls without
+> parentheses, handlers without `func`, `every` timers, bare `body.shape` words; section 16.1). No
+> part of the language or VM depends on specific API names.
 
 User decisions reflected in this spec (see `docs/ARCHITECTURE.md` §20.2): 0-based indexing,
 `import` binds a module object (plus `from ... import`), objects are created with `Player()`,
-Lua-style truthiness, `#` comments, required `then`/`do`, ASCII-only identifiers in v0.1 (Unicode
-planned), uncaught errors stop editor runs but are logged and skipped in exported games, script
+Lua-style truthiness, `#` comments, required `then`/`do`, ASCII-only identifiers in v0.1 (letters
+of any language since M16, §2.2), uncaught errors stop editor runs but are logged and skipped in exported games, script
 timeout 5 s in editor runs and off in exported games, script source shipped in v1 exports.
 
 Design goals, in priority order:
@@ -56,23 +58,61 @@ later; the compiler treats them as normal comments).
 
 ### 2.2 Identifiers
 
-`[A-Za-z_][A-Za-z0-9_]*`. Case-sensitive. **ASCII only in v0.1** (decided). Unicode is allowed in
-strings and comments. Names starting with `_` are private to their module or class by convention
-(section 13.3).
+A name starts with a **letter of any language** or `_` and goes on with letters, ASCII digits
+`0-9` and `_` (M16, answer 112a, `docs/m16.md` §3). Names are case-sensitive. Names starting with
+`_` are private to their module or class by convention (section 13.3).
 
-Unicode identifiers (for example Cyrillic: `var скорость = 5`) are **planned**. To keep that a small,
-non-breaking change, the lexer is built like this from the start:
+```
+var скорость = 200
+create.Square("Кот", 0, 0, 100, 100)      # "Кот" becomes a known object name (§4.6)
+Кот.x = 100
+func прыжок(сила)
+    Кот.jump(сила)
+end
+class Їжак
+    var швидкість = 3
+end
+var уровень2 = 1                          # ASCII digits continue a name
+```
 
-- It decodes the source as UTF-8 and works on `char`s, never on raw bytes; columns in diagnostics
-  count characters.
-- All identifier decisions go through two functions, `is_ident_start(char)` and
-  `is_ident_continue(char)`. Enabling Unicode later means switching them to the Unicode
-  `XID_Start`/`XID_Continue` properties (for example with the `unicode-ident` crate,
-  `(MIT OR Apache-2.0) AND Unicode-3.0`) and NFC-normalizing identifiers.
-- Symbols (interned names) are UTF-8 strings everywhere (VM, class registry, `.mscn` property and
-  field names, JSON to the editor), so nothing downstream assumes ASCII.
-- In v0.1 a non-ASCII letter where an identifier is expected gives a specific error:
-  `non-ASCII identifiers are not supported yet`, not a generic "unexpected character".
+Keywords and engine names stay English (`if`, `create`, `x`, `visible`).
+
+- **Which characters.** `is_ident_start(c)` is `c == '_' || c.is_alphabetic()`,
+  `is_ident_continue(c)` adds the ASCII digits. `char::is_alphabetic` is the Unicode `Alphabetic`
+  property (letters of every script); for Latin, Cyrillic, Greek and CJK it equals UAX #31
+  `XID_Start` in practice. Digits of other scripts and `²` do not continue a name; a name never
+  starts with a digit. The modifier letter `ʼ` (U+02BC) is a letter and works. The two functions
+  and `is_identifier(name)` are public (`murka_lang::lexer`) and used by `murka-core` (class
+  hints, the scene code reader) so every place agrees.
+- **No normalization.** The same letter can be one code point (`й` U+0439) or two (`и` +
+  U+0306). Instead of NFC (which needs tables, i.e. a dependency) a **combining mark inside a
+  name is an error**: `this name has a separate accent mark (U+0306); type the letter again as one
+  letter (й, ё, ї)`. Keyboards type the one-code-point form, so the error is rare, and two names
+  that look alike never appear silently. Strings (object names in quotes) are compared exactly.
+- **Other characters** in a name: `'😺' cannot be part of a name: names use letters, digits and
+  _`. An ASCII apostrophe right after a letter (`м'ята = 1`, Ukrainian words) starts a string, so
+  the error says `an apostrophe ' starts a text, so it cannot be inside a name; write the name
+  without it or with _`.
+- **Look-alike letters** (`lookalike.rs`, a fixed table of about 40 Cyrillic and Greek letters
+  that look like Latin ones: `а е о р с у х і`, `А В Е К М Н О Р С Т Х`, ...). A word that looks
+  like a keyword but has such a letter is a lexer error: `'thеn' looks like the keyword 'then',
+  but its letter 'е' is Cyrillic; type the word with Latin letters`. A name or member that is
+  **not found** is compared with the candidates by "skeleton" first: `undefined name 'count': it
+  looks like 'сount', but the letter 'c' is Latin in one of them` (compile time), or the note
+  `'х' and 'x' look the same, but the letter 'х' in 'х' is Cyrillic` under a run-time error such
+  as `GameObject has no property 'х'` or `there is no object named ...`. Names that are found
+  get no warning, and mixed scripts in one name (`позицияX`) are fine.
+- Edit-distance suggestions treat a case-only difference with Unicode case rules (`кот` vs
+  `Кот` is one edit).
+- The lexer decodes UTF-8 and works on `char`s; columns in diagnostics count characters.
+  Symbols (interned names) are UTF-8 strings everywhere (VM, class registry, `.mscn` property
+  and field names, JSON to the editor).
+- **Data files stay readable by 1.0 players.** Writers of `.mscn`, `.mcol`, save data and the
+  manifest write a key bare only when it is an ASCII name (`is_ascii_plain_name`) and quote it
+  otherwise (`"Кот" = ...`); readers accept bare Unicode keys.
+- Rejected: the `unicode-ident` crate and NFC normalization (new dependencies with no visible gain
+  for Cyrillic; `docs/m16.md` §3.2–3.3). They could replace the two functions later without
+  changing anything else.
 
 ### 2.3 Keywords
 
@@ -90,6 +130,17 @@ type name (`var f: function`), and it is reserved as well ("'function' is a keyw
 
 Reserved for future use (they are errors as identifiers now): `await`, `enum`, `export`,
 `match`, `signal`, `yield`. (`static` is an ordinary name: it is a physics body type.)
+
+**Contextual words (M16).** These words are **not reserved**: they have a special meaning only in
+one place and are ordinary names everywhere else (old games keep working, e.g. `var every =
+1.2`):
+
+| Word | Special only here | Section |
+|------|-------------------|---------|
+| `every` | at the start of a statement, when `do` follows later on the same line outside brackets: a timer block | §7.7 |
+| `ms`, `s`, `m`, `h` | right after the time of `every`, and after the value of a `wait` written without parentheses (`wait 500 ms`) | §6.2, §7.7 |
+| event names of the host (`pressed`, `hold`, `released`, `collision`, `back`) | at the start of a statement, followed by `(` with texts in quotes (or `.class(`): an event handler without `func`; not when the file declares that name itself | §8.1 |
+| `auto`, `box`, `circle`, `texture`, `collision` | as the whole value after `body.shape =` and on either side of `==` / `!=` with `body.shape` (`HostInfo::property_words`); elsewhere `x = box` is an undefined name with a note | engine-api.md §10.2 |
 
 Any keyword may be a **member name after `.`**: `create.class.Player(...)`, `find.class("Enemy")`,
 `func collision.class("A")` (engine-api.md §6). Scripts cannot declare such members (a field or
@@ -137,6 +188,9 @@ method name must be an identifier); they come from engine modules and objects.
 - Indentation is not significant. Blocks are closed with `end`. The formatter uses 4 spaces.
 - `then` (after `if`/`elif` conditions) and `do` (after `while`/`for` headers) are required. They
   allow one-line forms: `if dead then return end`.
+- Event handlers, also without `func`, and `every` blocks have one-line forms too (M16):
+  `pressed("Jump") Player.jump(500) end`, `every 1 s do timer += 1 end`. A call without
+  parentheses works as a statement of a one-line block: `if hit then jump 500 end` (§6.2).
 
 ## 3. Values and types
 
@@ -475,10 +529,65 @@ f = Music.pause              # elsewhere: the method as a value, not a call
   or a bare `isGrounded` in a method. Not known at compile time (runtime error): dynamic
   (unlocked) variables and fields, and fields inherited from a class of another file.
 - `(f)` alone as a statement is a call too: a parenthesized expression alone is a call with no arguments, like `f`.
-- A value right after such a statement on the same line is a compile error with a hint:
-  `wait 2 then` → `missing parentheses: write wait(2) to call 'wait' with a value`.
-- The parser emits an ordinary call with no arguments, marked *implicit* (the AST, visual scripts
-  and the VM are otherwise unchanged).
+- The parser emits an ordinary call with no arguments, marked *implicit*
+  (`CallStyle::Implicit`; the AST, visual scripts and the VM are otherwise unchanged).
+
+**Calls without parentheses with values** ("command calls", M16, answers 110b, 116a, 117a,
+`docs/m16.md` §1). A call that is a **whole statement** (at the start of a line, after `;`, or as
+the statement of a one-line block) may leave out the parentheses also when it has values:
+
+```
+wait 2                       # wait(2)
+wait 500 ms                  # wait(0.5): units only here (ms, s, m, h)
+jump 500                     # jump(500): inside a class, self.jump(500)
+Player.jump 500              # Player.jump(500)
+print "hello"                # print("hello")
+move 5, 0                    # move(5, 0): several values, separated by commas
+create.Square "Кот", 0, 0, 100, 100
+jump -5                      # jump(-5): a space before "-" and none after it
+if hit then jump 500 end     # a one-line block
+```
+
+- The callee is one of the forms that may already be called without `()`: a name, a member access
+  with any base, `super.name`, `global.name` (not a call, not an index). If the **next token on
+  the same line** can start a value, the statement is a command call:
+
+  | Next token | Meaning |
+  |------------|---------|
+  | number, string, f-string, name, `true`, `false`, `nil`, `self`, `super`, `global`, `not`, `func` (a function literal), `{` (a map) | the first value |
+  | `-` or `~` with a space before it and none after it (`jump -5`) | a negative first value: `jump(-5)` |
+  | `-` with spaces on both sides or none (`jump - 5`, `jump-5`) | a subtraction, as before (the line does nothing: error) |
+  | `(` | a normal call: `jump (5)` = `jump(5)` |
+  | `[` | an index, as before (`Enemy[2]`); a list value needs parentheses: `show([1, 2])` |
+  | `=`, `+=`, ..., `,` | an assignment, as before: `x = 5`, `a, b = 1, 2` |
+  | `.` | a member access (`Player.jump`) |
+  | a binary operator (`*`, `==`, `and`, ...) | an expression, as before (error: the line does nothing) |
+  | newline, `;`, `end`, `else`, `elif`, `then`, `do`, `catch`, `finally`, end of file | no value: the implicit call above (`Music.pause`) |
+
+  The values are ordinary expressions (`jump height * 2`, `print f"hp = {hp}"`); further values
+  follow after `,`. There is no clash with parallel assignment: in `a, b = 1, 2` the comma comes
+  right after the first expression, in `move 5, 0` after a value.
+- **Units in `wait`** (117a): only in the command form of the bare name `wait`, a unit word after
+  the value multiplies it: `wait 500 ms` = `wait(500 * 0.001)`, also `wait 2 s`, `wait 1 m`,
+  `wait 1 h`. `wait 2` and `wait(2)` are seconds. A unit anywhere else (`wait(500 ms)`,
+  `Player.jump 5 s`) is an error: `time units work in every and after wait without parentheses:
+  wait 500 ms`. Another word right after the value of a bare `wait` (`wait 1 sec`, `wait 1 H`) is
+  `unknown time unit 'sec': use ms, s, m or h (no unit means seconds)`, with the usage of `wait`
+  and the examples `wait 500 ms`, `wait 2 s`.
+- Inside an expression nothing changes: `x = speed -1` is still `speed - 1`; `x = wait 2` and
+  `if jump 5 then` are errors: `missing parentheses: inside an expression write wait(2)` (with the
+  callee's usage and example; the docs note that `wait 2` works on a line of its own).
+- **`wait 2 then ... end`** (a block after a call) is an error: `wait 2 then: a call does not
+  start a block; write the lines that come after it below it`, with the example `wait 2` /
+  `print("2 seconds passed")`. The same for `do`.
+- **A value is not an action**: `Player.x 5`, `score -1`. The compiler reports it when it knows
+  the value is not callable (the cases listed above for the implicit call); otherwise it is a
+  run-time error. The message names the fix: `'Кот.x' is a value, not an action: to change it
+  write Кот.x = 5`; for a negative value a note adds `to subtract write Кот.x -= 5`. (The
+  command's site is kept as metadata for the error; no new instruction.)
+- The parser emits an ordinary `ExprKind::Call` with `style: CallStyle::Command` (used only for
+  messages and the formatter). The resolver, compiler, bytecode and VM are unchanged; a visual
+  script builds a normal call.
 
 ## 7. Statements
 
@@ -577,6 +686,78 @@ value must start on the same line as `return`.
 
 A block may be empty: `func ready() end` is valid. There is no `pass`.
 
+### 7.7 `every`: repeating timers (M16)
+
+```
+every 1 s do
+    timer += 1
+end
+every 30 ms do create.Square("Enemy", 0, 0, 100, 100) end
+every 5 m do ... end
+every 2 do ... end              # no unit: seconds
+every spawnTime s do ... end    # any expression for the time
+every 1 s do
+    if gameOver then break end  # break stops this timer
+    spawn()
+end
+```
+
+`every TIME [UNIT] do ... end` runs its body again and again, once every `TIME` of game time
+(answers 114a, 118b, 119a; `docs/m16.md` §5). Units: `ms`, `s`, `m`, `h`; no unit means seconds.
+
+- `every` is a **contextual word** (§2.3): it starts a timer only at the start of a statement
+  with `do` later on the same line; `var every = 1.2`, `wait(every)` keep working. Units are
+  words right after the time; `every delay * 2 m do` is `(delay * 2)` minutes. A glued unit
+  (`every 1s do`) is a bad number with the note `write a space between the number and the unit:
+  1 s`; an unknown word (`every 1 sec do`) is `unknown time unit 'sec': use ms, s, m or h (no unit
+  means seconds)`; a missing `do` is `every needs a time and do: every 1 s do ... end`.
+- **Time:** any expression, evaluated **once** when the `every` line runs; it must be a finite
+  number greater than 0 (a literal `0` or less is a compile error, otherwise a run-time error:
+  `every needs a time greater than 0, got -1`, `every needs a number for its time, got string`,
+  `every needs a finite time`). To change the speed over time use `while ... do wait(t) ...
+  end`.
+- **First run after one interval**, not at once. Game time: it follows `game.timeScale` and stops
+  while `game.paused`.
+- **Long frames:** the timer keeps its own due time (no drift) and runs once for each due time
+  that passed, **at most 10 runs per frame** (then the next one is due one interval later), so
+  `every 30 ms` at 60 fps runs about 33 times a second and `every 1 ms` cannot freeze the game.
+- **Each run is its own fiber**, so `wait` works inside. While the previous run still waits, a
+  due run is **skipped** (runs never overlap).
+- **Stopping:** `break` (not inside a nested loop) stops the timer; `continue` ends this run.
+  `return` inside is a compile error (`return cannot be used inside every: write break to stop the
+  timer, or continue to skip to its next run`). A timer also stops when its owner goes: the
+  **scene** (top level of a scene script or of an imported file, `ready()` of the scene) ends,
+  or its **object** (class body, the object's `ready()`) is destroyed; its waiting run is
+  cancelled.
+- **Where (118b):** at the top level of a file (also inside `if`, `elif`, `else`, `try`, `catch`,
+  `finally` blocks there), in `ready()` (scene or class), and in a class body (§9.5). Anywhere else
+  it is a compile error: inside a loop, a function, a method, an event handler or another
+  `every`: `every can be written only at the top level of a file, in a class body or in ready()`;
+  in `update(dt)`, `physicsUpdate(dt)`, `draw()`, `input(event)`: `every cannot be used in
+  update(dt): it would start a new timer every frame; put it at the top level of the file or in
+  ready()`. (So each `every` line runs once per scene start or per object.)
+- **Errors in a run** are reported like errors in a handler; the timer keeps running. The script
+  timeout counts per resume.
+- **Order in a frame:** events due at the same game time run timers first: a `wait` that ends at
+  the same time as a timer's due time continues after that run, so `every 250 ms` has run 8
+  times when a `wait 2 s` started with it ends.
+- **At most 10 000 timers at once.** A class-body `every` starts a timer for each object of the
+  class; when its runs create objects of the same class, the timers multiply every frame. The
+  `every` line that would start timer 10 001 is a run-time error: `too many every timers are
+  running at once (the limit is 10000): an every in a class body starts a timer for every object
+  of the class, so creating objects of the same class inside it makes more and more timers`, with
+  the note `put this every at the top level of the scene script (one timer for the scene), or
+  create objects of another class inside it` and an example. Normal games stay far below it.
+- `murka script` has no timers: `every cannot run here: timers need the game engine (run the game
+  with murka run)`.
+- **Compilation (no new instructions):** the body is a closure without parameters (it captures
+  locals as upvalues; in a class body it is a method closure with `self`); `break` compiles to
+  `return true`, `continue` and the end of the body to `return nil`. The statement calls the
+  hidden prelude native `<every>` with `(owner, time, unit factor, closure)`: `owner` is `self`
+  in a class body and `nil` elsewhere (the running fiber's owner). The native checks the time and
+  hands the timer to the host's **timer hook** (`Vm::set_timer_hook`, §21.4); a visual script
+  builds the same `Every` node.
+
 ## 8. Functions
 
 ```
@@ -639,6 +820,61 @@ end
 - In a class, a method without parameters whose name is a host event (`func pressed()`) is a
   normal method (an engine callback, section 21.3) with the hidden `event` as an optional
   parameter; `func collision(other)` is a normal method.
+
+**Handlers without `func`** (M16, answer 113a, `docs/m16.md` §4). The same handlers may be
+written without the word `func`; the meaning, the checks, the hidden `event` and the handler
+tables are the same, and the `func` form keeps working:
+
+```
+pressed("Jump")
+    Player.jump(500)
+end
+released("Skin1") Player.texture = load.texture("skin1.png") end
+collision.class("Player", "Coin")
+    destroy.object(event.other)
+end
+back()
+    game.exit
+end
+class Button
+    pressed()            # this object was tapped (= func pressed())
+        alpha = 50
+    end
+end
+```
+
+- The parser gets the host's events through `ParseOptions { aliases, events, docs }`
+  (`ParseOptions::of_host(&HostInfo)`, `parse_with_options`; `murka script` passes none, so it has
+  no events). At the start of a statement `NAME` is an **event header** when `NAME` is a host
+  event, the file does not declare `NAME` itself (`func NAME(...)` as a normal function, `var`,
+  `global`, `const`, `class`, `from ... import NAME`, a top-level `NAME = ...`), it is followed by
+  `(` with only texts in quotes (or `.class(` with texts), and after `)` comes the end of the
+  line, `;` or the next statement on the same line. An empty `()` counts only for an event
+  without names (`back()`) or in a class body (`pressed()`, `hold()`, `released()`, the callback
+  methods). A `)` followed by `.`, `[`, `(`, `=` or an operator is an expression.
+- The AST is the same `StmtKind::Handler(HandlerDecl)` / `ClassMember::Handler` (in a class
+  body `pressed()` is the same `ClassMember::Method` as `func pressed()`); the new field
+  `with_func: bool` only chooses the form shown in messages and hints.
+- No engine function is named like an event, so without a declaration of your own such lines
+  could not be calls. If the file has its own `pressed`, `pressed("A")` calls it, and the
+  compiler warns (top level): `this file has its own 'pressed', so pressed("A") here calls it
+  instead of starting an event handler; rename your 'pressed'`.
+- A header inside a function or loop is still recognized (so its `end` does not close the outer
+  block) and reported with the usual "handlers only at the top level or in a class" error.
+- `pressed()` at the top level: `undefined name 'pressed'` with the note `an event handler needs a
+  name in quotes: pressed("Jump") ... end`. `collision(other) ... end` in a class: `a handler
+  without func takes names in quotes; for a parameter write func collision(other) ... end`.
+- Calls without parentheses (§6.2) do not apply: a header has parentheses; `pressed "Jump"` is a
+  command call of an undefined `pressed`.
+- **A stray `end` after such a line** (the would-be handler's `end`, at the top level) explains
+  the header. When the file has its own `pressed` and writes `pressed("A") ... end` with a body:
+  `this file has its own 'pressed', so pressed("A") on line 5 calls it instead of starting an
+  event handler, and this 'end' has nothing to close`, with the note `rename your own 'pressed'
+  (or remove it); then pressed("A") ... end is an event handler` and an example. For other
+  near-headers the error stays `unexpected 'end' (nothing to close here)` with a note naming the
+  line and the right header: `pressed(A)` (`the object's name goes in quotes: pressed("A")`),
+  `pressed "A"` and `back` (`the event name needs parentheses`), `Pressed("A")`, `Back()`
+  (`event names are written in small letters`).
 
 ### 8.2 Callbacks named like built-ins
 
@@ -832,6 +1068,8 @@ end
 | `p = v` | sets the member `p` when it is inherited (a parent's field, an engine property); otherwise declares a field |
 | `self.p = v` | sets the member `p` when it is inherited or a member of this class; otherwise declares a field |
 | `const`, `func` | as before |
+| an event handler with or without `func` (`pressed() ... end`, `hold("Jump") ... end`) | as before (§8.1) |
+| `every TIME [UNIT] do ... end` (M16) | a timer **per object**: it starts when the object is created, with the class-body lines, before `init()`; owner = that object; `self` and members work inside (§7.7) |
 | anything else (a call, `if`, `x += 1`, ...) | compile error: `only fields, constants, methods and property settings are allowed in a class body: put this code into func ready()` |
 
 - The lines run for every new object **in body order together with the field defaults**, base
@@ -1096,21 +1334,30 @@ are not part of the language spec.
 ```
 module       = { statement } ;
 statement    = var_decl | const_decl | func_decl | handler_decl | class_decl | import_stmt
-             | global_decl | if_stmt | while_stmt | for_stmt | try_stmt
+             | global_decl | if_stmt | while_stmt | for_stmt | try_stmt | every_stmt
              | "return" [ expr ] | "break" | "continue" | "throw" expr
-             | assignment | expr ;       (* expr: a call, a member access or a name, §6.2 *)
+             | assignment | command_call
+             | expr ;                    (* expr: a call, a member access or a name, §6.2 *)
 block        = { statement } ;
 var_decl     = "var" NAME [ ":" type ] [ "=" values ] ;
 const_decl   = "const" NAME [ ":" type ] "=" values ;
 global_decl  = "global" [ "const" ] NAME [ ":" type ] [ "=" values ] ;  (* top level only *)
 values       = expr { "," expr } ;                       (* several values: one list *)
 func_decl    = "func" NAME "(" [ params ] ")" block "end" ;
-handler_decl = "func" NAME [ "." "class" ] "(" [ STRING { "," STRING } ] ")" block "end" ;
-                 (* a handler has a STRING right after "(" or ".class"; top level or class *)
+handler_decl = [ "func" ] EVENT [ "." "class" ] "(" [ STRING { "," STRING } ] ")" block "end" ;
+                 (* with func: a STRING right after "(" or ".class"; without func (M16): EVENT
+                    is a host event the file does not declare, "()" only for back() or in a
+                    class body; top level or class, §8.1 *)
+every_stmt   = "every" expr [ UNIT ] "do" block "end" ;
+                 (* "every" and UNIT (ms | s | m | h) are contextual words, §7.7 *)
+command_call = callee arg_start [ UNIT ] { "," expr } ;
+                 (* M16, §6.2: a whole statement; arg_start is an expr whose first token can
+                    start a value (table in §6.2); UNIT only when callee is the name wait *)
+callee       = NAME | postfix "." member_name | "super" "." member_name | "global" "." NAME ;
 params       = param { "," param } [ "," ] ;
 param        = NAME [ ":" type ] [ "=" expr ] ;
 class_decl   = "class" NAME [ "extends" qualname ] { member } "end" ;   (* top level only *)
-member       = var_decl | const_decl | func_decl | handler_decl | NAME "=" values ;
+member       = var_decl | const_decl | func_decl | handler_decl | every_stmt | NAME "=" values ;
 import_stmt  = "import" STRING [ "as" NAME ]
              | "from" STRING "import" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } ;
 if_stmt      = "if" expr "then" block { "elif" expr "then" block } [ "else" block ] "end" ;
@@ -1133,7 +1380,9 @@ map_entry    = ( NAME | STRING | INT | FLOAT | "true" | "false" | "[" expr "]" )
 Rules not captured by the grammar: augmented assignment allows one target and one value; with
 several targets the counts must be equal (one target with several values makes a list, §7.1); an
 assignment to `object.property.smooth` is a smooth change (§7.1.1); an expression statement must
-be a call, a member access or a name (§6.2).
+be a call, a member access or a name (§6.2); `NAME` accepts letters of any language (§2.2); the
+order of checks at the start of a statement is: keywords, `every`, an event header, declaration
+habits (`let x`), then an expression, an assignment or a command call.
 
 ## 16. Not in v0.1 (reserved or later)
 
@@ -1141,7 +1390,8 @@ Coroutines/`await`/`yield` as language features (the VM has fibers and `wait`, s
 but scripts cannot create or resume fibers themselves), `match`, `enum`, signals in the language, static methods (with a syntax other than
 `static`),
 operator overloading for user classes, typed containers, return types, named and variadic
-arguments, iterator protocol for user classes, Unicode identifiers, format specifiers.
+arguments, iterator protocol for user classes, format specifiers. (Unicode identifiers came in
+M16, §2.2.)
 
 ### 16.1 Approved changes for the engine API (to implement)
 
@@ -1158,6 +1408,13 @@ L4 default base class (§9.3), L5 class-body property lines (§9.5), L16 callbac
 built-ins (§8.2), see also §24.9. **Implemented in M4.6**: L14 fibers and `wait(seconds)`
 (§14, §21.1, §21.4, §21.6, §24.10). **Implemented in M5**: L15 compile-time range checks
 (§24.11). All approved changes are implemented.
+
+**Approved and implemented in M16** (`docs/m16.md`, answers 109–121, 2026-12-17/18): Unicode
+names with look-alike hints (112a, §2.2), calls without parentheses with values and units in
+`wait` (110b, 116a, 117a, §6.2), event handlers without `func` (113a, §8.1), `every` timers at the
+top level, in `ready()` and in class bodies (114a, 118b, 119a, §7.7), bare `body.shape` words
+(111a, §2.3, engine-api.md §10.2). Engine side: groups (115a, engine-api.md §5.5), Cyrillic scene
+and file names (120a, 121a; engine-api.md §22.18).
 
 ---
 
@@ -1400,7 +1657,12 @@ on; after the time it continues on the next line. It is a prelude native:
 
 - `wait`, `wait()` and `wait(0)` wait until the next frame; `wait(2)` and `wait(0.5)` wait that
   many seconds (game time: the engine applies `game.timeScale` and `game.paused`). The call's
-  value is `nil`.
+  value is `nil`. Since M16 `wait 2` works too (a call without parentheses, §6.2), and only that
+  form takes a unit: `wait 500 ms`, `wait 2 s`, `wait 1 m`, `wait 1 h`. The parser converts a
+  number literal (`wait(0.5)`); any other value goes through a hidden native first (`<wait
+  unit>`, like `<every>`: no script can name it), which checks that it is a number, so `wait nil
+  ms` is `wait() expects a number of seconds, got nil` with the usage of `wait`. The `wait` native
+  always gets seconds.
 - A negative time (`wait() cannot wait a negative time (-1 seconds)`), NaN (`wait() expects a
   number of seconds, got nan`), infinity (`wait() needs a finite number of seconds`) and
   non-numbers (`wait() expects a number of seconds, got string`) are catchable runtime errors.
@@ -1438,6 +1700,21 @@ next `wait` and is dropped there; its `resume` returns `Cancelled`.
 The module is registered at once and stays "loading" while its code waits (an importer sees the
 names defined so far; others are an import-cycle style "not defined yet" error); it is loaded
 when the fiber finishes or is cancelled and is forgotten if the fiber fails.
+
+**Timers (`every`, M16, §7.7).** The VM only checks the time and passes `(owner, seconds, closure)`
+to the host's timer hook (`Vm::set_timer_hook`, like `set_tween_hook`; without a hook: `every
+cannot run here`). The engine (`murka-core` `script/hooks.rs`) keeps a timer list per scene
+`{ owner, interval, due, body, fiber, runs }`. The ANIMATE step handles the frame's events in
+game-time order: the `wait` fibers due by now are woken by wake time (equal times in the order
+they started waiting), and before each one the timers due at or before its wake time run; after
+the last fiber the timers due by now run. Timers run in the order they were made: each run is a
+new fiber of the timer's owner (`spawn_call`), resumed at once; a result of `true` (`break`)
+removes the timer; a run is skipped while the previous one still exists (waits); at most 10 runs
+per timer per frame (`MAX_TIMER_RUNS`, counted over the whole frame), then `due = now +
+interval`. So a timer due at the same time as a wake runs first (`every 250 ms` + `wait 2 s`
+counts 8). Destroying the owner or ending the scene removes its timers and cancels their running
+fibers (as `cancel_owner` does for fibers). The timer hook refuses a new timer when 10 000 are
+running (`MAX_TIMERS`, §7.7).
 
 **GC.** Suspended and not yet started fibers are roots (their stacks, frames, open upvalues and
 start values). Values a fiber returns or the `Error` object of a failed fiber are not rooted.
@@ -1618,6 +1895,14 @@ main.murka:1:7: error: 'random' is a module, not a function
   finger ...").
 - **Multi-line examples**: a doc example with line breaks is shown as `example:` and the
   indented lines (the `draw.*` examples are inside `func draw()`).
+- **M16 hints** (`docs/m16.md` §1.4, §2.5, §3.6–3.7, §4.4, §5.5): look-alike letters (§2.2),
+  bad characters and accent marks in names, an apostrophe in a name, `wait 2 then` (a call does
+  not start a block), `x = wait 2` (missing parentheses inside an expression), a value used as a
+  command (`Player.x 5` → `write Player.x = 5`), units outside `wait`/`every`, a shape word
+  outside `body.shape =` (note) or hidden by a variable of yours (warning), handlers without
+  `func` with a missing name or a parameter, a file with its own `pressed`, and every `every`
+  mistake (§7.7). Their usage and example lines come from the docs entries (`wait`, `every`,
+  `docs.shape_word.*`), so the examples show both spellings (`wait 2`, `wait(2)`).
 - **No hint spam**: per file only the first 3 errors keep their hints, and the same hint block is
   not repeated. Hints are never part of the `Error` object's `message` (a script that catches the
   error sees only the message); they travel in the error's origin.
@@ -1900,6 +2185,27 @@ impl<H> Vm<H> {
   `nil` receiver right after it ask the hook for the message.
 - **Hint:** an undefined name that is a member of `math` (`round`, `sqrt`, `pi`, ...) says
   "(did you mean math.round?)".
+
+### 24.12 Implemented in M16 (language)
+
+- **`ParseOptions`** (`parser.rs`) replaces the `aliases` argument of `parse_with_aliases`:
+  `{ aliases, events, docs }`, built with `ParseOptions::of_host(&HostInfo)` and passed to
+  `parse_with_options`. `parse(...)` uses the empty default (`murka script`: no events, no
+  aliases).
+- **`CallStyle { Parens, Implicit, Command }`** replaces the `implicit: bool` of `ExprKind::Call`
+  (§6.2); **`HandlerDecl::with_func`** (§8.1); **`StmtKind::Every(EveryDecl { interval, unit,
+  body })`**, `ClassMember::Every` and `TimeUnit { Ms, S, M, H }` (§7.7).
+- **`HostInfo::property_words`**: `"body.shape"` → `auto`, `box`, `circle`, `texture`,
+  `collision` (filled by `murka-core` from `classdb::BODY_SHAPES`). The compiler emits a string
+  constant for such a word after `body.shape =` and in comparisons with `body.shape`; a variable
+  of yours with that name wins with a warning (`here 'box' is your variable 'box', not the shape;
+  for the shape write "box" in quotes`).
+- **Timer hook**: `Vm::set_timer_hook(Option<NativeFn<H>>)`, called by the hidden prelude native
+  `<every>` (§7.7, §21.4).
+- **Names**: `lexer::is_ident_start`, `is_ident_continue`, `is_identifier` (public),
+  `lookalike::skeleton` (§2.2); `murka_core::format::syntax::is_ascii_plain_name` for writers of
+  data files.
+- No new instructions; `Instr` is unchanged. A visual script builds the same AST nodes.
 
 ## 25. Limits and safety
 

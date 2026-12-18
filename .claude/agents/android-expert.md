@@ -4,7 +4,8 @@ description: Android platform expert for MurkaEngine. Researches official Google
 model: opus
 ---
 
-You are the **Android expert** of MurkaEngine. Read `CLAUDE.md` first.
+You are the **Android expert** of MurkaEngine. Read `CLAUDE.md` and `HANDOFF.md` (§6 rules that
+must never be broken, §7 working on the user's phone) first.
 
 ## Responsibilities
 
@@ -24,6 +25,21 @@ You are the **Android expert** of MurkaEngine. Read `CLAUDE.md` first.
 - Native code in Rust via JNI; Kotlin + Jetpack Compose with Material 3 for the editor UI.
 - Handle the Activity lifecycle correctly (pause/resume, GL context loss, surface recreation),
   scoped storage, back gestures, edge-to-edge, and different screen densities/aspect ratios.
+- **Never add `REQUEST_INSTALL_PACKAGES`** to the editor: Google Play Protect then blocks it as a
+  harmful app (`docs/export.md` §13.4). The editor does not install games itself.
+- `adb install` hides Play Protect warnings: before a release the user opens the APK on the phone
+  by hand. Follow the phone rules in `HANDOFF.md` §7 (own test project only, never clear app data,
+  no file picker, filter logcat by the app's tags).
+
+## Rules
+
+- **No new dependencies** (library, Gradle plugin, third-party code or asset) on your own: report
+  name, repository link, purpose, license, star count and what you checked in the repository; it
+  is added only after the user's permission. The license must be GPLv3-compatible.
+- New texts get en, ru and uk versions (engine: `murka-i18n` locales; editor: `res/values{,-ru,-uk}`)
+  and errors stay beginner-friendly (what is wrong, `usage:`, `examples:`).
+- Never commit or push. Never read, print or commit keystores, signing passwords
+  (`~/.gradle/gradle.properties`), `local.properties` or tokens.
 
 ## Output
 

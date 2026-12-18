@@ -182,7 +182,8 @@ fn choosing_writes_one_line_after_type() {
     let src = "create.Square(\"Cat\", 0, 0, 40, 40)\nCat.type = dynamic\nCat.alpha = 50\n";
     assert_eq!(
         set(src, "\"box\""),
-        format!("{src}Cat.body.shape = \"box\"\n")
+        // A shape word is written without quotes (docs/m16.md §2.4).
+        format!("{src}Cat.body.shape = box\n")
     );
     assert_eq!(
         set(src, "\"collisions/cat.mcol\""),
@@ -203,7 +204,7 @@ fn a_file_replaces_a_body_shape_line_and_back() {
     );
     assert_eq!(
         set(&out, "\"circle\""),
-        format!("{CAT}Cat.body.shape = \"circle\"\nCat.alpha = 50\n")
+        format!("{CAT}Cat.body.shape = circle\nCat.alpha = 50\n")
     );
     // Another file: the same line, a new path.
     let out2 = set(&out, "\"collisions/dog.mcol\"");
@@ -227,7 +228,7 @@ fn automatic_removes_both_lines() {
     assert_eq!(set(&src, "nil"), CAT);
     assert_eq!(
         set(&src, "\"circle\""),
-        format!("{CAT}Cat.body.shape = \"circle\"\n")
+        format!("{CAT}Cat.body.shape = circle\n")
     );
     // A line with a comment at its end stays, with the automatic value.
     let src = format!("{CAT}Cat.collision = load.collision(\"collisions/cat.mcol\")  # the cup\n");
@@ -250,7 +251,7 @@ fn class_bodies_and_groups() {
         Lit::Collision("collisions/cup.mcol".into())
     );
     let out = set(src, "nil");
-    assert_eq!(out, format!("{src}Cat.body.shape = \"auto\"\n"));
+    assert_eq!(out, format!("{src}Cat.body.shape = auto\n"));
     assert_eq!(lit(&read(&out), 0, "collision"), Lit::Nil);
     // Class-body part lines are read too.
     let src2 = "class Box2\n    type = static\n    body.shape = \"box\"\nend\n\

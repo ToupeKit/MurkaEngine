@@ -1,0 +1,6 @@
+print "Ёж 😀 日本語"
+print len("Ёж 😀")
+print "Ёж".upper()
+# expect: Ёж 😀 日本語
+# expect: 4
+# expect: ЁЖ

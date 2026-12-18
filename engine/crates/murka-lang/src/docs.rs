@@ -569,9 +569,10 @@ pub fn close_matches<'a>(
             continue;
         }
         let d = crate::resolver::edit_distance(name, candidate);
-        if alias_of(candidate) {
+        if alias_of(candidate) || crate::lookalike::difference(name, candidate).is_some() {
+            // An alias, or the same name with a letter of another script (`х` for `x`).
             found.push((0, i, candidate));
-        } else if d <= limit || candidate.eq_ignore_ascii_case(name) {
+        } else if d <= limit || crate::resolver::same_ignoring_case(candidate, name) {
             found.push((d, i, candidate));
         }
     }
@@ -591,6 +592,19 @@ pub(crate) fn smooth_hints() -> Vec<String> {
             example_label()
         ),
         note_line(&t!(DocsHintSmoothNote)),
+    ]
+}
+
+/// The `usage:` and `example:` lines under errors about `every` (`docs/m16.md` §5.5).
+pub(crate) fn every_hints() -> Vec<String> {
+    vec![
+        format!("{} every time unit do ... end", usage_label()),
+        format!("{} every 1 s do timer += 1 end", example_label()),
+        format!(
+            "{} every 30 ms do create.Square(\"Enemy\", 0, 0, 100, 100) end",
+            example_label()
+        ),
+        note_line(&t!(DocsEveryNote1)),
     ]
 }
 

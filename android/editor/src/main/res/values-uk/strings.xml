@@ -281,7 +281,12 @@
     <string name="msg_open_failed">Не вдалося відкрити файл: %1$s</string>
     <string name="msg_too_big">Файл «%1$s» завеликий для редактора коду (не більше 4 МБ).</string>
     <string name="msg_exists">«%1$s» уже існує</string>
-    <string name="msg_invalid_name">«%1$s» не може бути назвою файлу</string>
+    <string name="msg_invalid_name">«%1$s» не може бути назвою файлу: без / \\ : * ? \" &lt; &gt; |, без пробілу чи крапки на початку та в кінці</string>
+    <string name="name_problem_char">«%1$s» не може бути в назві файлу (не можна: / \\ : * ? \" &lt; &gt; |)</string>
+    <string name="name_problem_edge">Назва не може починатися чи закінчуватися пробілом або крапкою</string>
+    <string name="name_problem_reserved">Цю назву зарезервовано у Windows (CON, PRN, AUX, NUL, COM1, LPT1…); оберіть іншу</string>
+    <string name="name_problem_long">Назва задовга</string>
+    <string name="name_problem_accent">У назві є окремий значок над літерою (%1$s); наберіть літеру заново одним символом (й, ї)</string>
     <string name="msg_op_failed">Не вдалося: %1$s</string>
     <string name="msg_imported">Імпортовано як %1$s</string>
     <string name="msg_run_error">Гру зупинено: %1$s</string>
@@ -307,7 +312,7 @@
     <!-- Session messages of scene management -->
     <string name="msg_mproj_modified">Спершу збережіть або скасуйте зміни в project.mproj</string>
     <string name="msg_scene_exists">Сцена «%1$s» уже існує</string>
-    <string name="msg_scene_invalid_name">«%1$s» не може бути назвою сцени: використовуйте літери, цифри та _, перший символ — літера або _</string>
+    <string name="msg_scene_invalid_name">«%1$s» не може бути назвою сцени: використовуйте літери будь-якої мови, цифри та _, перший символ — літера або _ (наприклад, Рівень1)</string>
 
     <!-- Drawer: scenes -->
     <string name="workspace_scenes">Сцени</string>
@@ -319,7 +324,7 @@
     <string name="scene_open_script">Відкрити скрипт</string>
     <string name="scene_new_title">Нова сцена</string>
     <string name="scene_new_hint">Літери, цифри та _. Буде створено %1$s з порожнім скриптом.</string>
-    <string name="scene_new_invalid">Використовуйте літери, цифри та _, перший символ — літера або _</string>
+    <string name="scene_new_invalid">Використовуйте літери будь-якої мови, цифри та _, перший символ — літера або _ (наприклад, Рівень1)</string>
 
     <!-- Scene editor -->
     <string name="scene_pick">Виберіть сцену</string>
@@ -456,7 +461,7 @@
     <string name="scene_locked_value">Задано в коді, рядок %1$d</string>
     <string name="scene_locked_name">Щоб задати це тут, перейменуйте об\'єкт: у назві не має бути пробілів</string>
     <string name="scene_open_code_action">Відкрити код</string>
-    <string name="scene_group_banner">Кілька об\'єктів мають назву %1$s. Рядок на кшталт %1$s.alpha = 50 змінює лише перший %1$s, тому поворот, непрозорість, колір, видимість і фізику цього об\'єкта тут задати не можна. Положення, розмір і значення в його рядку create діють для кожного %1$s. Порада: для групи створіть клас (його тіло задає ці значення кожному об\'єкту) або використайте зображення (Picture).</string>
+    <string name="scene_group_banner">Кілька об\'єктів мають назву %1$s. Рядок на кшталт %1$s.alpha = 50 змінює лише перший %1$s, тому поворот, непрозорість, колір, видимість і фізику цього об\'єкта тут задати не можна. Положення, розмір і значення в його рядку create діють для кожного %1$s. Порада: для об\'єктів з однією назвою створіть клас (його тіло задає ці значення кожному об\'єкту) або використайте зображення (Picture).</string>
     <string name="scene_camera">Камера</string>
     <string name="scene_camera_delete">Видалити камеру</string>
     <string name="scene_camera_locked">Камеру задано в коді (рядок написано двічі або значення обчислюється); змініть її в коді.</string>
@@ -485,7 +490,7 @@
         <item quantity="many">Усі %1$d об\'єктів із назвою %2$s</item>
         <item quantity="other">Усі %1$d об\'єкта з назвою %2$s</item>
     </plurals>
-    <string name="scene_rename_join">Об\'єкт із назвою %1$s уже є; обидва стануть групою з назвою %1$s.</string>
+    <string name="scene_rename_join">Об\'єкт із назвою %1$s уже є; обидва матимуть назву %1$s.</string>
     <string name="scene_rename_group_note">Інші об\'єкти з назвою %1$s збережуть назву, а код, що використовує %1$s, не зміниться.</string>
     <string name="scene_rename_next">Далі</string>
     <string name="scene_rename_confirm_title">Перейменувати %1$s на %2$s?</string>
@@ -794,6 +799,7 @@
     <string name="zip_import_reading">Читання архіву…</string>
     <string name="zip_import_failed">Не вдалося імпортувати проєкт: %1$s</string>
     <string name="zip_import_not_zip">Цей файл не є zip-архівом.</string>
+    <string name="zip_import_bad_names">Імена файлів у цьому zip записані в старому кодуванні. Запакуйте проєкт заново в 7-Zip або за допомогою «Експорт проєкту (.zip)» в редакторі.</string>
     <string name="zip_import_no_project">В архіві немає project.mproj ні в корені, ні в єдиній папці.</string>
     <string name="zip_import_unsafe">В архіві є небезпечна назва файлу (%1$s), тому його не імпортовано.</string>
     <plurals name="zip_import_too_many">

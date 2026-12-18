@@ -1,0 +1,4 @@
+# A module with a Cyrillic file name (import "помощник").
+func привет(кому)
+    return f"привет, {кому}"
+end

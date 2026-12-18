@@ -44,13 +44,51 @@ private val KEYWORDS = setOf(
 )
 private val RESERVED_WORDS = setOf("await", "enum", "export", "match", "signal", "yield")
 
-private fun isIdentStart(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c == '_'
-private fun isIdentContinue(c: Char) = isIdentStart(c) || c in '0'..'9'
+/**
+ * A combining mark: an accent typed as its own character after a letter. A mirror of
+ * `murka-lang`'s `is_combining_mark`: such marks are never part of a name, so two names that
+ * look the same can never differ silently (docs/m16.md §3.3).
+ */
+fun isCombiningMark(cp: Int): Boolean =
+    cp in 0x0300..0x036F || cp in 0x0483..0x0489 || cp in 0x1AB0..0x1AFF ||
+        cp in 0x1DC0..0x1DFF || cp in 0x20D0..0x20FF || cp in 0xFE20..0xFE2F
 
-/** A map key written bare (same rule as `murka-core`'s `is_plain_name`). */
-fun isPlainName(name: String): Boolean =
-    name.isNotEmpty() && isIdentStart(name[0]) && name.all(::isIdentContinue) &&
-        name !in KEYWORDS && name !in RESERVED_WORDS
+/**
+ * Can the code point [cp] start a name? Letters of any script and `_`: the same rule as
+ * `murka-lang`'s `is_ident_start` (docs/m16.md §3.2). Code points, not UTF-16 units, so
+ * letters outside the BMP work and an emoji's surrogate halves never count.
+ */
+fun isNameStart(cp: Int): Boolean = cp == '_'.code || (Character.isAlphabetic(cp) && !isCombiningMark(cp))
+
+/** Can [cp] continue a name? Digits only as ASCII `0-9` (`уровень2`, never `x²`). */
+fun isNameContinue(cp: Int): Boolean = cp in '0'.code..'9'.code || isNameStart(cp)
+
+/** Is [name] made like a name (keywords pass): `Кот`, `їжак_2`, `Player`. */
+fun hasNameShape(name: String): Boolean {
+    if (name.isEmpty() || !isNameStart(name.codePointAt(0))) return false
+    var i = 0
+    while (i < name.length) {
+        val cp = name.codePointAt(i)
+        if (!isNameContinue(cp)) return false
+        i += Character.charCount(cp)
+    }
+    return true
+}
+
+/** A keyword or reserved word, which can never be a bare name. */
+fun isKeyword(name: String): Boolean = name in KEYWORDS || name in RESERVED_WORDS
+
+/**
+ * A name the MurkaPL lexer reads bare: letters of any script (`murka-lang` `is_identifier`).
+ * The reader accepts such keys; writers use the ASCII [isPlainName].
+ */
+fun isScriptName(name: String): Boolean = hasNameShape(name) && !isKeyword(name)
+
+/**
+ * A map key written bare (`murka-core`'s `is_ascii_plain_name`). Writers keep ASCII, so files
+ * the editor writes stay readable by 1.0 players; other keys are written in quotes.
+ */
+fun isPlainName(name: String): Boolean = name.all { it.code < 0x80 } && isScriptName(name)
 
 /** A string literal the MurkaPL lexer reads back as [text] (`murka-core` `quote`). */
 fun quote(text: String): String = buildString {
@@ -298,7 +336,7 @@ internal fun tokenize(src: String): List<Token> {
             }
             c in '0'..'9' -> {
                 val start = i
-                while (i < src.length && (isIdentContinue(src[i]) || src[i] == '.' ||
+                while (i < src.length && (isNameContinue(src.codePointAt(i)) || src[i] == '.' ||
                         ((src[i] == '-' || src[i] == '+') && (src[i - 1] == 'e' || src[i - 1] == 'E') &&
                             !src.startsWith("0x", start) && !src.startsWith("0X", start)))
                 ) i++
@@ -317,9 +355,14 @@ internal fun tokenize(src: String): List<Token> {
                         intValue = lower.toLongOrNull() ?: fail("invalid number '$text'")))
                 }
             }
-            isIdentStart(c) -> {
+            isNameStart(src.codePointAt(i)) -> {
+                // Bare keys of any script (`{Кот: 1}`), as the engine's lexer reads them.
                 val start = i
-                while (i < src.length && isIdentContinue(src[i])) i++
+                while (i < src.length) {
+                    val cp = src.codePointAt(i)
+                    if (!isNameContinue(cp)) break
+                    i += Character.charCount(cp)
+                }
                 out.add(Token(Tok.NAME, src.substring(start, i), start, i, line))
             }
             c in "[{(" -> {
@@ -336,7 +379,7 @@ internal fun tokenize(src: String): List<Token> {
                 out.add(Token(Tok.PUNCT, c.toString(), i, i + 1, line))
                 i++
             }
-            else -> fail("unexpected character '$c'")
+            else -> fail("unexpected character '${String(Character.toChars(src.codePointAt(i)))}'")
         }
     }
     out.add(Token(Tok.EOF, "", src.length, src.length, line))

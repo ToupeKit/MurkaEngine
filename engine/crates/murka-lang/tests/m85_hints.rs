@@ -264,11 +264,25 @@ main.murka:2:3: error: only fields, constants, methods and property settings are
 ",
         ),
         (
-            "wait 2",
+            "x = wait 2",
             "\
-main.murka:1:6: error: missing parentheses: write wait(2) to call 'wait' with a value
-    1 | wait 2
-      |      ^
+main.murka:1:10: error: missing parentheses: inside an expression write wait(2)
+    1 | x = wait 2
+      |          ^
+  usage: wait(seconds)
+  example: wait(2)
+  note: on a line of its own also without parentheses: wait 2, wait 500 ms (ms, s, m, h)
+",
+        ),
+        (
+            "wait 2 then\n    print(1)\nend",
+            "\
+main.murka:1:1: error: wait 2 then: a call does not start a block; write the lines that come after it below it
+    1 | wait 2 then
+      | ^^^^^^^^^^^
+  example:
+    wait 2
+    print(\"2 seconds passed\")
 ",
         ),
     ]);

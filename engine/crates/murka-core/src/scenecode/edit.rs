@@ -11,7 +11,7 @@ use murka_lang::{SourceId, Span};
 
 use super::json::{Place, error_json, places_json};
 use super::lit::{self, ColorForm, Lit, color_text, decimal, quoted, whole};
-use super::names::{free_name, name_problem, picture_name};
+use super::names::{free_name, has_name_shape, name_problem, picture_name};
 use super::read::{
     self, Kind, LockReason, Object, SceneCode, Script, Source, Sources, Status, Value,
     default_value_of, is_line_value, module_names,
@@ -672,6 +672,43 @@ pub(crate) fn same_value(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
+/// The text of a Collision choice value: a `body.shape` word is written bare
+/// (`Cat.body.shape = box`, `docs/m16.md` §2.4), unless the scene script has a module-level
+/// name equal to the word (then a bare word would mean that name).
+fn collision_text(code: &SceneCode, value: &Lit) -> String {
+    match value {
+        Lit::Str(word)
+            if lit::BODY_SHAPE_CHOICES.contains(&word.as_str()) && !script_declares(code, word) =>
+        {
+            word.clone()
+        }
+        _ => value_text("collision", value, None),
+    }
+}
+
+/// The scene script declares `name` at its top level (`var box`, `func box()`, `box = 1`).
+fn script_declares(code: &SceneCode, name: &str) -> bool {
+    use murka_lang::ast::{ExprKind, StmtKind};
+    let Ok((script, _)) = script(code) else {
+        return false;
+    };
+    script.module.body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Var { name: n, .. }
+        | StmtKind::Const { name: n, .. }
+        | StmtKind::Global { name: n, .. }
+        | StmtKind::Func { name: n, .. } => n.name == name,
+        StmtKind::Class(c) => c.name.name == name,
+        StmtKind::Import { alias: Some(a), .. } => a.name == name,
+        StmtKind::FromImport { names, .. } => names
+            .iter()
+            .any(|(n, alias)| alias.as_ref().unwrap_or(n).name == name),
+        StmtKind::Assign { targets, .. } => targets
+            .iter()
+            .any(|t| matches!(&t.kind, ExprKind::Name(n) if n == name)),
+        _ => false,
+    })
+}
+
 /// The literal text of a value for `key` (`old`: the form to keep).
 fn value_text(key: &str, l: &Lit, old: Option<&Lit>) -> String {
     match l {
@@ -831,7 +868,9 @@ pub(crate) fn insert_after(text: &Text, after: u32, lines: &[String]) -> Edit {
 }
 
 /// Where new blocks go (§4.3): after the last object block or camera line, else before the
-/// first top-level `func`/`class` (with a blank line after), else at the end of the file.
+/// first top-level `func`/handler/`class`/`every` block (with a blank line after), else at
+/// the end of the file. Handlers without `func` (`pressed("A") ... end`) parse to the same
+/// `Handler` node; an `every` block is code that runs later too, so objects go above it.
 pub(crate) fn insert_block(code: &SceneCode, script: &Script, lines: &[String]) -> Edit {
     let text = &script.text;
     let last = code
@@ -850,6 +889,7 @@ pub(crate) fn insert_block(code: &SceneCode, script: &Script, lines: &[String]) 
             murka_lang::ast::StmtKind::Func { .. }
                 | murka_lang::ast::StmtKind::Handler(_)
                 | murka_lang::ast::StmtKind::Class(_)
+                | murka_lang::ast::StmtKind::Every(_)
         )
     });
     if let Some(decl) = decl {
@@ -1054,7 +1094,9 @@ fn picture_arg_span(script: &Script, o: &Object) -> Option<Span> {
 /// longer change anything); Automatic removes them all, unless the class body makes another
 /// choice, which `body.shape = "auto"` then overrides. Lines with a comment at their end are
 /// kept: an earlier one stays as it is, and Automatic writes `nil` / `"auto"` into it.
+#[allow(clippy::too_many_arguments)]
 fn collision_edit(
+    code: &SceneCode,
     o: &Object,
     text: &Text,
     new: &Lit,
@@ -1087,11 +1129,7 @@ fn collision_edit(
         let end = applied.value_spans.last().copied().unwrap_or(a.span);
         edits.push(Edit::replace(
             text.range(a.span.to(end)),
-            format!(
-                "{}.{prop} = {}",
-                o.name,
-                value_text("collision", value, None)
-            ),
+            format!("{}.{prop} = {}", o.name, collision_text(code, value)),
         ));
     };
     let mut keep_last = false;
@@ -1201,6 +1239,7 @@ fn set(
             }
             let class = read::class_collision(&code.classes, o.class.as_deref());
             collision_edit(
+                code,
                 o,
                 text,
                 &new,
@@ -1397,13 +1436,14 @@ fn set(
                         Value::Lit(l) => Some(l),
                         _ => None,
                     });
+                    let value = if *key == "collision" {
+                        collision_text(code, l)
+                    } else {
+                        value_text(key, l, old.filter(|l| matches!(l, Lit::Color(..))))
+                    };
                     lines.push((
                         line_rank(prop),
-                        format!(
-                            "{indent}{}.{prop} = {}",
-                            o.name,
-                            value_text(key, l, old.filter(|l| matches!(l, Lit::Color(..))))
-                        ),
+                        format!("{indent}{}.{prop} = {value}", o.name),
                     ));
                 }
             }
@@ -1709,7 +1749,7 @@ fn new_block(
             expected.push((key, l));
             lines.push((
                 line_rank(prop),
-                format!("{name}.{prop} = {}", value_text(key, &written, None)),
+                format!("{name}.{prop} = {}", collision_text(code, &written)),
             ));
             continue;
         }
@@ -1786,9 +1826,7 @@ fn add(
         Some(n) if name_problem(n, &modules).is_none() => free_name(n, false, &is_taken, &modules),
         Some(n) => {
             let why = name_problem(n, &modules).unwrap_or_default();
-            let base = if n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && n.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-            {
+            let base = if has_name_shape(n) && n.chars().next().is_some_and(char::is_alphabetic) {
                 n.to_owned()
             } else {
                 kind.as_str().to_owned()
@@ -1868,11 +1906,7 @@ fn paste(
     let is_taken = |n: &str| taken.iter().any(|t| t == n);
     let mut notes: Vec<String> = Vec::new();
     let mut name = object.name.clone();
-    let plain = name
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let plain = has_name_shape(&name);
     if plain {
         if let Some(why) = name_problem(&name, &modules) {
             let new = free_name(&name, false, &is_taken, &modules);

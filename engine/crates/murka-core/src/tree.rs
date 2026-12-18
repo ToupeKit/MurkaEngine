@@ -676,6 +676,14 @@ impl SceneTree {
         self.names.get(name).map_or(&[], Vec::as_slice)
     }
 
+    /// The names of the alive in-tree nodes, in no particular order (for "not found" hints).
+    pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.names
+            .iter()
+            .filter(|(_, ids)| !ids.is_empty())
+            .map(|(name, _)| name.as_str())
+    }
+
     /// Alive in-tree nodes of an engine class or its subclasses, in tree order.
     pub fn find_by_class(&self, registry: &ClassRegistry, class: ClassId) -> Vec<NodeId> {
         self.find_all(|_, n| registry.is_subclass(n.class(), class))

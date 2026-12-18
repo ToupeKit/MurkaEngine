@@ -36,6 +36,7 @@ import com.kbs.murkaengine.editor.scene.EditVersions
 import com.kbs.murkaengine.editor.scene.FileChange
 import com.kbs.murkaengine.editor.collision.CollisionEditorState
 import com.kbs.murkaengine.editor.scene.SceneEditorState
+import com.kbs.murkaengine.editor.scene.SceneNames
 import com.kbs.murkaengine.editor.scene.TextDiff
 import com.kbs.murkaengine.player.core.PlayerActivity
 import io.github.rosemoe.sora.text.Content
@@ -446,8 +447,8 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
      */
     suspend fun newScene(rawName: String): String? {
         val s = storage ?: return null
-        val name = rawName.trim()
-        if (!SCENE_NAME.matches(name)) {
+        val name = ProjectPaths.nfc(rawName.trim())
+        if (!SceneNames.isSceneName(name)) {
             message(Message.SceneInvalidName, name)
             return null
         }
@@ -506,8 +507,8 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
 
     fun createFile(dir: String, name: String) = fileOp {
         val s = storage ?: return@fileOp
-        val fileName = ProjectFiles.withScriptExtension(name, scriptExtension)
-        if (!ProjectPaths.isValidName(fileName)) return@fileOp message(Message.InvalidName, fileName)
+        val fileName = ProjectFiles.withScriptExtension(ProjectPaths.nfc(name), scriptExtension)
+        if (!isNewName(fileName)) return@fileOp message(Message.InvalidName, fileName)
         val path = ProjectPaths.join(dir, fileName)
         if (exists(dir, fileName)) return@fileOp message(Message.FileExists, fileName)
         s.writeText(path, "")
@@ -516,11 +517,12 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
         openFile(path)
     }
 
-    fun createFolder(dir: String, name: String) = fileOp {
+    fun createFolder(dir: String, rawName: String) = fileOp {
         val s = storage ?: return@fileOp
-        if (!ProjectPaths.isValidName(name.trim())) return@fileOp message(Message.InvalidName, name)
-        if (exists(dir, name.trim())) return@fileOp message(Message.FileExists, name.trim())
-        val path = ProjectPaths.join(dir, name.trim())
+        val name = ProjectPaths.nfc(rawName.trim())
+        if (!isNewName(name)) return@fileOp message(Message.InvalidName, name)
+        if (exists(dir, name)) return@fileOp message(Message.FileExists, name)
+        val path = ProjectPaths.join(dir, name)
         s.createDirectory(path)
         expanded = expanded + path + dir
         afterTreeChange()
@@ -528,8 +530,8 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
 
     fun rename(path: String, newName: String) = fileOp {
         val s = storage ?: return@fileOp
-        val name = newName.trim()
-        if (!ProjectPaths.isValidName(name)) return@fileOp message(Message.InvalidName, name)
+        val name = ProjectPaths.nfc(newName.trim())
+        if (!isNewName(name)) return@fileOp message(Message.InvalidName, name)
         val parent = ProjectPaths.parent(path)
         // Another file with this name (a change of case only is a rename of the same file).
         if (!name.equals(ProjectPaths.name(path), ignoreCase = true) && exists(parent, name)) {
@@ -615,6 +617,10 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
         }
     }
 
+    /** A name the editor may give a new file or folder (docs/m16.md §3S.4). */
+    private fun isNewName(name: String): Boolean =
+        ProjectPaths.isValidName(name) && ProjectPaths.newNameProblem(name) == null
+
     private suspend fun exists(dir: String, name: String): Boolean =
         storage?.list(dir)?.any { it.name.equals(name, ignoreCase = true) } == true
 
@@ -665,9 +671,9 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
     /** Imports a picked file; its project path, or null (the reason went to the snackbar). */
     suspend fun importFile(request: ImportRequest, folder: String, name: String, replace: Boolean): String? {
         val s = storage ?: return null
-        val cleanFolder = ProjectPaths.normalize(folder.trim().trim('/'))
+        val cleanFolder = ProjectPaths.normalize(ProjectPaths.nfc(folder.trim().trim('/')))
         val cleanName = ProjectFiles.cleanImportName(name)
-        if (!ProjectPaths.isValidName(cleanName)) {
+        if (!isNewName(cleanName)) {
             message(Message.InvalidName, cleanName)
             return null
         }
@@ -959,6 +965,5 @@ class WorkspaceSession(private val app: EditorApplication, val projectId: String
 
     companion object {
         const val CHECK_DELAY_MS = 700L
-        private val SCENE_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
     }
 }

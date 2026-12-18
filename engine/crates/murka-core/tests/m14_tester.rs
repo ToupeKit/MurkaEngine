@@ -726,7 +726,8 @@ fn rename_refusals() {
         "RGB",
         "camera",
         "wait",
-        "Привет",
+        // Cyrillic names are fine since M16 (docs/m16.md §3); a symbol is not.
+        "Привет😺",
         "a-b",
         "true",
         "nil",
@@ -741,6 +742,49 @@ fn rename_refusals() {
         );
         assert!(r.is_err(), "bad name {bad:?} accepted: {r:?}");
     }
+}
+
+#[test]
+fn cyrillic_names_can_be_renamed_added_and_pasted() {
+    // docs/m16.md §3.5: letters of any script are bare names in the scene script.
+    let main = "create.Square(\"Cat\", 0, 0, 1, 1)\n";
+    let new = new_main(
+        main,
+        &[],
+        "{op: \"rename\", index: 0, name: \"Cat\", newName: \"Кот\"}",
+    )
+    .unwrap();
+    assert!(new.contains("create.Square(\"Кот\""), "{new}");
+    let c = status_ok(&project(&new, &[]));
+    assert_eq!(c.objects[0].name, "Кот");
+    assert!(c.objects[0].ident, "{new}");
+    let new = new_main(
+        main,
+        &[],
+        "{op: \"add\", kind: \"Square\", name: \"Їжак\", props: {x: 1, y: 2, visible: false}}",
+    )
+    .unwrap();
+    let c = status_ok(&project(&new, &[]));
+    assert_eq!(c.objects.len(), 2, "{new}");
+    assert_eq!(c.objects[1].name, "Їжак", "{new}");
+    // Property lines use the bare name.
+    assert!(new.contains("Їжак.visible = false"), "{new}");
+    let new = new_main(
+        main,
+        &[],
+        "{op: \"paste\", object: {kind: \"Square\", name: \"ґанок\", props: {width: 5, height: 6}}, x: 1, y: 2}",
+    )
+    .unwrap();
+    let c = status_ok(&project(&new, &[]));
+    assert_eq!(c.objects[1].name, "ґанок", "{new}");
+    // A refused name with Cyrillic letters suggests a Cyrillic fallback.
+    let err = new_main(
+        main,
+        &[],
+        "{op: \"rename\", index: 0, name: \"Cat\", newName: \"Кот Пёс\"}",
+    )
+    .unwrap_err();
+    assert!(format!("{err:?}").contains("КотПёс"), "{err:?}");
 }
 
 #[test]
@@ -1277,7 +1321,16 @@ fn raw_unicode_separators_in_texts_are_written_safely() {
 #[test]
 fn add_and_paste_with_bad_names_are_refused_or_fixed() {
     let main = "create.Square(\"A\", 0, 0, 1, 1)\n";
-    for bad in ["a b", "1x", "a\\\"b", "x\\ny", "", "class", "RGB", "Привет"] {
+    for bad in [
+        "a b",
+        "1x",
+        "a\\\"b",
+        "x\\ny",
+        "",
+        "class",
+        "RGB",
+        "Привет😺",
+    ] {
         let op = format!(
             "{{op: \"add\", kind: \"Square\", name: {}, props: {{x: 1, y: 2}}}}",
             murka_quote(bad)

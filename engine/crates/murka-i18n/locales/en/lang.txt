@@ -13,6 +13,8 @@ lang.name.undefined_summary = undefined name '{name}' ({summary})
 lang.name.undefined_did_you_mean = undefined name '{name}' (did you mean '{suggestion}'?)
 # suggestion: a module member such as math.round, written without quotes.
 lang.name.undefined_did_you_mean_member = undefined name '{name}' (did you mean {suggestion}?)
+# suggestion: a known name that looks the same; ch: the letter of name that differs; script: a lang.script.* text
+lang.name.lookalike = undefined name '{name}': it looks like '{suggestion}', but the letter '{ch}' is {script} in one of them
 
 # Calls. expected: one of the lang.call.args_* texts.
 lang.call.wrong_count = {name}() takes {expected} but {given} {given|was|were} given
@@ -53,7 +55,12 @@ lang.lex.dot_dot_note = numbers from a to b: range(a, b + 1)
 lang.lex.unexpected_char = unexpected character '{char}'
 # op: ++ or --; fix: the replacement code (x += 1)
 lang.lex.no_increment = MurkaPL has no '{op}': write {fix}
-lang.lex.non_ascii = non-ASCII identifiers are not supported yet
+lang.lex.bad_name_char = '{ch}' cannot be part of a name: names use letters, digits and _
+# code: the character's code (U+0306)
+lang.lex.combining_mark = this name has a separate accent mark ({code}); type the letter again as one letter (й, ё, ї)
+lang.lex.apostrophe_in_name = an apostrophe ' starts a text, so it cannot be inside a name; write the name without it or with _
+# keyword: the keyword with Latin letters; ch: the letter of another script; script: a lang.script.* text
+lang.lex.keyword_lookalike = '{word}' looks like the keyword '{keyword}', but its letter '{ch}' is {script}; type the word with Latin letters
 lang.lex.reserved_word = '{word}' is reserved for future use and cannot be used as a name
 lang.lex.bad_number = invalid number literal
 lang.lex.number_underscore = '_' in a number must be between two digits
@@ -254,8 +261,9 @@ lang.parse.habit_var = MurkaPL declares variables with 'var', not '{word}'
 lang.parse.global_const_value = a global constant needs a value: global const {name} = ...
 lang.parse.const_value = a constant needs a value: const {name} = ...
 lang.parse.handler_misplaced = event handlers are only allowed at the top level of a file or in a class
-lang.parse.handler_class = expected 'class' after '{event}.' (write func {event}.class("Name"))
-lang.parse.handler_names = an event handler takes names in quotes: func {event}("Name"), found {found}
+# head: how the handler starts: func pressed, or pressed without func
+lang.parse.handler_class = expected 'class' after '{event}.' (write {head}.class("Name"))
+lang.parse.handler_names = an event handler takes names in quotes: {head}("Name"), found {found}
 # name: the object name, e.g. Enemy.
 lang.parse.param_index = {name}[...] cannot be a parameter: a parameter is a plain name, and an event handler takes a name in quotes: func pressed("{name}")
 lang.parse.param_index_note = to react to one object only, check it inside: if event.object == {name}[1] then ... end
@@ -280,7 +288,8 @@ lang.parse.smooth_needs_values = a smooth change needs the new value and the tim
 lang.parse.expected_assign = expected '=' after the assignment targets, found {found}
 lang.parse.eq_nothing = this comparison does nothing (did you mean '=' instead of '=='?)
 lang.parse.expr_nothing = this expression does nothing: only a call can be used as a statement
-lang.parse.missing_parens = missing parentheses: write {callee}({arg}) to call '{callee}' with a value
+# callee: what is called (wait); arg: the value written after it (2)
+lang.parse.missing_parens = missing parentheses: inside an expression write {callee}({arg})
 lang.parse.cannot_assign = cannot assign to this (only to a name, a field or an index)
 lang.parse.chained_comparison = comparisons cannot be chained (write 'a < b and b < c' instead of 'a < b < c')
 lang.parse.int_too_large = integer literal is too large
@@ -297,6 +306,7 @@ lang.name_meaning.global = a global variable
 lang.name_meaning.builtin = a built-in name
 lang.name_meaning.object = an object
 lang.name_meaning.sound = a sound
+lang.name_meaning.group = a group
 lang.name_meaning.undefined = not defined
 lang.decl.global_already_in_file = global '{name}' is already declared in this file
 lang.decl.global_builtin = '{name}' is a built-in name and cannot be a global
@@ -368,6 +378,9 @@ lang.self.outside_method = 'self' can only be used inside a method
 lang.super.outside_method = 'super' can only be used inside a method
 lang.super.no_parent = 'super' used in class {name}, which does not extend another class
 lang.warn.object_and_sound = '{name}' is both an object and a sound; this means the object — write {module}.{name} for the sound
+lang.warn.object_and_group = '{name}' is both an object and a group; this means the object — write group.{name} for the group
+lang.warn.group_and_sound = '{name}' is both a group and a sound; this means the group — write audio.{name} for the sound
+lang.group.unknown = there is no group named '{name}': nothing in the project makes it with create.Group
 lang.limit.globals = too many global variables in one module
 lang.global.undeclared = there is no global '{name}': no file declares it with 'global {name}'
 lang.global.undeclared_did_you_mean = there is no global '{name}': no file declares it with 'global {name}' (did you mean '{suggestion}'?)
@@ -461,3 +474,49 @@ lang.iter.map_changed = map changed during iteration (a key was added or removed
 
 # Diagnostics
 lang.diag.more_frames = ... {hidden} more frames ...
+
+# Look-alike letters of other scripts (docs/m16.md §3.4)
+# hint line (the label note: is added by the code); ch: the letter of name that differs
+lang.lookalike.note = '{name}' and '{suggestion}' look the same, but the letter '{ch}' in '{name}' is {script}
+# the script of a letter, used as {script} in the texts above
+lang.script.cyrillic = Cyrillic
+lang.script.latin = Latin
+lang.script.greek = Greek
+
+# M16: calls without parentheses, shape words, events without func (docs/m16.md)
+# word: then or do
+lang.parse.command_not_block = {callee} {arg} {word}: a call does not start a block; write the lines that come after it below it
+lang.parse.unit_only_wait = time units work in every and after wait without parentheses: wait 500 ms
+# callee: a property or a variable (Player.x); arg: the values written after it
+lang.call.command_on_value = '{callee}' is a value, not an action: to change it write {callee} = {arg}
+lang.call.command_minus_note = to subtract write {callee} -= {value}
+lang.warn.shape_word_variable = here '{word}' is your variable '{word}', not the shape; for the shape write "{word}" in quotes
+lang.name.shape_word_note = auto, box, circle, texture and collision without quotes work only after body.shape =; elsewhere write "{word}"
+# filter: the first name in quotes
+lang.warn.event_name_declared = this file has its own '{name}', so {name}("{filter}") here calls it instead of starting an event handler; rename your '{name}'
+lang.name.event_note = an event handler needs a name in quotes: {name}("Jump") ... end
+lang.parse.class_event_param = a handler without func takes names in quotes; for a parameter write func {name}({param}) ... end
+
+# M16 part 5: every N unit do ... end (docs/m16.md §5)
+lang.parse.every_do = every needs a time and do: every 1 s do ... end
+# unit: the word written after the time
+lang.parse.every_unit = unknown time unit '{unit}': use ms, s, m or h (no unit means seconds)
+# hint line under "invalid number literal" for 1s, 30ms
+lang.lex.number_unit_glued = write a space between the number and the unit: {number} {unit}
+# callback: update(dt), physicsUpdate(dt), draw() or input(event)
+lang.compile.every_in_callback = every cannot be used in {callback}: it would start a new timer every frame; put it at the top level of the file or in ready()
+lang.compile.every_return = return cannot be used inside every: write break to stop the timer, or continue to skip to its next run
+lang.compile.every_time_positive = the time of every must be more than 0, found {value}
+lang.compile.every_place = every can be written only at the top level of a file, in a class body or in ready()
+lang.every.not_number = every needs a number for its time, got {ty}
+lang.every.not_positive = every needs a time greater than 0, got {value}
+lang.every.not_finite = every needs a finite time
+lang.every.no_engine = every cannot run here: timers need the game engine (run the game with murka run)
+
+# M16 fixes: a stray end after a line that looks like an event header (docs/m16.md §4)
+# header: the right event header (pressed("A")); line: the line of the broken header
+lang.parse.event_own_name = this file has its own '{name}', so {header} on line {line} calls it instead of starting an event handler, and this 'end' has nothing to close
+lang.parse.event_own_name_note = rename your own '{name}' (or remove it); then {header} ... end is an event handler
+lang.parse.event_header_quotes = line {line} is not an event handler: the object's name goes in quotes: {header}
+lang.parse.event_header_parens = line {line} is not an event handler: the event name needs parentheses: {header}
+lang.parse.event_header_case = line {line} is not an event handler: event names are written in small letters: {header}

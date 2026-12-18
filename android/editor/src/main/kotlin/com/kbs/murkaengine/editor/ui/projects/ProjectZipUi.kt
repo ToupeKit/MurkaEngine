@@ -108,6 +108,7 @@ fun rememberProjectZipExporter(app: EditorApplication, onMessage: (String) -> Un
 /** An import problem as the text the user reads. */
 fun importProblemText(context: Context, e: Throwable): String = when (e) {
     is ProjectZip.ImportProblem.NotZip -> context.getString(R.string.zip_import_not_zip)
+    is ProjectZip.ImportProblem.BadNames -> context.getString(R.string.zip_import_bad_names)
     is ProjectZip.ImportProblem.NoProject -> context.getString(R.string.zip_import_no_project)
     is ProjectZip.ImportProblem.Unsafe -> context.getString(R.string.zip_import_unsafe, e.name)
     is ProjectZip.ImportProblem.TooManyFiles -> context.resources.getQuantityString(R.plurals.zip_import_too_many, e.count, e.count)
@@ -160,11 +161,7 @@ fun ImportProjectDialog(app: EditorApplication, uri: Uri, onImported: (String) -
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     file.outputStream().use { ProjectZip.copyLimited(input, it, room) }
                 } ?: throw java.io.IOException("cannot open the file")
-                val z = try {
-                    ZipFile(file)
-                } catch (e: ZipException) {
-                    if ("path" in e.message.orEmpty()) throw e else throw ProjectZip.ImportProblem.NotZip()
-                }
+                val z = ProjectZip.open(file)
                 opened = z
                 ProjectZip.plan(z, context.filesDir.usableSpace)
             }

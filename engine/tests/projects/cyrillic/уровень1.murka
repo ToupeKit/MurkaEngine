@@ -1,0 +1,14 @@
+# Scene "Уровень1": a script import, a picture, a sound and a collision file with Cyrillic
+# names, then a switch to the scene "Рівень2".
+import "помощник"
+import "сцени/спільне"
+
+print(помощник.привет("мир"))
+print(спільне.назва)
+create.Picture("Миска", 0, 0, "картинки/миска.png")
+var текстура = load.texture("картинки/миска.png")
+load.audio("Прыжок", "звуки/прыжок.wav")
+var форма = load.collision("коллизии/чашка.mcol")
+print("уровень 1 готов")
+wait(0.2)
+scene.switch("Рівень2")

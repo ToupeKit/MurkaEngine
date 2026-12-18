@@ -1,6 +1,11 @@
-# A value right after an action on the same line: the parentheses are missing.
-wait 2 then                      # expect-error: missing parentheses: write wait(2) to call 'wait' with a value
-print "hi"                       # expect-error: missing parentheses: write print("hi") to call 'print' with a value
-x = 1
-camera.zoom 2.5                  # expect-error: missing parentheses: write camera.zoom(2.5) to call 'camera.zoom' with a value
-restart x                        # expect-error: missing parentheses: write restart(x) to call 'restart' with a value
+# A call without parentheses is a whole statement (docs/m16.md §1); inside an expression
+# the parentheses are needed, and a call does not start a block.
+wait 2 then                      # expect-error: wait 2 then: a call does not start a block; write the lines that come after it below it
+    print(1)
+end
+x = wait 2                       # expect-error: missing parentheses: inside an expression write wait(2)
+if print 1 then                  # expect-error: missing parentheses: inside an expression write print(1)
+end
+y = 1
+wait(500 ms)                     # expect-error: time units work in every and after wait without parentheses: wait 500 ms
+print 5 s                        # expect-error: time units work in every and after wait without parentheses: wait 500 ms

@@ -13,7 +13,7 @@ use super::Project;
 use super::edit::{EditError, EditResult, Scope, script};
 use super::json::Place;
 use super::lit::quoted;
-use super::names::{free_name, name_problem};
+use super::names::{free_name, name_base, name_problem};
 use super::read::{Object, SceneCode, Script, Sources, callee_path, module_names, parse_script};
 use super::text::{Edit, apply};
 use super::walk::walk_block;
@@ -42,6 +42,20 @@ fn is_name_arg_call(e: &Expr) -> Option<&Expr> {
         _ => callee_path(callee)?.join("."),
     };
     NAME_ARG_CALLS.contains(&path.as_str()).then_some(first)
+}
+
+/// The member arguments of a group call (`create.Group("Menu", "Play", Title)` from the
+/// second argument, `group.Menu.add("Coin")` every argument; `docs/m16.md` §6.7): texts
+/// there name objects, so a renamed object stays in its groups.
+fn group_member_args(e: &Expr) -> &[Expr] {
+    let ExprKind::Call { callee, args, .. } = &e.kind else {
+        return &[];
+    };
+    match callee_path(callee).as_deref() {
+        Some(["create", "Group" | "group"]) => args.get(1..).unwrap_or(&[]),
+        Some(["group", _, "add" | "remove"]) => args,
+        _ => &[],
+    }
 }
 
 /// The project's files with `sources` laid over them.
@@ -135,6 +149,11 @@ fn find_uses(
             if let Some(first) = is_name_arg_call(e) {
                 if matches!(&first.kind, ExprKind::Str(s) if s == name) {
                     exact_texts.push(first.span);
+                }
+            }
+            for arg in group_member_args(e) {
+                if matches!(&arg.kind, ExprKind::Str(s) if s == name) {
+                    exact_texts.push(arg.span);
                 }
             }
             if let ExprKind::Call { callee, args, .. } = &e.kind {
@@ -331,15 +350,7 @@ pub(crate) fn rename(
         .map(|(n, _, _)| n.clone())
         .collect();
     if let Some(why) = name_problem(new_name, &modules) {
-        let base: String = new_name
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        let base = if base.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
-            base
-        } else {
-            o.kind.as_str().to_owned()
-        };
+        let base = name_base(new_name).unwrap_or_else(|| o.kind.as_str().to_owned());
         let is_taken = |n: &str| taken.iter().any(|t| t == n);
         return Err(EditError::new(why).hint(t!(
             SceneEditTryName,

@@ -136,11 +136,18 @@ expressions in braces (`Score: {points}`).
 only): their line values are locked with the hint "rename it to a name without spaces to set this
 here".
 
-### 2.4 Groups: several objects with one name (58b)
+### 2.4 Several objects with one name (58b)
 
 The engine allows several objects with one name (E2): the bare name means the **oldest** of them,
-and handlers react to **each** (`func collision("Coin")`). Paste keeps the name (58b), so groups
-are normal in the scene editor. At run time a line `Coin.alpha = 50` changes the oldest `Coin`
+and handlers react to **each** (`func collision("Coin")`). Paste keeps the name (58b), so objects
+with one name are normal in the scene editor.
+
+> **Wording (M16, `docs/m16.md` §6.8):** since M16 the engine has real **groups**
+> (`create.Group("Menu", PlayButton, Title)`, `engine-api.md` §5.5). The editor's texts therefore
+> say "objects with one name", never "group", for objects that share a name (en/ru/uk strings
+> only). Code identifiers, the JSON field `group` / `groupFirst` and the lock reason `group` keep
+> their names. In this document "group" below still means "objects with one name". The scene
+> editor has no UI for real groups in M16. At run time a line `Coin.alpha = 50` changes the oldest `Coin`
 that exists when the line runs — for a block written after the second `create.Square("Coin", …)`
 that is the **first** coin, not the one above the line. So:
 
@@ -153,8 +160,8 @@ that is the **first** coin, not the one above the line. So:
 
   > Several objects are named **Coin**. A line like `Coin.alpha = 50` changes the first Coin
   > only, so rotation, alpha, color, visibility and physics of this one can't be set here.
-  > Position, size and the values in its create line work for each Coin. Tip: for a group, make
-  > a class (its body sets these values for every object) or use a Picture.
+  > Position, size and the values in its create line work for each Coin. Tip: for objects with one
+  > name, make a class (its body sets these values for every object) or use a Picture.
 
   The rotation handle is hidden for these objects. Its existing attached lines (written by hand)
   are still shown as opaque lines of its block and move with it.
@@ -329,7 +336,7 @@ The editor never writes a name that breaks the code:
   name if free, else `Player2`;
 - `paste` keeps the name (58b, a group); a rename **to** a name another object has is allowed
   and joins that group, after the confirmation "There is already an object named Coin; both will
-  be a group named Coin" (then §2.4 applies);
+  be called Coin" (then §2.4 applies);
 - each error says why and suggests a free name (`Cat2`).
 
 ### 4.6 Draw order and the Layers panel (55a + Layers)

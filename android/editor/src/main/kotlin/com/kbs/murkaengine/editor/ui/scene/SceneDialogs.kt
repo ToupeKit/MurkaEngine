@@ -67,6 +67,7 @@ import com.kbs.murkaengine.editor.scene.MemberChoice
 import com.kbs.murkaengine.editor.scene.Place
 import com.kbs.murkaengine.editor.scene.SceneColor
 import com.kbs.murkaengine.editor.scene.SceneDoc
+import com.kbs.murkaengine.editor.project.ProjectPaths
 import com.kbs.murkaengine.editor.scene.SceneNames
 import com.kbs.murkaengine.editor.scene.SceneObject
 import kotlinx.coroutines.delay
@@ -411,7 +412,7 @@ fun HiddenSheet(doc: SceneDoc, onOpen: (Int) -> Unit, onDismiss: () -> Unit) {
 fun NewSceneDialog(extension: String, existing: List<String>, onCreate: (String) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    val clean = name.trim()
+    val clean = ProjectPaths.nfc(name.trim())
     val valid = SceneNames.isSceneName(clean) && existing.none { it.equals(clean, ignoreCase = true) }
     AlertDialog(
         onDismissRequest = onDismiss,

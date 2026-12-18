@@ -279,7 +279,12 @@
     <string name="msg_open_failed">Could not open the file: %1$s</string>
     <string name="msg_too_big">“%1$s” is too big for the code editor (at most 4 MB).</string>
     <string name="msg_exists">“%1$s” already exists</string>
-    <string name="msg_invalid_name">“%1$s” cannot be a file name</string>
+    <string name="msg_invalid_name">“%1$s” cannot be a file name: no / \\ : * ? \" &lt; &gt; |, no space or dot at the start or end</string>
+    <string name="name_problem_char">“%1$s” cannot be in a file name (not allowed: / \\ : * ? \" &lt; &gt; |)</string>
+    <string name="name_problem_edge">A name cannot start or end with a space or a dot</string>
+    <string name="name_problem_reserved">Windows reserves this name (CON, PRN, AUX, NUL, COM1, LPT1…); choose another</string>
+    <string name="name_problem_long">The name is too long</string>
+    <string name="name_problem_accent">The name has a separate accent mark (%1$s); type the letter again as one letter (й, ё, ї)</string>
     <string name="msg_op_failed">That did not work: %1$s</string>
     <string name="msg_imported">Imported as %1$s</string>
     <string name="msg_run_error">The game stopped: %1$s</string>
@@ -305,7 +310,7 @@
     <!-- Session messages of scene management (docs/scene-editor.md §9) -->
     <string name="msg_mproj_modified">Save or undo the changes of project.mproj first</string>
     <string name="msg_scene_exists">A scene named “%1$s” already exists</string>
-    <string name="msg_scene_invalid_name">“%1$s” cannot be a scene name: use letters, digits and _, starting with a letter or _</string>
+    <string name="msg_scene_invalid_name">“%1$s” cannot be a scene name: use letters of any language, digits and _, starting with a letter or _ (for example Level1)</string>
 
     <!-- Drawer: scenes -->
     <string name="workspace_scenes">Scenes</string>
@@ -317,7 +322,7 @@
     <string name="scene_open_script">Open script</string>
     <string name="scene_new_title">New scene</string>
     <string name="scene_new_hint">Letters, digits and _. Creates %1$s with an empty script.</string>
-    <string name="scene_new_invalid">Use letters, digits and _, starting with a letter or _</string>
+    <string name="scene_new_invalid">Use letters of any language, digits and _, starting with a letter or _ (for example Level1)</string>
 
     <!-- Scene editor (docs/scene-editor.md §8) -->
     <string name="scene_pick">Choose a scene</string>
@@ -450,7 +455,7 @@
     <string name="scene_locked_value">Set in code, line %1$d</string>
     <string name="scene_locked_name">Rename it to a name without spaces to set this here</string>
     <string name="scene_open_code_action">Open code</string>
-    <string name="scene_group_banner">Several objects are named %1$s. A line like %1$s.alpha = 50 changes the first %1$s only, so rotation, alpha, color, visibility and physics of this one can\'t be set here. Position, size and the values in its create line work for each %1$s. Tip: for a group, make a class (its body sets these values for every object) or use a Picture.</string>
+    <string name="scene_group_banner">Several objects are named %1$s. A line like %1$s.alpha = 50 changes the first %1$s only, so rotation, alpha, color, visibility and physics of this one can\'t be set here. Position, size and the values in its create line work for each %1$s. Tip: for objects with one name, make a class (its body sets these values for every object) or use a Picture.</string>
     <string name="scene_camera">Camera</string>
     <string name="scene_camera_delete">Delete camera</string>
     <string name="scene_camera_locked">The camera is set in code (a line written twice or a computed value); change it in the code.</string>
@@ -477,7 +482,7 @@
         <item quantity="one">The %1$d object named %2$s</item>
         <item quantity="other">All %1$d objects named %2$s</item>
     </plurals>
-    <string name="scene_rename_join">There is already an object named %1$s; both will be a group named %1$s.</string>
+    <string name="scene_rename_join">There is already an object named %1$s; both will be called %1$s.</string>
     <string name="scene_rename_group_note">The other objects named %1$s keep the name, and the code that uses %1$s is not changed.</string>
     <string name="scene_rename_next">Next</string>
     <string name="scene_rename_confirm_title">Rename %1$s to %2$s?</string>
@@ -766,6 +771,7 @@
     <string name="zip_import_reading">Reading the zip…</string>
     <string name="zip_import_failed">The project could not be imported: %1$s</string>
     <string name="zip_import_not_zip">This file is not a zip archive.</string>
+    <string name="zip_import_bad_names">The file names in this zip use an old encoding. Pack the project again with 7-Zip or with \"Export project (.zip)\" in the editor.</string>
     <string name="zip_import_no_project">The zip has no project.mproj at its top or in its only folder.</string>
     <string name="zip_import_unsafe">The zip has an unsafe file name (%1$s) and was not imported.</string>
     <plurals name="zip_import_too_many">

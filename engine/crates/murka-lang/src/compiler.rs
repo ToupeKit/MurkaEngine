@@ -12,6 +12,7 @@
 //! the error handler (which rethrows) and one before every `return`, `break` and `continue`
 //! that leaves the `try`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -19,9 +20,9 @@ use murka_i18n::t;
 
 use crate::ast::*;
 use crate::bytecode::{
-    ClassBinding, ClassLock, ClassProto, Constant, FieldProto, FunctionProto, GlobalDecl,
-    GlobalProto, HandlerFilter, HandlerProto, ImportProto, Instr, LineTable, LockType, ModuleProto,
-    TypeCheck, TypeTag,
+    ClassBinding, ClassLock, ClassProto, CommandSite, Constant, FieldProto, FunctionProto,
+    GlobalDecl, GlobalProto, HandlerFilter, HandlerProto, ImportProto, Instr, LineTable, LockType,
+    ModuleProto, TypeCheck, TypeTag,
 };
 use crate::diagnostic::{Diagnostic, MAX_ERRORS, limit_errors};
 use crate::project::{ClassEntry, ClassResolver, FileIndex, MemberKind, own_members};
@@ -77,6 +78,8 @@ pub enum NameMeaning {
     Object,
     /// A known sound name.
     Sound,
+    /// A known group name (`docs/m16.md` §6.5).
+    Group,
     /// Nothing: an "undefined name" error.
     Undefined,
 }
@@ -92,6 +95,7 @@ impl NameMeaning {
             NameMeaning::Builtin => t!(LangNameMeaningBuiltin),
             NameMeaning::Object => t!(LangNameMeaningObject),
             NameMeaning::Sound => t!(LangNameMeaningSound),
+            NameMeaning::Group => t!(LangNameMeaningGroup),
             NameMeaning::Undefined => t!(LangNameMeaningUndefined),
         }
     }
@@ -176,7 +180,11 @@ fn compile_with(
         class_infos: collect_class_infos(module, &project),
         project,
         class_ctx: None,
-        states: vec![FnState::new("<module>".to_owned())],
+        states: vec![FnState {
+            kind: FnKind::Main,
+            ..FnState::new("<module>".to_owned())
+        }],
+        next_kind: FnKind::Other,
         depth: 0,
         too_deep: false,
         own_globals,
@@ -212,6 +220,7 @@ fn compile_with(
         lines: main_state.lines,
         local_names,
         upvalues: Vec::new(),
+        command_sites: main_state.command_sites,
     };
     let mut warnings = compiler.warnings;
     warnings.sort_by_key(|d| (d.loc.line, d.loc.col));
@@ -346,8 +355,49 @@ struct TryCtx {
 }
 
 /// Code being generated for one function.
+/// What a function being compiled is, for the places where `every` may stand
+/// (`docs/m16.md` §5.2, answer 118b) and for `break`/`continue`/`return` in its body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum FnKind {
+    /// A module's top-level code.
+    Main,
+    /// `func ready()` at the top level or in a class.
+    Ready,
+    /// The class-body lines (`Class.<fields>`).
+    ClassBody,
+    /// An engine callback that runs every frame or for every touch: `update(dt)`, ...
+    Callback(&'static str),
+    /// The body of an `every` block.
+    Every,
+    /// Any other function, method, handler or function literal.
+    #[default]
+    Other,
+}
+
+impl FnKind {
+    /// The kind of a function declared with `name` at the top level or in a class.
+    fn of_declared(name: &str) -> FnKind {
+        match name {
+            "ready" => FnKind::Ready,
+            "update" => FnKind::Callback("update(dt)"),
+            "physicsUpdate" => FnKind::Callback("physicsUpdate(dt)"),
+            "draw" => FnKind::Callback("draw()"),
+            "input" => FnKind::Callback("input(event)"),
+            _ => FnKind::Other,
+        }
+    }
+}
+
+/// One class-body line that runs for each new object, in body order: a field default or
+/// property line, or an `every` timer.
+enum ClassInit<'a> {
+    Field(&'a Ident, Option<LockType>, &'a Expr),
+    Every(&'a EveryDecl),
+}
+
 struct FnState {
     name: String,
+    kind: FnKind,
     code: Vec<Instr>,
     lines: LineTable,
     loops: Vec<LoopCtx>,
@@ -362,12 +412,15 @@ struct FnState {
     /// nesting level: only nested `try` statements can be in their error handlers at the
     /// same time, and reusing the slots keeps duplicated `finally` code from using up slots.
     error_slots: Vec<u16>,
+    /// The calls written without parentheses (debug information, see [`CommandSite`]).
+    command_sites: Vec<CommandSite>,
 }
 
 impl FnState {
     fn new(name: String) -> Self {
         FnState {
             name,
+            kind: FnKind::Other,
             code: Vec::new(),
             lines: LineTable::default(),
             loops: Vec::new(),
@@ -375,6 +428,7 @@ impl FnState {
             block_slots: Vec::new(),
             try_depth: 0,
             error_slots: Vec::new(),
+            command_sites: Vec::new(),
         }
     }
 }
@@ -439,6 +493,7 @@ struct ProjectView {
     /// those of the other files).
     objects: HashSet<String>,
     sounds: HashSet<String>,
+    groups: HashSet<String>,
     /// The host's default base class and its prelude index, when it is an engine class.
     default_base: Option<(String, u32)>,
 }
@@ -476,7 +531,7 @@ impl ProjectView {
                 .members
                 .iter()
                 .map(|m| match m {
-                    ClassMember::Handler(_) => false,
+                    ClassMember::Handler(_) | ClassMember::Every(_) => false,
                     _ => own_iter.next().is_some_and(|o| o.2),
                 })
                 .collect();
@@ -509,6 +564,7 @@ impl ProjectView {
             imported_classes,
             objects: current.objects.iter().cloned().collect(),
             sounds: current.sounds.iter().cloned().collect(),
+            groups: current.groups.iter().cloned().collect(),
             default_base,
         }
     }
@@ -687,7 +743,18 @@ struct Compiler<'e> {
     /// The bare word being assigned to a choice property (`Move.type = hello`): the span of
     /// the word and the property, so an undefined word says what the property accepts.
     choice_word: Option<(Span, String)>,
+    /// The kind of the next function [`Compiler::begin_function`] starts.
+    next_kind: FnKind,
 }
+
+/// The hidden prelude native that starts an `every` timer (`docs/m16.md` §5.4): a name no
+/// script can write, so the timer needs no VM instruction of its own.
+pub(crate) const EVERY_NATIVE: &str = "<every>";
+
+/// The hidden prelude native of `wait value unit` with a value that is not a number literal
+/// (`wait delay ms`): `[value, unit word]` → seconds, or a `wait` error when the value is
+/// not a number (the parser builds the call, see `with_time_unit`).
+pub(crate) const WAIT_UNIT_NATIVE: &str = "<wait unit>";
 
 impl Compiler<'_> {
     // ---- emission ---------------------------------------------------------------------------
@@ -1094,6 +1161,7 @@ impl Compiler<'_> {
         let span = stmt.span;
         match &stmt.kind {
             StmtKind::Expr(e) => {
+                self.check_event_call(e);
                 self.compile_expr(e);
                 self.emit(Instr::Pop, span);
             }
@@ -1154,6 +1222,7 @@ impl Compiler<'_> {
                 if !self.resolver.in_function() {
                     self.check_callback_params(name, func, false);
                     self.check_callback_habit(&name.name, name.span);
+                    self.next_kind = FnKind::of_declared(&name.name);
                 }
                 let index = self.compile_function(name.name.clone(), func, false);
                 self.emit(Instr::Closure(index), span);
@@ -1233,9 +1302,14 @@ impl Compiler<'_> {
                 self.compile_expr(value);
                 self.emit(Instr::Throw, span);
             }
+            StmtKind::Every(every) => self.compile_every(every, span, false),
             StmtKind::Return(value) => {
                 if !self.resolver.in_function() {
                     self.error(span, t!(LangFlowReturnOutside));
+                    return;
+                }
+                if self.state().kind == FnKind::Every {
+                    self.error_hints(span, t!(LangCompileEveryReturn), crate::docs::every_hints());
                     return;
                 }
                 // The value stays on the stack while the `finally` copies run.
@@ -1250,6 +1324,13 @@ impl Compiler<'_> {
             }
             StmtKind::Break => {
                 let Some(close) = self.state().loops.last().map(|l| l.close_slots.clone()) else {
+                    if self.state().kind == FnKind::Every {
+                        // Stops the timer: the run returns `true` (§5.4).
+                        self.emit(Instr::True, span);
+                        self.exit_tries(0, span);
+                        self.emit(Instr::Return, span);
+                        return;
+                    }
                     self.error(span, t!(LangFlowBreakOutside));
                     return;
                 };
@@ -1270,6 +1351,12 @@ impl Compiler<'_> {
                     .last()
                     .map(|l| (l.start, l.close_slots.clone()))
                 else {
+                    if self.state().kind == FnKind::Every {
+                        // Ends this run; the timer goes on.
+                        self.exit_tries(0, span);
+                        self.emit(Instr::ReturnNil, span);
+                        return;
+                    }
                     self.error(span, t!(LangFlowContinueOutside));
                     return;
                 };
@@ -1803,11 +1890,18 @@ impl Compiler<'_> {
             return;
         }
         if targets.len() == 1 && values.len() == 1 {
+            // `Cat.body.shape = box`: the bare word is the text (`docs/m16.md` §2).
+            let path = target_path(&targets[0]);
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            if self.check_property_word_typo(&path, &values[0]) {
+                return;
+            }
+            let value = self.property_word_value(&path, &values[0]);
             // The right-hand side is evaluated first, then the target's object and index.
-            self.choice_word = self.choice_word_of(&targets[0], &values[0]);
-            self.compile_expr(&values[0]);
+            self.choice_word = self.choice_word_of(&targets[0], &value);
+            self.compile_expr(&value);
             self.choice_word = None;
-            self.store_target(&targets[0], Some(&values[0]));
+            self.store_target(&targets[0], Some(&value));
             return;
         }
         let names_only = targets.iter().all(|t| matches!(t.kind, ExprKind::Name(_)));
@@ -2080,6 +2174,7 @@ impl Compiler<'_> {
         };
         let Some(members) = self.known_module_members(module) else {
             self.check_sound_module_mistake(module, name);
+            self.check_group_module_member(module, name);
             return;
         };
         if members.contains(&name.name) || !self.means_prelude(module) {
@@ -2105,11 +2200,12 @@ impl Compiler<'_> {
             });
         let found: Vec<&crate::docs::Doc> =
             close.iter().filter_map(|c| docs.get(&key(c))).collect();
-        let hints = if found.is_empty() {
+        let mut hints = if found.is_empty() {
             docs.hints(module)
         } else {
             crate::docs::suggestion_hints(&found)
         };
+        hints.extend(crate::lookalike::note(&name.name, close.iter().copied()));
         let message = match close.first() {
             Some(s) => t!(
                 LangModuleNoMemberDidYouMean,
@@ -2520,7 +2616,11 @@ impl Compiler<'_> {
         if is_method {
             self.resolver.declare_self();
         }
-        self.states.push(FnState::new(name));
+        let kind = std::mem::take(&mut self.next_kind);
+        self.states.push(FnState {
+            kind,
+            ..FnState::new(name)
+        });
     }
 
     /// Ends the function started by [`Compiler::begin_function`] and returns its index.
@@ -2549,6 +2649,7 @@ impl Compiler<'_> {
             lines: state.lines,
             local_names,
             upvalues,
+            command_sites: state.command_sites,
         };
         let index = u32::try_from(self.functions.len()).unwrap_or(u32::MAX);
         self.functions.push(Rc::new(proto));
@@ -2724,7 +2825,7 @@ impl Compiler<'_> {
                 if is_line(i) {
                     if let Some(value) = value {
                         self.check_range(&field.name, Some(value));
-                        defaults.push((field, None, value));
+                        defaults.push(ClassInit::Field(field, None, value));
                     }
                     continue;
                 }
@@ -2734,8 +2835,11 @@ impl Compiler<'_> {
                     lock: lock.clone(),
                 });
                 if let Some(value) = value {
-                    defaults.push((field, lock, value));
+                    defaults.push(ClassInit::Field(field, lock, value));
                 }
+            } else if let ClassMember::Every(every) = member {
+                // A timer of each object, started with the class-body lines (§5.2).
+                defaults.push(ClassInit::Every(every));
             }
         }
 
@@ -2774,6 +2878,7 @@ impl Compiler<'_> {
                     // `event` parameter (engine-api.md §7.1).
                     let hidden_event =
                         func.params.is_empty() && self.is_handler_event(&method.name);
+                    self.next_kind = FnKind::of_declared(&method.name);
                     let index = self.compile_function_with(
                         format!("{name}.{}", method.name),
                         func,
@@ -2787,7 +2892,7 @@ impl Compiler<'_> {
                         handlers.push(Rc::new(proto));
                     }
                 }
-                ClassMember::Field { .. } | ClassMember::Const { .. } => {}
+                ClassMember::Field { .. } | ClassMember::Const { .. } | ClassMember::Every(_) => {}
             }
         }
         let field_init = if defaults.is_empty() {
@@ -2877,8 +2982,8 @@ impl Compiler<'_> {
                 ClassMember::Field { name, .. }
                 | ClassMember::Const { name, .. }
                 | ClassMember::Method { name, .. } => name,
-                // Handlers are table entries, not names.
-                ClassMember::Handler(_) => continue,
+                // Handlers are table entries and timers have no names.
+                ClassMember::Handler(_) | ClassMember::Every(_) => continue,
             };
             if !seen.insert(name.name.as_str()) {
                 let message = t!(
@@ -2923,7 +3028,7 @@ impl Compiler<'_> {
                 ClassMember::Field { name, .. } => ("field", name),
                 ClassMember::Const { name, .. } => ("constant", name),
                 ClassMember::Method { name, .. } => ("method", name),
-                ClassMember::Handler(_) => continue,
+                ClassMember::Handler(_) | ClassMember::Every(_) => continue,
             };
             // An event method (`func collision(other)`) is called by the host, never read as
             // a member: it may share its name with an engine property (`obj.collision`).
@@ -3053,14 +3158,23 @@ impl Compiler<'_> {
 
     /// The function `Class.<fields>` that stores the declared field defaults into a new
     /// instance (`self`); `SetField` checks the locks.
-    fn compile_field_init(
-        &mut self,
-        class: &str,
-        defaults: &[(&Ident, Option<LockType>, &Expr)],
-        span: Span,
-    ) -> u32 {
+    fn compile_field_init(&mut self, class: &str, defaults: &[ClassInit<'_>], span: Span) -> u32 {
+        self.next_kind = FnKind::ClassBody;
         self.begin_function(format!("{class}.<fields>"), true);
-        for (field, lock, value) in defaults {
+        for init in defaults {
+            let (field, lock, value) = match init {
+                ClassInit::Field(field, lock, value) => (field, lock, value),
+                ClassInit::Every(every) => {
+                    self.compile_every(every, every.body.span, true);
+                    continue;
+                }
+            };
+            // A class-body line `body.shape = texture` (`docs/m16.md` §2.1).
+            let path: Vec<&str> = field.name.split('.').collect();
+            if self.check_property_word_typo(&path, value) {
+                continue;
+            }
+            let value = &*self.property_word_value(&path, value);
             self.compile_expr(value);
             if let Some(lock) = lock {
                 self.static_check_only(&field.name, lock, value);
@@ -3208,6 +3322,10 @@ impl Compiler<'_> {
                 self.note_name(name, span, NameMeaning::Object);
                 self.emit_object_name(name, span)
             }
+            None if self.is_group(name) => {
+                self.note_name(name, span, NameMeaning::Group);
+                self.emit_group_name(name, span)
+            }
             None if self.is_sound(name) => {
                 self.note_name(name, span, NameMeaning::Sound);
                 self.emit_sound_name(name, span)
@@ -3220,7 +3338,28 @@ impl Compiler<'_> {
                     .flat_map(|m| m.keys())
                     .chain(&self.project.objects)
                     .chain(&self.project.sounds)
+                    .chain(&self.project.groups)
                     .map(String::as_str);
+                if let Some((suggestion, ch, script)) = self.resolver.lookalike(name, extra.clone())
+                {
+                    // `сount` with a Cyrillic `с`: the plain "did you mean 'count'" would look
+                    // like the same word twice (docs/m16.md §3.4).
+                    let docs = &self.resolver.env().host().docs;
+                    let hints = docs
+                        .get(&suggestion)
+                        .filter(|d| d.kind != crate::docs::DocKind::Module)
+                        .map(|d| crate::docs::suggestion_hints(&[d]))
+                        .unwrap_or_else(|| vec![format!("example: {suggestion}")]);
+                    let message = t!(
+                        LangNameLookalike,
+                        name = name,
+                        suggestion = suggestion.as_str(),
+                        ch = ch.to_string(),
+                        script = script.text()
+                    );
+                    self.error_hints(span, message, hints);
+                    return false;
+                }
                 let docs = &self.resolver.env().host().docs;
                 if let Some(doc) = docs.mistake("name", name) {
                     // `True` → `true`, `null` → `nil`, `toString(5)` → `str(5)`.
@@ -3238,7 +3377,17 @@ impl Compiler<'_> {
                         && self.resolver.env().prelude_index(d.name).is_some()
                 });
                 let member = self.module_member_for(name);
+                let shape_word = self
+                    .resolver
+                    .env()
+                    .host()
+                    .property_words
+                    .values()
+                    .any(|words| words.iter().any(|w| w == name));
                 let (message, hints) = match member.or(prelude_alias) {
+                    // `x = box`: only the shape-word note below, no "did you mean draw.rect?"
+                    // (`docs/m16.md` §2.3).
+                    _ if shape_word => (t!(LangNameUndefined, name = name), Vec::new()),
                     // `round` → `math.round`, `randint` → `random.int`, `rgb` → `'RGB'`.
                     Some(doc) => (
                         if member.is_some() {
@@ -3273,6 +3422,17 @@ impl Compiler<'_> {
                     },
                 };
                 let mut hints = hints;
+                if self.is_handler_event(name) {
+                    // `pressed "Jump"`, `pressed()` (`docs/m16.md` §4.3).
+                    hints.push(crate::docs::note_line(&t!(LangNameEventNote, name = name)));
+                }
+                if shape_word {
+                    // `x = box` (`docs/m16.md` §2.3).
+                    hints.push(crate::docs::note_line(&t!(
+                        LangNameShapeWordNote,
+                        word = name
+                    )));
+                }
                 if let Some((word, prop)) = &self.choice_word {
                     if *word == span {
                         let host = self.resolver.env().host();
@@ -3415,6 +3575,10 @@ impl Compiler<'_> {
         self.resolver.env().is_sound_name(name) || self.project.sounds.contains(name)
     }
 
+    fn is_group(&self, name: &str) -> bool {
+        self.resolver.env().is_group_name(name) || self.project.groups.contains(name)
+    }
+
     /// `Enemy[2]` on a bare known object name (docs/m15.1.md §3): the host's object-index call
     /// (`find.objectAt("Enemy", 2)`), which says how many objects there are when the index
     /// is out of range. Only where a bare `Enemy` would mean the object, so a local list
@@ -3434,6 +3598,52 @@ impl Compiler<'_> {
         self.emit(Instr::Const(n), object.span);
         self.compile_expr(index);
         self.emit(Instr::Call(2), span);
+        true
+    }
+
+    /// `A.exists` / `Menu.exists` on a bare name that means a known object or group here: the
+    /// host's finder call compared with `nil` (`find.object("A") != nil`), so it is `false`
+    /// when nothing of that name is in the scene (also after `destroy.group("Menu")`) instead
+    /// of the "there is no object/group named" error of other members (`docs/m16.md` §6).
+    /// Returns false when it is not that case.
+    fn compile_name_exists(&mut self, object: &Expr, span: Span) -> bool {
+        let ExprKind::Name(name) = &object.kind else {
+            return false;
+        };
+        if !matches!(self.resolver.resolve_local(name), Ok(None))
+            || self.self_member(name).is_some()
+        {
+            return false;
+        }
+        let host = self.resolver.env().host();
+        let (call, meaning) = match self.resolver.resolve_read(name) {
+            Ok(None) if self.is_object(name) => {
+                (host.object_exists_call.clone(), NameMeaning::Object)
+            }
+            Ok(None) if self.is_group(name) => (host.group_exists_call.clone(), NameMeaning::Group),
+            Ok(Some(Binding::Module(i))) if self.is_class_and_object(name, i) => {
+                (host.object_exists_call.clone(), NameMeaning::Object)
+            }
+            Ok(Some(Binding::Prelude(_))) if self.is_engine_class_and_object(name) => {
+                (host.object_exists_call.clone(), NameMeaning::Object)
+            }
+            _ => return false,
+        };
+        let Some((module, member)) = call else {
+            return false;
+        };
+        let Some(prelude) = self.resolver.env().prelude_index(&module) else {
+            return false;
+        };
+        self.note_name(name, object.span, meaning);
+        self.emit(Instr::GetPrelude(prelude), object.span);
+        let k = self.string_constant(&member);
+        self.emit(Instr::GetField(k), object.span);
+        let n = self.string_constant(name);
+        self.emit(Instr::Const(n), object.span);
+        self.emit(Instr::Call(1), span);
+        self.emit(Instr::Nil, span);
+        self.emit(Instr::Ne, span);
         true
     }
 
@@ -3488,6 +3698,10 @@ impl Compiler<'_> {
     /// The run-time lookup of the object named `name`; warns when a sound has the same
     /// name (engine-api.md §2.4).
     fn emit_object_name(&mut self, name: &str, span: Span) -> bool {
+        if self.is_group(name) {
+            let message = t!(LangWarnObjectAndGroup, name = name);
+            self.warn(span, message);
+        }
         if self.is_sound(name) {
             let module = self
                 .resolver
@@ -3508,6 +3722,139 @@ impl Compiler<'_> {
         let k = self.string_constant(name);
         self.emit(Instr::GetHostName(k), span);
         true
+    }
+
+    /// A bare group name: `group.Menu` when the host has a group module, otherwise the
+    /// host-name lookup. Warns when a sound has the same name (the group wins,
+    /// `docs/m16.md` §6.5).
+    fn emit_group_name(&mut self, name: &str, span: Span) -> bool {
+        if self.is_sound(name) {
+            let message = t!(LangWarnGroupAndSound, name = name);
+            self.warn(span, message);
+        }
+        let env = self.resolver.env();
+        let module = env
+            .host()
+            .group_module
+            .as_deref()
+            .and_then(|m| env.prelude_index(m));
+        let k = self.string_constant(name);
+        match module {
+            Some(i) => {
+                self.emit(Instr::GetPrelude(i), span);
+                self.emit(Instr::GetField(k), span);
+            }
+            None => {
+                self.emit(Instr::GetHostName(k), span);
+            }
+        }
+        true
+    }
+
+    /// True if a bare `name` here means the object of that name (the order of
+    /// engine-api.md §2.3: no local, member or variable of that name hides it).
+    fn bare_means_object(&mut self, name: &str) -> bool {
+        if !matches!(self.resolver.resolve_local(name), Ok(None))
+            || self.self_member(name).is_some()
+        {
+            return false;
+        }
+        match self.resolver.resolve_read(name) {
+            Ok(None) => self.is_object(name),
+            Ok(Some(Binding::Module(i))) => self.is_class_and_object(name, i),
+            Ok(Some(Binding::Prelude(_))) => self.is_engine_class_and_object(name),
+            _ => false,
+        }
+    }
+
+    /// True if a bare `name` here means the group of that name (no object, variable or
+    /// built-in of that name comes first).
+    fn bare_means_group(&mut self, name: &str) -> bool {
+        matches!(self.resolver.resolve_local(name), Ok(None))
+            && self.self_member(name).is_none()
+            && matches!(self.resolver.resolve_read(name), Ok(None))
+            && !self.is_object(name)
+            && self.is_group(name)
+    }
+
+    /// The first argument (from 0) of the call `callee(...)` from which bare object names
+    /// are texts ([`crate::HostInfo::object_name_args`]): `create.Group("Menu", PlayButton)`,
+    /// `Menu.add(Coin)` on a bare group name.
+    fn object_name_args_from(&mut self, callee: &Expr) -> Option<usize> {
+        if self.resolver.env().host().object_name_args.is_empty() {
+            return None;
+        }
+        let path: Vec<String> = crate::project::callee_path(callee)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let first = path.first()?.clone();
+        let path = if path.len() == 2 && self.bare_means_group(&first) {
+            let module = self.resolver.env().host().group_module.clone()?;
+            vec![module, first, path[1].clone()]
+        } else if self.means_prelude(&first) {
+            path
+        } else {
+            return None;
+        };
+        self.resolver
+            .env()
+            .host()
+            .object_name_args
+            .iter()
+            .find(|(pattern, _)| {
+                let parts: Vec<&str> = pattern.split('.').collect();
+                parts.len() == path.len()
+                    && parts
+                        .iter()
+                        .zip(&path)
+                        .all(|(p, got)| *p == "*" || p == got)
+            })
+            .map(|(_, from)| usize::from(*from))
+    }
+
+    /// Compiles the arguments of a call; with `names_from`, a bare known object name from
+    /// that argument on is its text (`create.Group("Coins", Coin)` takes every coin).
+    fn compile_call_args(&mut self, args: &[Expr], names_from: Option<usize>) {
+        for (i, arg) in args.iter().enumerate() {
+            if let (Some(from), ExprKind::Name(name)) = (names_from, &arg.kind) {
+                if i >= from && self.bare_means_object(name) {
+                    self.note_name(name, arg.span, NameMeaning::Object);
+                    let k = self.string_constant(name);
+                    self.emit(Instr::Const(k), arg.span);
+                    continue;
+                }
+            }
+            self.compile_expr(arg);
+        }
+    }
+
+    /// `group.Shop` for a group that nothing in the project makes, when the known names are
+    /// complete: an error like an unknown object name (`docs/m16.md` §6.5).
+    fn check_group_module_member(&mut self, module: &str, name: &Ident) {
+        let host = self.resolver.env().host();
+        if host.group_module.as_deref() != Some(module)
+            || !host.object_names_complete
+            || self.is_group(&name.name)
+            || !self.means_prelude(module)
+        {
+            return;
+        }
+        let env = self.resolver.env();
+        let known: Vec<&str> = env
+            .project()
+            .group_names()
+            .iter()
+            .chain(&self.project.groups)
+            .map(String::as_str)
+            .collect();
+        let mut hints = Vec::new();
+        if let Some(s) = crate::resolver::suggest(&name.name, known.iter().copied()) {
+            hints.push(format!("example: {module}.{s}"));
+        }
+        hints.extend(env.host().docs.hints("create.Group"));
+        let message = t!(LangGroupUnknown, name = name.name.as_str());
+        self.error_hints(name.span, message, hints);
     }
 
     /// A bare sound name: `audio.Jump` when the host has a sound module, otherwise the
@@ -3576,6 +3923,11 @@ impl Compiler<'_> {
                 };
                 self.emit(instr, span);
             }
+            ExprKind::Binary {
+                op: op @ (BinaryOp::Eq | BinaryOp::Ne),
+                lhs,
+                rhs,
+            } if self.compile_property_word_comparison(*op, lhs, rhs, span) => {}
             ExprKind::Binary { .. } => {
                 // Left-leaning chains (`a + b + c + ...`) are walked in a loop, so a long sum
                 // does not need one stack frame per term.
@@ -3606,11 +3958,16 @@ impl Compiler<'_> {
             ExprKind::Call {
                 callee,
                 args,
-                implicit,
+                style,
             } => {
-                if *implicit {
-                    self.compile_action(callee, span);
-                    return;
+                match style {
+                    CallStyle::Implicit => {
+                        self.compile_action(callee, span);
+                        return;
+                    }
+                    // `Player.x 5`: a value, not an action (`docs/m16.md` §1.4).
+                    CallStyle::Command if self.command_on_value(callee, args, span) => return,
+                    _ => {}
                 }
                 if args.len() > MAX_ARGS {
                     self.error(span, t!(LangCallTooManyArgs, max = MAX_ARGS));
@@ -3622,12 +3979,12 @@ impl Compiler<'_> {
                     self.check_module_member(object, name);
                     self.check_call_arity(callee, args.len(), span);
                     self.check_literal_args(callee, args, span);
+                    let names_from = self.object_name_args_from(callee);
                     self.compile_member_object(object);
-                    for arg in args {
-                        self.compile_expr(arg);
-                    }
+                    self.compile_call_args(args, names_from);
                     let k = self.string_constant(&name.name);
                     self.emit(Instr::Invoke(k, args.len() as u8), span);
+                    self.note_command_site(*style, callee, args);
                     return;
                 }
                 if let ExprKind::Super(name) = &callee.kind {
@@ -3640,6 +3997,7 @@ impl Compiler<'_> {
                     self.emit(Instr::GetModule(class_var), callee.span);
                     let k = self.string_constant(&name.name);
                     self.emit(Instr::SuperInvoke(k, args.len() as u8), span);
+                    self.note_command_site(*style, callee, args);
                     return;
                 }
                 if let ExprKind::Name(name) = &callee.kind {
@@ -3653,6 +4011,7 @@ impl Compiler<'_> {
                         }
                         let k = self.string_constant(name);
                         self.emit(Instr::Invoke(k, args.len() as u8), span);
+                        self.note_command_site(*style, callee, args);
                         return;
                     }
                     self.check_call_ranges(name, args);
@@ -3671,6 +4030,7 @@ impl Compiler<'_> {
                     self.compile_expr(arg);
                 }
                 self.emit(Instr::Call(args.len() as u8), span);
+                self.note_command_site(*style, callee, args);
             }
             ExprKind::FString(parts) => {
                 for part in parts {
@@ -3727,6 +4087,9 @@ impl Compiler<'_> {
                 }
             }
             ExprKind::Field { object, name } => {
+                if name.name == "exists" && self.compile_name_exists(object, span) {
+                    return;
+                }
                 self.check_module_member(object, name);
                 self.compile_member_object(object);
                 let k = self.string_constant(&name.name);
@@ -3920,6 +4283,52 @@ impl Compiler<'_> {
     /// host's tween hook with the object, the property name, the list of targets and the
     /// time. The VM knows nothing about tweens.
     #[inline(never)]
+    /// `every N unit do ... end` (`docs/m16.md` §5.4): calls the hidden native
+    /// [`EVERY_NATIVE`] with the owner (`self` in a class body, otherwise `nil`: the owner of
+    /// the running code), the time, the unit's seconds and the body as a closure. In the body
+    /// `break` returns `true` (stop the timer) and `continue` returns `nil`.
+    fn compile_every(&mut self, every: &EveryDecl, span: Span, class_body: bool) {
+        let state = self.state();
+        let allowed = matches!(state.kind, FnKind::Main | FnKind::Ready | FnKind::ClassBody)
+            && state.loops.is_empty();
+        if !allowed {
+            let message = match state.kind {
+                FnKind::Callback(callback) => t!(LangCompileEveryInCallback, callback = callback),
+                _ => t!(LangCompileEveryPlace),
+            };
+            self.error_hints(span, message, crate::docs::every_hints());
+            return;
+        }
+        if let Some(value) = never_positive(&every.interval) {
+            let message = t!(LangCompileEveryTimePositive, value = value.as_str());
+            self.error_hints(every.interval.span, message, crate::docs::every_hints());
+            return;
+        }
+        let Some(native) = self.resolver.env().prelude_index(EVERY_NATIVE) else {
+            // A compile without the VM's prelude (a unit test): nothing can run it.
+            self.error(span, t!(LangEveryNoEngine));
+            return;
+        };
+        self.emit(Instr::GetPrelude(native), span);
+        if class_body {
+            self.emit(Instr::GetLocal(0), span);
+        } else {
+            self.emit(Instr::Nil, span);
+        }
+        self.compile_expr(&every.interval);
+        let factor = every.unit.seconds();
+        let k = self.constant(
+            ConstantKey::Float(factor.to_bits()),
+            Constant::Float(factor),
+        );
+        self.emit(Instr::Const(k), every.interval.span);
+        self.next_kind = FnKind::Every;
+        let index = self.compile_function("every".to_owned(), &every.body, false);
+        self.emit(Instr::Closure(index), span);
+        self.emit(Instr::Call(4), span);
+        self.emit(Instr::Pop, span);
+    }
+
     fn compile_tween(&mut self, object: &Expr, property: &Ident, values: &[Expr], span: Span) {
         let Some((seconds, targets)) = values.split_last().filter(|(_, t)| !t.is_empty()) else {
             return self.error_hints(
@@ -3940,6 +4349,153 @@ impl Compiler<'_> {
         self.compile_expr(seconds);
         let k = self.string_constant(&property.name);
         self.emit(Instr::Tween(k), span);
+    }
+
+    /// `pressed("A")` at the top level that is a call: the file declares its own
+    /// `pressed`, so the parser did not read a handler there (`docs/m16.md` §4.2).
+    fn check_event_call(&mut self, e: &Expr) {
+        if self.resolver.in_function() || self.class_ctx.is_some() {
+            return;
+        }
+        let ExprKind::Call {
+            callee,
+            args,
+            style: CallStyle::Parens,
+        } = &e.kind
+        else {
+            return;
+        };
+        let ExprKind::Name(name) = &callee.kind else {
+            return;
+        };
+        let Some(ExprKind::Str(filter)) = args.first().map(|a| &a.kind) else {
+            return;
+        };
+        if !args.iter().all(|a| matches!(a.kind, ExprKind::Str(_))) || !self.is_handler_event(name)
+        {
+            return;
+        }
+        let message = t!(
+            LangWarnEventNameDeclared,
+            name = name.as_str(),
+            filter = filter.as_str()
+        );
+        self.warn(e.span, message);
+    }
+
+    /// The words a property takes without quotes (`HostInfo::property_words`) when
+    /// `path` ends with it: `Cat.body.shape`, `body.shape`, `self.body.shape`.
+    fn property_words_of(&self, path: &[&str]) -> Option<Vec<String>> {
+        let host = self.resolver.env().host();
+        host.property_words.iter().find_map(|(property, words)| {
+            let parts: Vec<&str> = property.split('.').collect();
+            path.ends_with(&parts).then(|| words.clone())
+        })
+    }
+
+    /// `value` with a bare property word in quotes (`body.shape = box` → `"box"`,
+    /// `docs/m16.md` §2) when `path` is the target property; else `value` itself. A
+    /// variable the user made with that name keeps its meaning (with a warning).
+    fn property_word_value<'v>(&mut self, path: &[&str], value: &'v Expr) -> Cow<'v, Expr> {
+        let ExprKind::Name(word) = &value.kind else {
+            return Cow::Borrowed(value);
+        };
+        let Some(words) = self.property_words_of(path) else {
+            return Cow::Borrowed(value);
+        };
+        if !words.iter().any(|w| w == word) {
+            return Cow::Borrowed(value);
+        }
+        if self.is_user_variable(word) {
+            let message = t!(LangWarnShapeWordVariable, word = word.as_str());
+            self.warn(value.span, message);
+            return Cow::Borrowed(value);
+        }
+        Cow::Owned(Expr {
+            kind: ExprKind::Str(word.clone()),
+            span: value.span,
+        })
+    }
+
+    /// `body.shape = Box`, `body.shape = rect`: a word close to a property word (by case,
+    /// a docs alias or one typo), and not a name of the user's. Reports "did you mean" and
+    /// returns true.
+    fn check_property_word_typo(&mut self, path: &[&str], value: &Expr) -> bool {
+        let ExprKind::Name(word) = &value.kind else {
+            return false;
+        };
+        let Some(words) = self.property_words_of(path) else {
+            return false;
+        };
+        if words.iter().any(|w| w == word) || self.is_user_variable(word) || self.is_object(word) {
+            return false;
+        }
+        let docs = &self.resolver.env().host().docs;
+        let by_alias = words.iter().find(|w| {
+            docs.get(&format!("shapeWord.{w}"))
+                .is_some_and(|d| d.aliases.contains(&word.as_str()))
+        });
+        let suggestion = by_alias.cloned().or_else(|| {
+            words
+                .iter()
+                .find(|w| w.to_lowercase() == word.to_lowercase())
+                .or_else(|| {
+                    words
+                        .iter()
+                        .find(|w| crate::resolver::edit_distance(word, w) <= 1)
+                })
+                .cloned()
+        });
+        let Some(suggestion) = suggestion else {
+            return false;
+        };
+        let hints = docs
+            .get(&format!("shapeWord.{suggestion}"))
+            .map(|d| crate::docs::suggestion_hints(&[d]))
+            .unwrap_or_default();
+        let message = t!(
+            LangNameUndefinedDidYouMean,
+            name = word.as_str(),
+            suggestion = suggestion.as_str()
+        );
+        self.error_hints(value.span, message, hints);
+        true
+    }
+
+    /// `Cat.body.shape == circle` (either side): compiles the comparison with the word as a
+    /// text and returns true; false when it is not that case.
+    fn compile_property_word_comparison(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> bool {
+        let left_path = target_path(lhs);
+        let right_path = target_path(rhs);
+        let left_path: Vec<&str> = left_path.iter().map(String::as_str).collect();
+        let right_path: Vec<&str> = right_path.iter().map(String::as_str).collect();
+        let left = self.property_word_value(&right_path, lhs);
+        let right = self.property_word_value(&left_path, rhs);
+        if matches!((&left, &right), (Cow::Borrowed(_), Cow::Borrowed(_))) {
+            return false;
+        }
+        self.compile_expr(&left);
+        self.compile_expr(&right);
+        self.emit(binary_instr(op), span);
+        true
+    }
+
+    /// A variable the user made: a local, a parameter, a module-level name or a `global`
+    /// (not a member, an object or a built-in).
+    fn is_user_variable(&mut self, name: &str) -> bool {
+        if matches!(self.resolver.resolve_local(name), Ok(Some(_))) {
+            return true;
+        }
+        matches!(
+            self.resolver.resolve_read(name),
+            Ok(Some(Binding::Module(_) | Binding::Global))
+        )
     }
 
     /// True if the host has an event named `name` (`pressed`, `collision`, ...).
@@ -4035,12 +4591,16 @@ impl Compiler<'_> {
             Some(_) => None,
         };
         if let Some(message) = message {
-            let hints = self
+            let mut hints = self
                 .resolver
                 .env()
                 .host()
                 .docs
                 .hints(&format!("handler.{doc_event}"));
+            if !handler.with_func {
+                // The hints show the form the user wrote (`docs/m16.md` §4.3).
+                hints = hints.iter().map(|h| without_func(h, &doc_event)).collect();
+            }
             self.error_hints(handler.event.span, message, hints);
             return None;
         }
@@ -4074,7 +4634,8 @@ impl Compiler<'_> {
     /// A warning for a handler of an object name that no scene and no creating call of the
     /// project defines (a typo such as `func pressed("PlayButon")` would never run).
     fn check_handler_name(&mut self, name: &str, span: Span) {
-        if self.is_object(name) {
+        // A group's name matches its members (`docs/m16.md` §6.6).
+        if self.is_object(name) || self.is_group(name) {
             return;
         }
         let env = self.resolver.env();
@@ -4086,7 +4647,11 @@ impl Compiler<'_> {
             .chain(&self.project.objects);
         let mut best: Option<(usize, &str)> = None;
         for candidate in known {
-            let d = crate::resolver::edit_distance(name, candidate);
+            let d = if crate::lookalike::difference(name, candidate).is_some() {
+                0
+            } else {
+                crate::resolver::edit_distance(name, candidate)
+            };
             if d <= 2 && best.is_none_or(|(bd, bc)| d < bd || (d == bd && candidate.as_str() < bc))
             {
                 best = Some((d, candidate));
@@ -4131,7 +4696,13 @@ impl Compiler<'_> {
     #[inline(never)]
     fn compile_action(&mut self, callee: &Expr, span: Span) {
         let text = short_text(callee);
-        if let Some(message) = self.known_non_action(callee, &text) {
+        if let Some(non_action) = self.known_non_action(callee) {
+            let message = match non_action {
+                NonAction::Class(name) => t!(LangActionNothingClassCreate, name = name.as_str()),
+                NonAction::Value | NonAction::Module => {
+                    t!(LangActionNothingValue, name = text.as_str())
+                }
+            };
             return self.error(span, message);
         }
         self.check_call_arity(callee, 0, span);
@@ -4140,10 +4711,83 @@ impl Compiler<'_> {
         self.emit(Instr::CallAction(k), span);
     }
 
-    /// The error for a statement whose value the compiler knows is not callable.
-    fn known_non_action(&mut self, callee: &Expr, text: &str) -> Option<String> {
-        let value = || t!(LangActionNothingValue, name = text);
-        let class = |name: &str| t!(LangActionNothingClassCreate, name = name);
+    /// `Player.x 5`, `score -1`: a call without parentheses of a value the compiler knows
+    /// is not callable (`docs/m16.md` §1.4). Reports it and returns true. Classes (`Enemy
+    /// 5` makes an instance) and modules (their own message) are left to the call.
+    /// Records the call instruction just emitted when it was written without parentheses,
+    /// so that a run-time "cannot call" names the value and how to change it
+    /// (`docs/m16.md` §1.4: `Кот.x 5`, where only the running game knows `Кот`).
+    fn note_command_site(&mut self, style: CallStyle, callee: &Expr, args: &[Expr]) {
+        if style != CallStyle::Command {
+            return;
+        }
+        let minus = match args {
+            [
+                Expr {
+                    kind:
+                        ExprKind::Unary {
+                            op: UnaryOp::Neg,
+                            operand,
+                        },
+                    ..
+                },
+            ] => Some(value_text(operand)),
+            _ => None,
+        };
+        let state = self.state();
+        let Some(instr) = state
+            .code
+            .len()
+            .checked_sub(1)
+            .and_then(|i| u32::try_from(i).ok())
+        else {
+            return;
+        };
+        state.command_sites.push(CommandSite {
+            instr,
+            callee: short_text(callee),
+            args: args.iter().map(value_text).collect::<Vec<_>>().join(", "),
+            minus,
+        });
+    }
+
+    fn command_on_value(&mut self, callee: &Expr, args: &[Expr], span: Span) -> bool {
+        let text = short_text(callee);
+        if self.known_non_action(callee) != Some(NonAction::Value) {
+            return false;
+        }
+        let values: Vec<String> = args.iter().map(value_text).collect();
+        let message = t!(
+            LangCallCommandOnValue,
+            callee = text.as_str(),
+            arg = values.join(", ")
+        );
+        let mut hints = Vec::new();
+        if let [
+            Expr {
+                kind:
+                    ExprKind::Unary {
+                        op: UnaryOp::Neg,
+                        operand,
+                    },
+                ..
+            },
+        ] = args
+        {
+            hints.push(crate::docs::note_line(&t!(
+                LangCallCommandMinusNote,
+                callee = text.as_str(),
+                value = value_text(operand)
+            )));
+        }
+        self.error_hints(span, message, hints);
+        true
+    }
+
+    /// What the compiler knows makes a statement's callee not callable.
+    fn known_non_action(&mut self, callee: &Expr) -> Option<NonAction> {
+        let value = || NonAction::Value;
+        let class = |name: &str| NonAction::Class(name.to_owned());
         let not_callable = |lock: &LockType| !matches!(lock, LockType::Func | LockType::Any);
         match &callee.kind {
             ExprKind::Name(name) if self.is_self_member_name(name) => {
@@ -4186,7 +4830,7 @@ impl Compiler<'_> {
                         .get(name)
                         .is_some_and(|i| i.module) =>
                 {
-                    Some(value())
+                    Some(NonAction::Module)
                 }
                 Binding::Global => {
                     let (_, lock) = self.global_traits(name);
@@ -4221,6 +4865,65 @@ impl Compiler<'_> {
     }
 }
 
+/// The names of an assignment target from its root: `Cat.body.shape` → `Cat`, `body`,
+/// `shape`; `self.body.shape` → `self`, `body`, `shape`. Empty for other targets.
+fn target_path(target: &Expr) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut e = target;
+    loop {
+        match &e.kind {
+            ExprKind::Field { object, name } => {
+                parts.push(name.name.clone());
+                e = object;
+            }
+            ExprKind::Name(n) => {
+                parts.push(n.clone());
+                break;
+            }
+            ExprKind::SelfRef => {
+                parts.push("self".to_owned());
+                break;
+            }
+            _ => {
+                parts.push(String::new());
+                break;
+            }
+        }
+    }
+    parts.reverse();
+    parts
+}
+
+/// A hint line of an event handler in the form without `func` (`docs/m16.md` §4.3):
+/// `func pressed("Name") ... end` → `pressed("Name") ... end`. A form with a parameter
+/// (`func collision(other)`) keeps its `func`.
+fn without_func(line: &str, event: &str) -> String {
+    let pattern = format!("func {event}");
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(i) = rest.find(&pattern) {
+        let after = &rest[i + pattern.len()..];
+        let bare =
+            after.starts_with("(\"") || after.starts_with("()") || after.starts_with(".class(");
+        out.push_str(&rest[..i]);
+        out.push_str(if bare { event } else { &pattern });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Why a statement's callee cannot be called ([`Compiler::known_non_action`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NonAction {
+    /// A value: a property, a locked variable, an import.
+    Value,
+    /// A class (the name).
+    Class(String),
+    /// An engine module (`create`).
+    Module,
+}
+
 fn binary_instr(op: BinaryOp) -> Instr {
     match op {
         BinaryOp::Add => Instr::Add,
@@ -4242,6 +4945,25 @@ fn binary_instr(op: BinaryOp) -> Instr {
         BinaryOp::Gt => Instr::Gt,
         BinaryOp::Ge => Instr::Ge,
     }
+}
+
+/// The text of an `every` time that is a number literal not greater than 0 (`every 0 s`,
+/// `every -1 do`): such a timer could never run.
+fn never_positive(interval: &Expr) -> Option<String> {
+    let value = match &interval.kind {
+        ExprKind::Int(n) => *n as f64,
+        ExprKind::Float(f) => *f,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => match operand.kind {
+            ExprKind::Int(n) => -(n as f64),
+            ExprKind::Float(f) => -f,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (value <= 0.0).then(|| value_text(interval))
 }
 
 #[cfg(test)]

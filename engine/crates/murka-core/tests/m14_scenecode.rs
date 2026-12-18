@@ -721,6 +721,40 @@ fn insertion_point() {
     );
 }
 
+/// M16 part 6E: handlers without `func` and `every` blocks are declarations too, so a new
+/// object goes above them, never below or inside them.
+#[test]
+fn insertion_point_before_bare_handlers_and_every() {
+    let add = "{op: \"add\", kind: \"Square\", props: {x: 1, y: 2}}";
+    let bare = "pressed(\"Jump\")\n    print(1)\nend\n";
+    assert_eq!(
+        edit(bare, add),
+        "create.Square(\"Square1\", 1, 2, 100, 100)\n\npressed(\"Jump\")\n    print(1)\nend\n"
+    );
+    let one_line = "released(\"A\") print(1) end\n";
+    assert_eq!(
+        edit(one_line, add),
+        "create.Square(\"Square1\", 1, 2, 100, 100)\n\nreleased(\"A\") print(1) end\n"
+    );
+    let every = "var n = 0\n# tick\nevery 1 s do\n    n += 1\nend\nfunc f()\nend\n";
+    assert_eq!(
+        edit(every, add),
+        "var n = 0\ncreate.Square(\"Square1\", 1, 2, 100, 100)\n\n# tick\nevery 1 s do\n    n += 1\nend\nfunc f()\nend\n"
+    );
+    // `every` that is only a variable stays ordinary code: the object goes at the end.
+    let var_every = "var every = 1.2\nwait(every)\n";
+    assert_eq!(
+        edit(var_every, add),
+        "var every = 1.2\nwait(every)\ncreate.Square(\"Square1\", 1, 2, 100, 100)\n"
+    );
+    // With objects, after the last object block, still above the timer.
+    let with_object = "create.Square(\"Square1\", 0, 0, 5, 5)\nevery 2 do\n    print(1)\nend\n";
+    assert_eq!(
+        edit(with_object, add),
+        "create.Square(\"Square1\", 0, 0, 5, 5)\ncreate.Square(\"Square2\", 1, 2, 100, 100)\nevery 2 do\n    print(1)\nend\n"
+    );
+}
+
 #[test]
 fn bad_names_are_refused_with_a_suggestion() {
     let e = refused(

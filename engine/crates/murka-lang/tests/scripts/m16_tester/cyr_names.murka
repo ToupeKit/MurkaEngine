@@ -1,0 +1,29 @@
+# Cyrillic and accented names for variables, functions, classes, fields, maps.
+var имя = "Мурка"
+var ёж = 3
+func привет(кто)
+    print("Привет, " + кто)
+    return "Привет, " + кто
+end
+class Кот
+    var жизни = 9
+    func мяу()
+        return "мяу" * 2
+    end
+end
+var к = Кот()
+привет(имя)
+привет имя
+print(ёж + 1)
+print(к.жизни, к.мяу())
+var карта = {ключ: 1, "ключ2": 2}
+print(карта["ключ"], карта["ключ2"])
+var é = 1
+var ǆ = 2
+print(é + ǆ)
+# expect: Привет, Мурка
+# expect: Привет, Мурка
+# expect: 4
+# expect: 9 мяумяу
+# expect: 1 2
+# expect: 3

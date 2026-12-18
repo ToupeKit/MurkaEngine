@@ -48,6 +48,17 @@ pub(crate) fn find_object(w: &World, name: &str) -> Option<NodeId> {
         .find(|&id| is_object(w, id))
 }
 
+/// "there is no object named 'Кот'", with a note when an object's name looks the same but
+/// has a letter of another script (`docs/m16.md` §3.4).
+pub(crate) fn no_such_object(w: &World, name: &str) -> RuntimeError {
+    let names: Vec<&str> = w
+        .tree
+        .names()
+        .filter(|n| find_object(w, n).is_some())
+        .collect();
+    err(t!(CoreObjectNoSuchName, name = name)).with_hints(murka_lang::lookalike::note(name, names))
+}
+
 /// Is there a class `name` in any file of the project?
 pub(crate) fn project_has_class(vm: &mut Vm<World>, name: &str) -> bool {
     vm.project_index()
@@ -290,6 +301,7 @@ pub(crate) const CREATE_KINDS: &[&str] = &[
     "Animation",
     "Scroll",
     "Joystick",
+    "Group",
 ];
 
 /// `Square` for `square`.
@@ -324,6 +336,7 @@ pub(crate) fn shape_clash(kind: &str, class: &str) -> String {
             "Picture" => t!(CoreCreateWhatPicture),
             "Scroll" => t!(CoreCreateWhatScroll),
             "Joystick" => t!(CoreCreateWhatJoystick),
+            "Group" => t!(CoreCreateWhatGroup),
             _ => t!(CoreCreateWhatAnimation),
         };
         if kind == class {
@@ -417,6 +430,20 @@ fn create_joystick(
 ) -> Result<Value, RuntimeError> {
     check_shape_name(vm, "Joystick")?;
     super::joystick::create_joystick(vm, w, args)
+}
+
+fn create_group(vm: &mut Vm<World>, w: &mut World, args: &[Value]) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "Group")?;
+    super::group::create_group(vm, w, args)
+}
+
+fn create_group_lc(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    check_shape_name(vm, "group")?;
+    super::group::create_group(vm, w, args)
 }
 
 fn create_joystick_lc(
@@ -633,7 +660,7 @@ fn destroy_object(
     let target = args[1];
     let id = if let Some(name) = vm.as_str(target) {
         let name = name.to_owned();
-        find_object(w, &name).ok_or_else(|| err(t!(CoreObjectNoSuchName, name = name)))?
+        find_object(w, &name).ok_or_else(|| no_such_object(w, &name))?
     } else if let Some(id) = node_of_value(vm, w, target) {
         if !w.tree.is_alive(id) {
             // Destroying an object twice changes nothing.
@@ -1581,6 +1608,63 @@ fn can_be_smooth(w: &World, id: NodeId, full: &str) -> bool {
 
 /// The tween hook: `obj.p.smooth = targets..., seconds` gives
 /// `[obj, "p", [targets], seconds]`.
+/// The VM's timer hook (`docs/m16.md` §5.4): `every N unit do ... end` passes
+/// `[owner, seconds, body]`; the VM checked the seconds. The owner is the object of a
+/// class-body `every`, otherwise the owner of the running code (an object's `ready()` or
+/// the scene); the timer stops with it.
+pub(crate) fn timer_hook(
+    vm: &mut Vm<World>,
+    w: &mut World,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let &[owner, seconds, body] = args else {
+        return Err(err(
+            "internal error: the timer hook takes three values".to_owned()
+        ));
+    };
+    let Value::Float(interval) = seconds else {
+        return Err(err(
+            "internal error: the time of a timer is not a number".to_owned()
+        ));
+    };
+    if w.script.timer_count + w.script.new_timers.len() >= super::MAX_TIMERS {
+        // A class-body `every` whose runs create objects of the same class: the timers
+        // would multiply every frame (`docs/murkapl.md` §7.7).
+        let example = murka_lang::docs::example_label();
+        let mut hints = vec![
+            murka_lang::docs::note_line(&t!(CoreEveryTooManyNote)),
+            example,
+            "  every 1 s do".to_owned(),
+            "      create.class.Enemy(\"Enemy\", 0, 0)".to_owned(),
+            "  end".to_owned(),
+        ];
+        hints.extend(
+            vm.docs()
+                .hints("every")
+                .into_iter()
+                .filter(|h| h.starts_with(&murka_lang::docs::usage_label())),
+        );
+        return Err(
+            err(t!(CoreEveryTooMany, max = super::MAX_TIMERS.to_string())).with_hints(hints),
+        );
+    }
+    let scene = w.current_scene().map_or(0, |s| s.root.to_bits());
+    let owner = if owner.is_nil() {
+        vm.current_fiber()
+            .and_then(|f| vm.fiber_owner(f))
+            .map_or(scene, |o| o.0)
+    } else {
+        node_of_value(vm, w, owner).map_or(scene, NodeId::to_bits)
+    };
+    let body = vm.root(body);
+    w.script.new_timers.push(super::NewTimer {
+        owner,
+        interval,
+        body,
+    });
+    Ok(Value::Nil)
+}
+
 pub(crate) fn tween_hook(
     vm: &mut Vm<World>,
     w: &mut World,
@@ -1646,6 +1730,11 @@ pub(crate) fn tween_hook(
                 whole,
             },
         );
+        return Ok(Value::Nil);
+    }
+
+    // `Menu.alpha.smooth = 0, 0.5`: every object of the group (`docs/m16.md` §6.4).
+    if super::group::smooth(vm, w, args, tween_hook)? {
         return Ok(Value::Nil);
     }
 
@@ -1941,7 +2030,7 @@ fn host_name(vm: &mut Vm<World>, w: &mut World, name: Value) -> Result<Value, Ru
     let name = text(vm, name, &t!(CoreValueWhatAnObjectName))?;
     match find_object(w, &name) {
         Some(id) => object_value(vm, w, id),
-        None => Err(err(t!(CoreObjectNoSuchName, name = name))),
+        None => Err(no_such_object(w, &name)),
     }
 }
 
@@ -2018,6 +2107,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         .method("Animation", 2, None, create_animation)
         .method("Scroll", 5, Some(5), create_scroll)
         .method("Joystick", 6, Some(6), create_joystick)
+        .method("Group", 1, None, create_group)
         .method("Scene", 1, Some(1), create_scene_removed)
         .method("square", 5, Some(5), create_square_lc)
         .method("circle", 4, Some(4), create_circle_lc)
@@ -2026,6 +2116,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         .method("animation", 2, None, create_animation_lc)
         .method("scroll", 5, Some(5), create_scroll_lc)
         .method("joystick", 6, Some(6), create_joystick_lc)
+        .method("group", 1, None, create_group_lc)
         .method("scene", 1, Some(1), create_scene_removed)
         .property(
             "class",
@@ -2053,12 +2144,14 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         .method("object", 1, Some(1), destroy_object)
         .method("shape", 1, Some(1), destroy_shape)
         .method("class", 1, Some(1), destroy_class)
+        .method("group", 1, Some(1), super::group::destroy_group)
         .method("all", 0, Some(0), destroy_all);
     let find = NativeClassDesc::<World>::new("find")
         .method("object", 1, Some(1), find_object_native)
         .method("objects", 1, Some(1), find_objects_native)
         .method("objectAt", 2, Some(2), find_object_at_native)
-        .method("class", 1, Some(1), find_class_native);
+        .method("class", 1, Some(1), find_class_native)
+        .method("group", 1, Some(1), super::group::find_group);
     let load = NativeClassDesc::<World>::new("load")
         .method("texture", 1, Some(1), load_texture)
         .method("font", 1, Some(1), load_font)
@@ -2117,6 +2210,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
     .method("reset", 0, Some(0), camera_reset)
     .method("shake", 3, Some(3), super::shake::camera_shake);
     let audio = super::sound::audio_module();
+    let group = super::group::group_module();
     let touch = module_read_only!(NativeClassDesc::<World>::new("touch"), touch_get;
         "x", "y", "pressed", "id", "count")
     .hooks(NativeHooks {
@@ -2129,7 +2223,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         "cpu", "gpu", "ram");
     for module in [
         create, destroy, find, load, save, scene, game, screen, draw, camera, audio, touch, device,
-        hardware,
+        hardware, group,
     ] {
         vm.register_native_module(module, NativeHandle(0))?;
     }
@@ -2140,6 +2234,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
         ("Scroll", class_ids.scroll),
         ("Joystick", class_ids.joystick),
         ("Camera", class_ids.camera),
+        ("Group", class_ids.group),
     ] {
         let class = vm
             .native_class(id)
@@ -2163,6 +2258,7 @@ pub(crate) fn register_modules(vm: &mut Vm<World>, w: &World) -> Result<(), Stri
     vm.register_native("RGB", 3, Some(3), rgb);
     vm.register_native("RGBA", 4, Some(4), rgb);
     vm.set_tween_hook(Some(tween_hook));
+    vm.set_timer_hook(Some(timer_hook));
     vm.set_host_name_hook(Some(host_name));
     vm.add_docs(super::docs::DOCS);
     Ok(())

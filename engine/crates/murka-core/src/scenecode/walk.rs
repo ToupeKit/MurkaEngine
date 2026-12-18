@@ -96,6 +96,10 @@ pub(crate) fn walk_stmt<'a>(
                     ClassMember::Const { value, .. } => walk_expr(value, Some(&what), f),
                     ClassMember::Method { func, .. } => walk_function(func, &what, f),
                     ClassMember::Handler(h) => walk_function(&h.func, &what, f),
+                    ClassMember::Every(e) => {
+                        walk_expr(&e.interval, Some(&what), f);
+                        walk_function(&e.body, &what, f);
+                    }
                 }
             }
         }
@@ -119,6 +123,10 @@ pub(crate) fn walk_stmt<'a>(
         StmtKind::While { cond, body } => {
             walk_expr(cond, inside, f);
             walk_block(body, Some(&nested("while")), f);
+        }
+        StmtKind::Every(e) => {
+            walk_expr(&e.interval, inside, f);
+            walk_block(&e.body.body, Some(&nested("every")), f);
         }
         StmtKind::For { iterable, body, .. } => {
             walk_expr(iterable, inside, f);

@@ -35,6 +35,7 @@ create.Square(\"Skin2\", 0, 0, 50, 50)\ncreate.Square(\"Back\", 0, 0, 50, 50)\n\
 create.Joystick(\"Move\", 0, 0, 400, 400, 100)\ncreate.Square(\"Cat\", 0, 0, 50, 50)\n\
 create.Square(\"Arrow\", 0, 0, 50, 50)\n\
 create.Text(\"Score\", 0, 300, 1, RGB(255, 255, 255), \"Score: 0\")\n\
+create.Group(\"Menu\", PlayButton, Score)\n\
 load.audio(\"Music\", \"music.wav\")\nload.audio(\"Jump\", \"music.wav\")\n\
 create.Animation(\"CatRun\", \"cat1.png\", \"cat2.png\")\n\
 var score = 5\nvar lives = 3\nglobal hp = 100\nvar items = [\"key\", \"Bat\", \"a\"]\n\
@@ -244,6 +245,10 @@ fn documented_arity_matches_the_natives() {
             // two usages in one line / variadic with a file per argument
             || d.name == "range"
             || d.name == "create.Animation"
+            // `objects...` may be none at all (members can be given later)
+            || d.name == "create.Group"
+            || d.name == "create.group"
+            || d.name.starts_with("Group.")
         {
             continue;
         } else {

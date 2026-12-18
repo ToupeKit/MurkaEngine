@@ -166,6 +166,10 @@ end
 - Формати: зображення PNG, JPEG; звуки WAV, OGG, MP3; шрифти TTF, OTF.
 - Шляхи в коді починаються від папки проєкту: `"pictures/cat.png"`. У назвах великі й малі літери
   розрізняються.
+- Назви файлів, папок і сцен можна писати будь-якою мовою (`"картинки/кіт.png"`, `"Рівень1"`). У
+  нових назвах не можна: `/ \ : * ? " < > |`, пробіл чи крапку на початку або в кінці.
+- Дуже старий zip з назвами в кодуванні DOS імпортувати не можна: запакуйте його заново в 7-Zip або
+  через **Експорт проєкту (.zip)**.
 
 ### 4.5 Сцени
 
@@ -257,7 +261,12 @@ global coins = 0              # глобальна: її бачать усі ф�
 a, b = 1, 2                   # кілька одразу
 pos = 100, 200                # одна назва, кілька значень: список [100, 200]
 print(lives, speed, MAX, score, coins, a, b, pos)
+var швидкість = 5             # імена можна писати літерами будь-якої мови
 ```
+
+- Імена: літери будь-якої мови, цифри, `_`; не починаються з цифри. Ключові слова й імена рушія
+  лишаються англійськими. Схожі літери (українська `х` і латинська `x`) дають помилку, яка називає
+  літеру: наберіть її знову в потрібній розкладці.
 
 - Великі й малі літери розрізняються. Блоки закінчуються словом `end`. `if ... then`,
   `while ... do`, `for ... do`.
@@ -331,7 +340,18 @@ end
 for i, item in ["a", "b"] do print(i, item) end
 for key, value in {x: 1} do print(key, value) end
 for ch in "cat" do print(ch) end
+
+every 1 s do                    # повтор щосекунди (ms, s, m, h; без одиниці — секунди)
+    hp += 1
+    if hp >= 20 then break end  # break зупиняє таймер
+end
 ```
+
+- `every`: перший запуск — через цей час; рядки після блоку виконуються одразу. Лише на верхньому
+  рівні (також усередині `if`), у `ready()` і в тілі класу (у кожного об'єкта свій таймер).
+  Зупиняється разом зі сценою або своїм об'єктом. Усередині працює `wait`, але не `return`. Не
+  більше 10 000 таймерів одразу: `every` у тілі класу, який створює об'єкти свого ж класу, —
+  помилка (напишіть його на верхньому рівні).
 
 ### 5.4 Функції
 
@@ -352,7 +372,13 @@ end
 
 reset                           # виклику без аргументів не потрібні ()
 print(add(2), add(2, 3), twice(4), triple(5))
+print "привіт"                  # сам у рядку: () не потрібні, і зі значеннями теж
 ```
+
+- Виклик, що займає весь рядок, можна писати без `()`: `wait 2`, `jump 500`, `move 5, 0`,
+  `Player.jump 500`. Усередині виразу `()` потрібні: `var n = random.int(1, 6)`. `jump -5` =
+  `jump(-5)`. `Кіт.x 5` — помилка: пишіть `Кіт.x = 5`. `wait 2 then` — помилка: пишіть наступні
+  рядки під `wait 2`.
 
 - Параметри з типом: `func hurt(amount: int)`.
 - Функції можуть читати й змінювати змінні зовнішніх функцій (замикання).
@@ -419,6 +445,7 @@ print(utils.double(2), double(3))
 
 print("чекаємо...")
 wait(1)                        # призупиняє цей код; гра триває
+wait 500 ms                    # без (): одиниці ms, s, m, h
 print("готово")
 
 try
@@ -434,7 +461,8 @@ end
   `import "lib/x" as y`. Назви, що починаються з `_`, закриті. Скрипти сцен імпортувати не можна.
 - Класам і глобальним змінним імпорт не потрібен.
 - `wait` працює в коді верхнього рівня, у `ready()`, в обробниках і в `back()`; не працює в
-  `update`, `physicsUpdate`, `draw`, `input`. `wait` без аргументу чекає один кадр.
+  `update`, `physicsUpdate`, `draw`, `input`. `wait` без аргументу чекає один кадр. Одиниці
+  працюють лише без `()`: `wait 500 ms`, а не `wait(500 ms)`.
 - `Error` має `message`, `value`, `trace`. `class MyError extends Error`.
 
 ### 5.7 Вбудовані функції
@@ -443,7 +471,7 @@ end
 |---------|---|
 | `print(...)`, `str(v)`, `int(v)`, `float(v)`, `type(v)`, `len(v)` | базові функції |
 | `range(stop)`, `range(start, stop, step)` | ряди чисел (кінець не входить) |
-| `assert(cond, msg)`, `wait(s)`, `Error(msg)` | перевірки, очікування, помилки |
+| `assert(cond, msg)`, `wait(s)` / `wait 2` / `wait 500 ms`, `Error(msg)` | перевірки, очікування, помилки |
 | `RGB(r, g, b)`, `RGBA(r, g, b, a)` | кольори |
 | `math.sqrt abs floor ceil round min max clamp lerp sin cos tan atan2`, `math.pi inf nan` | математика (кути в радіанах) |
 | `random.int(a, b)`, `random.float()`, `random.choice(list)`, `random.seed(n)` | випадкові числа |
@@ -461,7 +489,8 @@ end
 
 `and as break catch class const continue do elif else end extends false finally for from func
 function global if import in is nil not or return self super then throw true try var while`
-(зарезервовані: `await enum export match signal yield`).
+(зарезервовані: `await enum export match signal yield`). Не ключові слова (особливі лише на своєму
+місці): `every`, `ms s m h`, назви подій, слова форм.
 
 ---
 
@@ -502,12 +531,15 @@ end
 
 - `Player.x` під час кожного виконання шукає в поточній сцені об'єкт із назвою `Player`.
 - `var w = create.Square(...)` запам'ятовує об'єкт.
-- Назви, що утворюються під час роботи: `find.object(f"Enemy{i}")`.
+- Назви, що утворюються під час роботи: `find.object(f"Enemy{i}")`. Назви можна писати будь-якою
+  мовою: `create.Square("Кіт", ...)`, потім `Кіт.x = 100`.
 - Кілька об'єктів можуть мати одну назву: `Enemy` = найстаріший, `Enemy[1]` = другий,
   `Enemy[-1]` = найновіший, `find.objects("Enemy")` = усі; обробники реагують на кожен.
-- Після `destroy` `obj.exists` дорівнює `false`.
+- Після `destroy` `obj.exists` дорівнює `false`; голе `Coin.exists` або `Menu.exists` дорівнює
+  `false` (без помилки), коли в сцені немає нічого з цією назвою.
 - Новіші об'єкти малюються поверх; об'єкти з `fixed = true` — поверх усіх.
 - Назву `"Camera"` зарезервовано для камери.
+- Щоб змінити всі об'єкти з однією назвою одразу, використайте групу (розділ 6.13).
 
 ```murka
 for i in range(3) do
@@ -585,22 +617,23 @@ create.Square("Button", 0, 0, 200, 100)
 create.Square("Left", -250, -500, 150, 150)
 create.Square("Hero", 0, -300, 80, 80)
 
-func pressed("Button")              # палець торкнувся Button
+pressed("Button")                   # палець торкнувся Button
     print("натиснуто в точці", event.touch.x, event.touch.y)
 end
 
-func hold("Left")                   # 60 разів на секунду, поки палець тримає
+hold("Left")                        # 60 разів на секунду, поки палець тримає
     Hero.move(-5, 0)
 end
 
-func released("Button")             # палець піднято або він зісковзнув
-    print("відпущено")
-end
+released("Button") print("відпущено") end   # палець піднято або він зісковзнув; один рядок
 
-func back()                         # кнопка «Назад» Android
+back()                              # кнопка «Назад» Android
     game.exit
 end
 ```
+
+`func` попереду можна не писати: `func pressed("Button") ... end` — те саме. Обробнику з параметром
+він потрібен: `func collision(other)`. Назва групи теж працює: `pressed("Menu")`.
 
 | Обробник | Значення |
 |----------|----------|
@@ -617,9 +650,10 @@ end
 
 | Модуль | Склад |
 |--------|-------|
-| `create` | `Square(name, x, y, w, h)`, `Circle(name, x, y, r)`, `Text(name, x, y, scale, color, text)`, `Picture(name, x, y, path [, w, h])`, `Scroll(name, x, y, w, h)`, `Joystick(name, x, y, w, h, radius)`, `Animation(name, pictures...)`, `class.Name(name, x, y, ...)`, `shape.Square/Circle(...)`; види з малої літери теж працюють (`create.square`) |
-| `destroy` | `object(nameOrObject)`, `shape("Square")`, `class("Enemy")`, `all()` |
-| `find` | `object(name)` (або `nil`), `objects(name)`, `objectAt(name, i)`, `class(name)` |
+| `create` | `Square(name, x, y, w, h)`, `Circle(name, x, y, r)`, `Text(name, x, y, scale, color, text)`, `Picture(name, x, y, path [, w, h])`, `Scroll(name, x, y, w, h)`, `Joystick(name, x, y, w, h, radius)`, `Animation(name, pictures...)`, `class.Name(name, x, y, ...)`, `shape.Square/Circle(...)`, `Group(name, objects...)`; види з малої літери теж працюють (`create.square`, `create.group`) |
+| `destroy` | `object(nameOrObject)`, `shape("Square")`, `class("Enemy")`, `group("Menu")` (разом з її об'єктами), `all()` |
+| `find` | `object(name)` (або `nil`), `objects(name)`, `objectAt(name, i)`, `class(name)`, `group(name)` (або `nil`) |
+| `group` | `group.Menu`: група, коли об'єкт має таку саму назву |
 | `load` | `texture(path)`, `font(path)`, `audio(name, path)`, `collision(path)`, `data(key [, default])` |
 | `save` | `data(key, value)`, `delete(key)`, `all()` (зберігає всі глобальні змінні) |
 | `scene` | `switch(name)`, `reload()`, `preload(name)`, `unload(name)` |
@@ -736,7 +770,7 @@ end
 | `isGrounded`, `isTouching(...)` | перевірки дотику |
 | `gravity`, `game.gravity` | відсотки |
 | `body.canRotate`, `body.friction` (0–200, 60), `body.bounce` (0–100, 0), `body.sensor`, `body.rounding` | налаштування тіла |
-| `body.shape` | `"auto"` (контур зображення / прямокутник / круг), `"box"`, `"circle"`, `"texture"`, `"collision"`, `nil` |
+| `body.shape` | `auto` (контур зображення / прямокутник / круг), `box`, `circle`, `texture`, `collision` (у лапках або без: `body.shape = box`), `nil` |
 | `collision` | `load.collision("collisions/x.mcol")`; `collision.flipX` |
 | `groundCheck.distance` (2), `groundCheck.angle` (45) | як `isGrounded` шукає землю |
 
@@ -832,6 +866,30 @@ end
 З орієнтацією **Авто** `screen.width`, `screen.height` і `screen.orientation` змінюються, коли
 телефон повертається. Окремої функції рушія для цього немає.
 
+### 6.13 Групи
+
+```murka
+create.Square("PlayButton", 0, 0, 300, 100)
+create.Text("Title", 0, 300, 2, RGB(255, 255, 255), "Моя гра")
+create.Group("Menu", PlayButton, Title)    # назви (без лапок чи в лапках) або об'єкти
+Menu.x += 300                              # кожен об'єкт зсувається на 300 px праворуч
+Menu.alpha.smooth = 0, 0.5                 # кожен об'єкт зникає
+create.Group("Coins", "Coin")              # кожна Coin, також створені пізніше
+
+pressed("Menu")                            # будь-який об'єкт групи
+    print(event.object.name)
+end
+```
+
+- Група задає `visible`, `alpha`, `color`, `x`, `y`, `xy` (і їхні `.smooth`) кожному об'єкту.
+  `x`/`y` зсувають усі на ту саму відстань; читання дає значення першого об'єкта. Решта:
+  `for o in Menu.objects do o.rotation = 45 end`.
+- `Menu.objects` (список; `= nil` очищає групу), `Menu.add(...)`, `Menu.remove(...)`,
+  `Menu.count`, `find.group("Menu")`, `destroy.group("Menu")` (знищує і її об'єкти).
+- Група — не об'єкт (її не малюють) і закінчується разом зі своєю сценою. `=` у порожню групу нічого
+  не робить; читання з неї (і `Menu.x += 5`) — помилка.
+- Об'єкт і група з однією назвою: сама назва — це об'єкт (попередження); `group.Shop` — група.
+
 ---
 
 ## 7. Файли проєкту
@@ -902,7 +960,7 @@ murka export --aab --keystore mykey.p12 path/to/game    # AAB
 Android 8.0+, arm64-v8a і armeabi-v7a. 60 кроків фізики на секунду. 32 звуки одночасно. Зображення
 PNG/JPEG до 16384 px по стороні. Шрифти TTF/OTF; автоматичного перенесення тексту немає; немає
 арабського письма, індійських писемностей і кольорових емодзі. Обмеження часу скрипту — 5 с під
-час запуску з редактора. 1000 вкладених викликів. Назви: латинські літери, цифри, `_`. Файли
+час запуску з редактора. 1000 вкладених викликів. Назви: літери будь-якої мови, цифри, `_`. Файли
 зіткнень: 256 фігур, 1000 точок на багатокутник. Ключі підпису: RSA 2048+. Немає 3D, немає
 `draw.text`.
 
@@ -915,7 +973,13 @@ PNG/JPEG до 16384 px по стороні. Шрифти TTF/OTF; автомат
 | `після умови 'if' очікується 'then' ...` / `після умови 'while' очікується 'do' ...` | додайте `then` після умови `if`, `do` після `while`/`for` |
 | `цей '...' не має свого 'end' ...` | додайте відсутній `end` |
 | `ім'я 'X' не визначено (можливо, ви мали на увазі ...)` | виправте друкарську помилку (великі й малі літери розрізняються); для математики потрібно `math.` |
-| `бракує дужок: пишіть wait(2) ...` | викликам зі значеннями потрібні `( )` |
+| `бракує дужок: усередині виразу пишіть wait(2)` | усередині виразу викликам потрібні `( )`; без них — лише коли виклик стоїть сам у рядку |
+| `wait 2 then: виклик не починає блок` | пишіть наступні рядки під `wait 2` |
+| `'Кіт.x' — це значення, а не дія` | `Кіт.x = 5` |
+| `... схоже на ключове слово 'then', але літера 'е' у ньому — кирилична` / `... воно схоже на 'count'` | схожа літера: наберіть її знову в англійській розкладці |
+| `після every потрібні час і do` / `невідома одиниця часу` | `every 1 s do ... end`; одиниці `ms s m h` |
+| `every можна писати лише на верхньому рівні ...` | перенесіть `every` на верхній рівень або в `ready()` |
+| `у групі 'Menu' немає об'єктів` / `група не вміє задавати 'rotation'` | спершу додайте об'єкти / використайте цикл по `Menu.objects` |
 | `цей рядок нічого не робить` | використайте значення в `if` або в присвоєнні |
 | `у тілі класу можна писати лише поля, константи, методи й налаштування властивостей` | перенесіть код у `func ready()` |
 | `'type' — вбудоване ім'я ...` | у методах пишіть `self.type = ...` |
@@ -985,6 +1049,10 @@ end
 - **Чи можна змішувати `.murka` і `.mpl`?** Так.
 - **Як зробити кнопку?** Фігура, зображення або текст з `fixed = true` і
   `func pressed("Name") ... end`.
+- **Чи можна писати імена українською чи російською?** Так: об'єкти, змінні, функції, класи, сцени
+  й файли (`Кіт.x = 100`).
+- **Як змінити багато об'єктів одразу?** `create.Group("Menu", A, B)`, потім
+  `Menu.visible = false`.
 - **Як зробити багато ворогів?** Створіть їх у циклі з однією назвою, потім використовуйте
   `func collision("Player", "Enemy")`, `Enemy[i]` або `find.objects("Enemy")`.
 - **Чому на одному телефоні гра йде швидше?** Множте швидкості на `dt` або рухайте об'єкти в

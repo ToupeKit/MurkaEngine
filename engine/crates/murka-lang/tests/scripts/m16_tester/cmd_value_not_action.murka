@@ -1,0 +1,3 @@
+var n = 0
+n 5
+# expect-runtime-error: 2: 'n' is a value, not an action: to change it write n = 5

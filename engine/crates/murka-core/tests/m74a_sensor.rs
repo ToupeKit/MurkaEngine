@@ -627,7 +627,7 @@ fn the_scene_editor_reads_and_writes_the_sensor_switch() {
     assert_eq!(
         text,
         "create.Square(\"Fish\", 10, 0, 40, 20)\nFish.type = dynamic\n\
-         Fish.body.shape = \"box\"\nFish.body.sensor = true\n"
+         Fish.body.shape = box\nFish.body.sensor = true\n"
     );
     // Code locks it.
     let code = "var s = true\ncreate.Square(\"Cat\", 0, 0, 40, 40)\nCat.body.sensor = s\n";

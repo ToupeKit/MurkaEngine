@@ -96,7 +96,7 @@ scene.edit.objects_self = Scroll не може містити сам себе: �
 scene.edit.objects_kind = '{name}' не можна покласти в Scroll: у Scroll не можна класти інший Scroll, Joystick або об'єкт із фізичним тілом
 scene.edit.group_banner = Кілька об'єктів мають назву {name}. Рядок на кшталт `{name}.alpha = 50` змінює лише перший {name}, тому поворот, непрозорість, колір, видимість і фізику цього об'єкта тут задати не можна
 scene.edit.group_hint_values = положення, розмір і значення в його рядку create діють для кожного {name} (ще {others})
-scene.edit.group_hint_tip = порада: для групи створіть клас (його тіло задає ці значення кожному об'єкту) або використайте Picture
+scene.edit.group_hint_tip = порада: для об'єктів з однією назвою створіть клас (його тіло задає ці значення кожному об'єкту) або використайте Picture
 scene.edit.locked_name = '{name}' — не проста назва, тому {key} тут задати не можна
 scene.edit.locked_name_hint = щоб задати це тут, перейменуйте об'єкт: у назві не має бути пробілів
 scene.edit.locked_code = {key} для {name} задано в коді, рядок {line}
@@ -152,7 +152,7 @@ scene.rename.syntax_error = у {file} синтаксична помилка в �
 scene.rename.why_text = назва у вигляді тексту
 scene.rename.why_fstring = f-рядок із цією назвою
 scene.rename.note_group_kept = Інші об'єкти з назвою {old} ({count}) збережуть назву, а код, який використовує {old}, не зміниться
-scene.rename.note_group_made = Об'єкт із назвою {new} уже є; обидва стануть групою з назвою {new}
+scene.rename.note_group_made = Об'єкт із назвою {new} уже є; обидва матимуть назву {new}
 scene.rename.name_is = У {file}, рядок {line}, '{name}' — це {meaning}; виберіть іншу назву
 scene.rename.would_mean_object = У {file}, рядок {line}, '{name}' означало б об'єкт; виберіть іншу назву
 

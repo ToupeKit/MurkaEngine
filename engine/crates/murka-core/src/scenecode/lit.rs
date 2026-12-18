@@ -251,7 +251,12 @@ fn single_value(prop: &str, e: &Expr) -> Option<Lit> {
         };
     }
     if prop == "body.shape" {
-        return text(e)
+        // In quotes or a bare word (`body.shape = box`, `docs/m16.md` §2): the same value.
+        let word = match &e.kind {
+            ExprKind::Name(n) => Some(n.as_str()),
+            _ => text(e),
+        };
+        return word
             .filter(|s| BODY_SHAPE_CHOICES.contains(s))
             .map(|s| Lit::Str(s.to_owned()));
     }

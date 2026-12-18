@@ -77,20 +77,28 @@ object ProjectFiles {
 
     /**
      * A file name from the system picker made safe for a project path: no folders, no
-     * control characters, never empty or hidden.
+     * control characters, never empty or hidden; one-letter accents (NFC) and `_` for the
+     * characters new names may not have (docs/m16.md §3S.3, §3S.4), so it passes
+     * [ProjectPaths.newNameProblem] unless it keeps an accent with no one-letter form.
      */
     fun cleanImportName(name: String?): String {
-        var n = (name ?: "").substringAfterLast('/').substringAfterLast('\\')
+        var n = ProjectPaths.nfc(name ?: "").substringAfterLast('/').substringAfterLast('\\')
             .filter { it.code >= 0x20 && it.code != 0x7f }
+            .map { if (it in ":*?\"<>|") '_' else it }
+            .joinToString("")
             .trim()
-        n = n.trimStart('.')
+        n = n.trimStart('.').trimEnd('.', ' ')
         if (n.isEmpty()) n = "file"
+        if (ProjectPaths.newNameProblem(n) == ProjectPaths.NameProblem.Reserved) {
+            val dot = n.indexOf('.')
+            n = if (dot > 0) n.substring(0, dot) + "_" + n.substring(dot) else n + "_"
+        }
         if (n.length <= MAX_NAME) return n
         val dot = n.lastIndexOf('.')
         val ext = if (dot > 0 && n.length - dot <= 16) n.substring(dot) else ""
         var cut = (MAX_NAME - ext.length).coerceAtLeast(1)
         if (cut < n.length && n[cut - 1].isHighSurrogate() && n[cut].isLowSurrogate()) cut--
-        val base = n.substring(0, if (ext.isEmpty()) cut else minOf(cut, dot))
+        val base = n.substring(0, if (ext.isEmpty()) cut else minOf(cut, dot)).trimEnd('.', ' ')
         return base + ext
     }
 

@@ -15,8 +15,9 @@
 //!   `ARCHITECTURE.md` §6.4.
 
 mod anim;
-mod check;
+pub(crate) mod check;
 pub(crate) mod docs;
+mod group;
 mod hooks;
 mod joystick;
 mod loader;
@@ -101,6 +102,8 @@ pub(crate) struct NativeIds {
     pub animation: NativeClassId,
     /// `load.collision` values and `obj.collision` parts (M14.1).
     pub collision: NativeClassId,
+    /// `create.Group` values (`docs/m16.md` §6).
+    pub group: NativeClassId,
 }
 
 /// The VM object of a node, rooted while the node lives.
@@ -110,6 +113,21 @@ pub(crate) struct ObjEntry {
     pub class: Option<Value>,
     /// The class's callback mask (which engine callbacks it defines).
     pub mask: u32,
+}
+
+/// Most `every` timers running at once (`docs/murkapl.md` §7.7). A class-body `every` starts
+/// a timer for each object of the class; when its runs create objects of the same class,
+/// the timers multiply each frame and would freeze the game. Normal games have far fewer.
+pub(crate) const MAX_TIMERS: usize = 10_000;
+
+/// An `every` timer started by a script, until the hooks give it its first due time.
+pub(crate) struct NewTimer {
+    /// The fiber owner of the code that started it: an object or the scene root.
+    pub owner: u64,
+    /// Seconds of game time between runs (finite, greater than 0).
+    pub interval: f64,
+    /// The body: a function without parameters that returns `true` to stop the timer.
+    pub body: RootHandle,
 }
 
 /// What a running smooth change (`engine-api.md` §8) changes.
@@ -189,6 +207,11 @@ pub struct ScriptState {
     /// Fibers that a native started and that wait now (`ready()` of an object made by
     /// `create.class`), with their seconds, until the hooks schedule them.
     pub(crate) started_waits: Vec<(FiberId, f64)>,
+    /// `every` timers started since the hooks last looked (`docs/m16.md` §5.4).
+    pub(crate) new_timers: Vec<NewTimer>,
+    /// `every` timers the hooks run now (kept in step by the hooks), for the cap
+    /// [`MAX_TIMERS`].
+    pub(crate) timer_count: usize,
     pub(crate) draw: DrawState,
     pub(crate) saves: SaveStore,
     /// Errors and warnings for the runner's log.

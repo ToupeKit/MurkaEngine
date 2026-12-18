@@ -1,0 +1,8 @@
+var n = 0
+func inc()
+    n += 1
+end
+inc
+inc;inc
+print n
+# expect: 3

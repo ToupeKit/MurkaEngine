@@ -1,0 +1,3 @@
+var Привет = 1
+print(привет)
+# expect-error: 2: undefined name 'привет' (did you mean 'Привет'?)

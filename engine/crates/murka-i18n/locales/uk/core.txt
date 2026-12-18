@@ -317,6 +317,8 @@ core.check.habit_pressed = напишіть func pressed() у класі (на �
 core.check.duplicate_class = клас '{class}' оголошено в кількох файлах ({files}); імена класів у проєкті мають бути унікальними
 core.check.scene_file_missing = {manifest}: файлу '{path}' сцени '{scene}' не існує
 core.check.scene_script_missing = {manifest}: скрипту '{path}' сцени '{scene}' не існує
+core.check.file_name_accent = у назві '{path}' є окремий значок над літерою ({code}): шлях, набраний у скрипті, його не знайде
+core.check.file_name_accent_hint = примітка: перейменуйте його в редакторі й наберіть літеру заново одним символом (й, ї)
 
 # Scripts attached to objects in scenes.
 core.script.internal_error = внутрішня помилка: {error}
@@ -402,6 +404,7 @@ core.create.what_picture = зображення
 core.create.what_scroll = області прокручування
 core.create.what_joystick = джойстики
 core.create.what_animation = анімації
+core.create.what_group = групи
 
 # find, load, save, scene.
 core.find.nil_hint = find.object не знайшов об'єкт із назвою '{name}', тому повернув nil (у назвах великі й малі літери розрізняються; перевіряйте так: if obj != nil then)
@@ -491,3 +494,19 @@ core.arg.text = текст
 core.arg.picture_file = файл зображення в лапках
 core.arg.number_above_zero = число більше 0
 core.arg.color = колір
+
+# Groups (docs/m16.md §6).
+core.group.no_group = у цій сцені немає групи з назвою '{name}'
+core.group.needs_name = групі спочатку потрібна назва в лапках: create.Group("Menu", PlayButton, Title)
+core.group.bad_member = до групи можна додати об'єкти або назви об'єктів, а тут {ty}
+core.group.no_nesting = група не може містити іншу групу ('{name}')
+core.group.cannot_set = група не вміє задавати '{property}' своїм об'єктам
+core.group.cannot_call = у групи немає дії '{name}'
+core.group.note_loop = примітка: для кожного об'єкта використовуйте цикл: for o in {group}.objects do o.{name} ... end
+core.group.note_props = примітка: група задає visible, alpha, color, x, y і xy
+core.group.empty_read = у групі '{name}' немає об'єктів, тому прочитати {property} не можна
+core.group.read_only = {property} групи не можна змінити
+
+# every timers (docs/murkapl.md §7.7); max: the limit of timers running at once
+core.every.too_many = одночасно працює забагато таймерів every (межа — {max}): every у тілі класу запускає свій таймер для кожного об'єкта класу, тому створення об'єктів того самого класу всередині нього породжує дедалі більше таймерів
+core.every.too_many_note = напишіть цей every на верхньому рівні скрипту сцени (один таймер на сцену) або створюйте всередині нього об'єкти іншого класу

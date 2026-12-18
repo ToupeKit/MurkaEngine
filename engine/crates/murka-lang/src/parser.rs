@@ -10,9 +10,13 @@
 
 use murka_i18n::t;
 
+use std::collections::HashSet;
+
 use crate::ast::*;
 use crate::diagnostic::{Diagnostic, MAX_ERRORS, cap_errors};
+use crate::docs::DocIndex;
 use crate::lexer::tokenize_full;
+use crate::resolver::{HandlerEvent, HostInfo};
 use crate::source::{SourceId, Span};
 use crate::token::{FStringPiece, Token, TokenKind, keyword_text};
 
@@ -20,29 +24,95 @@ use crate::token::{FStringPiece, Token, TokenKind, keyword_text};
 /// except that errors about the block structure (a missing or stray `end`) come after the
 /// others: they are usually caused by an earlier mistake (`docs/murkapl.md` §22.1).
 pub fn parse(source: SourceId, text: &str) -> Result<Module, Vec<Diagnostic>> {
-    parse_with_aliases(source, text, &[])
+    parse_with_options(source, text, &ParseOptions::default())
 }
 
-/// [`parse`] with module aliases (`HostInfo::module_aliases`): a bare name written in an
-/// expression (`Camera.zoom`) is read as the module it is another spelling of (`camera`).
-/// Types (`is Camera`, `extends Camera`, `var c: Camera`) are not expressions, so they keep
-/// their class meaning. A file that declares the alias name itself (`class Camera`,
-/// `var Camera`, `func Camera`) keeps its own meaning for it.
-pub fn parse_with_aliases(
+/// What the parser takes from the host (`docs/m16.md` §4.2). Empty by default
+/// (`murka script`): then the language is unchanged.
+#[derive(Clone, Debug, Default)]
+pub struct ParseOptions {
+    /// Module aliases (`HostInfo::module_aliases`): a bare name written in an expression
+    /// (`Camera.zoom`) is read as the module it is another spelling of (`camera`). Types
+    /// (`is Camera`, `extends Camera`, `var c: Camera`) are not expressions, so they keep
+    /// their class meaning. A file that declares the alias name itself (`class Camera`,
+    /// `var Camera`, `func Camera`) keeps its own meaning for it.
+    pub aliases: Vec<(String, String)>,
+    /// The host's events (`HostInfo::handler_events`): `pressed("Jump") ... end` at the start
+    /// of a statement is an event handler without `func`, unless the file declares the
+    /// event's name itself.
+    pub events: Vec<HandlerEvent>,
+    /// The API docs, for the `usage:` and `example:` lines under errors about calls without
+    /// parentheses (`x = wait 2`).
+    pub docs: DocIndex,
+}
+
+impl ParseOptions {
+    /// The options of a host: its module aliases, its events and its docs.
+    pub fn of_host(host: &HostInfo) -> ParseOptions {
+        ParseOptions {
+            aliases: host.module_aliases.clone(),
+            events: host.handler_events.clone(),
+            docs: host.docs.clone(),
+        }
+    }
+}
+
+/// [`parse`] with the host's [`ParseOptions`].
+pub fn parse_with_options(
     source: SourceId,
     text: &str,
-    aliases: &[(String, String)],
+    options: &ParseOptions,
 ) -> Result<Module, Vec<Diagnostic>> {
     let lexed = tokenize_full(source, text);
+    let run = |tokens: Vec<Token>, events: Vec<HandlerEvent>| {
+        let mut parser = Parser::new(source, tokens);
+        parser.docs = Some(&options.docs);
+        parser.aliases = options
+            .aliases
+            .iter()
+            .filter(|(alias, _)| !parser.declares(alias))
+            .cloned()
+            .collect();
+        if !events.is_empty() {
+            parser.functions = function_names(&parser.tokens);
+        }
+        parser.events = events;
+        parser.all_events = options.events.clone();
+        parser.aborted = lexed.aborted;
+        let body = parser.parse_module_body();
+        (parser, body)
+    };
+    let (mut parser, mut body) = if options.events.is_empty() {
+        run(lexed.tokens, Vec::new())
+    } else {
+        // An event name the file declares itself (`func pressed(x)`, `var hold`) keeps its
+        // own meaning: `pressed("A")` then calls it. Which names a file declares is read
+        // from a first parse with every event on; only when one is declared, the file is
+        // parsed again without it (`docs/m16.md` §4.2 rule 1).
+        let (first, first_body) = run(lexed.tokens.clone(), options.events.clone());
+        let mut declared = HashSet::new();
+        declared_names(&first_body, true, &mut declared);
+        declared_names(&first.orphans, true, &mut declared);
+        // `back() ... end` (and `func back()`) is the callback of an event without names,
+        // not a declaration that hides the event.
+        for event in &options.events {
+            if event.max_filters == 0 && callback_only(&first_body, &event.name) {
+                declared.remove(&event.name);
+            }
+        }
+        if options.events.iter().any(|e| declared.contains(&e.name)) {
+            let events = options
+                .events
+                .iter()
+                .filter(|e| !declared.contains(&e.name))
+                .cloned()
+                .collect();
+            run(lexed.tokens, events)
+        } else {
+            (first, first_body)
+        }
+    };
     let mut diagnostics = lexed.diagnostics;
-    let mut parser = Parser::new(source, lexed.tokens);
-    parser.aliases = aliases
-        .iter()
-        .filter(|(alias, _)| !parser.declares(alias))
-        .cloned()
-        .collect();
-    parser.aborted = lexed.aborted;
-    let body = parser.parse_module_body();
     let lexer_errors: Vec<(u32, u32)> = diagnostics
         .iter()
         .map(|d| (d.loc.line, d.loc.col))
@@ -64,12 +134,128 @@ pub fn parse_with_aliases(
         }
     }
     if ordered.is_empty() {
-        return Ok(Module { source, body });
+        return Ok(Module {
+            source,
+            body: std::mem::take(&mut body),
+        });
     }
     ordered.sort_by_key(|(cascade, d)| (*cascade, d.loc.line, d.loc.col));
     let mut diagnostics: Vec<Diagnostic> = ordered.into_iter().map(|(_, d)| d).collect();
     cap_errors(&mut diagnostics);
     Err(diagnostics)
+}
+
+/// The names a file declares itself, for the event rule of [`parse_with_options`]: what
+/// the top level declares (functions, variables, constants, globals, classes, imports and
+/// `name = ...`), plus the variables, functions and parameters of functions. Members of
+/// classes do not count (`func pressed()` in a class is the tap callback). The body of a
+/// handler written without `func` counts as top level: when the name is declared, that
+/// "handler" was a call, and the lines after it belong to the top level.
+fn declared_names(body: &[Stmt], top: bool, out: &mut HashSet<String>) {
+    let mut add = |name: &Ident| {
+        out.insert(name.name.clone());
+    };
+    let mut nested: Vec<(&[Stmt], bool)> = Vec::new();
+    for stmt in body {
+        match &stmt.kind {
+            StmtKind::Var { name, .. }
+            | StmtKind::Const { name, .. }
+            | StmtKind::Global { name, .. } => add(name),
+            StmtKind::Func { name, func } => {
+                add(name);
+                func.params.iter().for_each(|p| add(&p.name));
+                nested.push((&func.body, false));
+            }
+            StmtKind::Class(class) => {
+                add(&class.name);
+                for member in &class.members {
+                    match member {
+                        ClassMember::Method { func, .. } => nested.push((&func.body, false)),
+                        ClassMember::Handler(h) => nested.push((&h.func.body, false)),
+                        ClassMember::Every(e) => nested.push((&e.body.body, false)),
+                        _ => {}
+                    }
+                }
+            }
+            StmtKind::Import {
+                alias: Some(alias), ..
+            } => add(alias),
+            StmtKind::FromImport { names, .. } => {
+                for (name, alias) in names {
+                    add(alias.as_ref().unwrap_or(name));
+                }
+            }
+            StmtKind::Assign { targets, .. } if top => {
+                for target in targets {
+                    if let ExprKind::Name(name) = &target.kind {
+                        add(&Ident {
+                            name: name.clone(),
+                            span: target.span,
+                        });
+                    }
+                }
+            }
+            StmtKind::Handler(h) => nested.push((&h.func.body, top && !h.with_func)),
+            StmtKind::If {
+                branches,
+                else_body,
+            } => {
+                nested.extend(branches.iter().map(|(_, b)| (b.as_slice(), false)));
+                nested.extend(else_body.iter().map(|b| (b.as_slice(), false)));
+            }
+            StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+                nested.push((body, false));
+            }
+            StmtKind::Every(every) => nested.push((&every.body.body, false)),
+            StmtKind::Try {
+                body,
+                catch,
+                finally,
+            } => {
+                nested.push((body, false));
+                nested.extend(catch.iter().map(|c| (c.body.as_slice(), false)));
+                nested.extend(finally.iter().map(|b| (b.as_slice(), false)));
+            }
+            _ => {}
+        }
+    }
+    for (block, top) in nested {
+        declared_names(block, top, out);
+    }
+}
+
+/// `name` is declared at the top level only as a function without parameters (`back()`),
+/// if at all, and nowhere else.
+fn callback_only(body: &[Stmt], name: &str) -> bool {
+    let mut others = HashSet::new();
+    let mut top = Vec::new();
+    for stmt in body {
+        match &stmt.kind {
+            StmtKind::Func { name: n, func } if n.name == name && func.params.is_empty() => {
+                declared_names(&func.body, false, &mut others);
+            }
+            _ => top.push(stmt.clone()),
+        }
+    }
+    declared_names(&top, true, &mut others);
+    !others.contains(name)
+}
+
+/// The names of the functions and methods a file declares (`func hold(x)`, not the handler
+/// `func hold("A")`): inside a class, `hold("x")` on a line of its own then calls the
+/// class's own `hold` instead of starting a misplaced handler.
+fn function_names(tokens: &[Token]) -> HashSet<String> {
+    tokens
+        .windows(4)
+        .filter_map(|w| match (&w[0].kind, &w[1].kind, &w[2].kind, &w[3].kind) {
+            (TokenKind::Func, TokenKind::Ident(name), TokenKind::LParen, next)
+                if !matches!(next, TokenKind::Str(_)) =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Words other languages use to declare a variable (`let x = 5`, `int x = 5`).
@@ -81,12 +267,23 @@ const VARIABLE_WORDS: &[&str] = &[
 /// Words other languages use to declare a function (`def f():`, `fn f()`).
 const FUNCTION_WORDS: &[&str] = &["def", "fn", "fun", "sub", "proc", "procedure", "void"];
 
+/// The parentheses of an event header without `func` (`docs/m16.md` §4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeaderShape {
+    /// `("A", ...)`: a handler.
+    Names,
+    /// `()`: `back()`, or a callback method in a class body (`pressed()`).
+    Empty,
+    /// `(other)` in a class body: a parameter, which needs the `func` form.
+    Params,
+}
+
 /// Marker: the error was already recorded as a diagnostic.
 struct ParseError;
 
 type PResult<T> = Result<T, ParseError>;
 
-struct Parser {
+struct Parser<'o> {
     source: SourceId,
     tokens: Vec<Token>,
     pos: usize,
@@ -104,8 +301,24 @@ struct Parser {
     cascades: Vec<usize>,
     /// How many `if` statements we are in (`elseif` is then a misspelled `elif`).
     in_if: u32,
-    /// Names read as another name in expressions: (alias, target), see [`parse_with_aliases`].
+    /// Names read as another name in expressions: (alias, target), see [`ParseOptions`].
     aliases: Vec<(String, String)>,
+    /// The events whose bare headers (`pressed("A") ... end`) are recognized in this file.
+    events: Vec<HandlerEvent>,
+    /// Every event of the host, also those this file hides with its own name (for the
+    /// message about a stray `end` after a line that looks like an event header).
+    all_events: Vec<HandlerEvent>,
+    /// Functions and methods the file declares (see [`function_names`]).
+    functions: HashSet<String>,
+    /// Inside a class body (its members and their methods).
+    in_class: bool,
+    /// The start of the statement whose first expression is being parsed: there, `jump -5`
+    /// is a call without parentheses, not a subtraction (`docs/m16.md` §1.2).
+    command_head: Option<Span>,
+    /// The host's API docs ([`ParseOptions::docs`]).
+    docs: Option<&'o DocIndex>,
+    /// Statements of a header without `func` whose `end` is missing.
+    orphans: Vec<Stmt>,
 }
 
 /// Tokens that end a block.
@@ -121,7 +334,7 @@ fn is_block_end(kind: &TokenKind) -> bool {
     )
 }
 
-impl Parser {
+impl<'o> Parser<'o> {
     fn new(source: SourceId, mut tokens: Vec<Token>) -> Self {
         if tokens.last().is_none_or(|t| t.kind != TokenKind::Eof) {
             let span = tokens.last().map(|t| t.span).unwrap_or_default();
@@ -143,7 +356,20 @@ impl Parser {
             cascades: Vec::new(),
             in_if: 0,
             aliases: Vec::new(),
+            events: Vec::new(),
+            all_events: Vec::new(),
+            functions: HashSet::new(),
+            in_class: false,
+            command_head: None,
+            docs: None,
+            orphans: Vec::new(),
         }
+    }
+
+    /// The `usage:`, `example:` and note lines of a documented callee (`wait`,
+    /// `Player.jump` has none: only engine names are documented).
+    fn callee_hints(&self, callee: &str) -> Vec<String> {
+        self.docs.map(|d| d.hints(callee)).unwrap_or_default()
     }
 
     /// Does the file declare `name` itself (`class X`, `var X`, `global X`, `func X`)?
@@ -368,21 +594,117 @@ impl Parser {
 
     fn parse_module_body(&mut self) -> Block {
         let mut body = Vec::new();
+        // The statements after the last stray keyword (where a broken header may be).
+        let mut since = 0;
         loop {
             body.extend(self.parse_block());
             if self.too_many_errors() || self.check(&TokenKind::Eof) {
                 break;
             }
             // A stray `end`, `else`, ... at the top level.
-            let hints = self.stray_hints();
+            let mut hints = self.stray_hints();
             let token = self.advance();
-            self.cascade_error(
-                token.span,
-                t!(LangParseNothingToClose, token = token.kind.to_string()),
-                hints,
-            );
+            let mut message = t!(LangParseNothingToClose, token = token.kind.to_string());
+            if token.kind == TokenKind::End {
+                if let Some((own, more)) = self.stray_end_event(&body[since..]) {
+                    message = own.unwrap_or(message);
+                    hints = more;
+                }
+            }
+            self.cascade_error(token.span, message, hints);
+            since = body.len();
         }
         body
+    }
+
+    /// A stray `end` at the top level after a line that looks like an event header but is
+    /// not one (`docs/m16.md` §4): `pressed(A)`, `pressed "A"`, `Pressed("A")`, `back`, or
+    /// `pressed("A")` in a file with its own `pressed` (then it is a call). Returns the
+    /// message to use instead of "nothing to close" (only for the own-name clash) and the
+    /// hint lines with the right header.
+    fn stray_end_event(&self, body: &[Stmt]) -> Option<(Option<String>, Vec<String>)> {
+        let (stmt, event, written, args, style) = body.iter().rev().find_map(|stmt| {
+            let StmtKind::Expr(expr) = &stmt.kind else {
+                return None;
+            };
+            let (written, args, style) = match &expr.kind {
+                ExprKind::Call {
+                    callee,
+                    args,
+                    style,
+                } => match &callee.kind {
+                    ExprKind::Name(n) => (n, Some(args), *style),
+                    _ => return None,
+                },
+                ExprKind::Name(n) => (n, None, CallStyle::Implicit),
+                _ => return None,
+            };
+            let lower = written.to_lowercase();
+            let event = self
+                .all_events
+                .iter()
+                .find(|e| e.name.to_lowercase() == lower)?;
+            Some((stmt, event, written, args, style))
+        })?;
+        let line = stmt.span.line.to_string();
+        let takes_names = event.max_filters > 0;
+        let first = args.and_then(|a| a.first()).map(|a| &a.kind);
+        let filter = match first {
+            Some(ExprKind::Str(s)) => s.clone(),
+            Some(ExprKind::Name(n)) => n.clone(),
+            _ => "Jump".to_owned(),
+        };
+        let header = if takes_names {
+            format!("{}(\"{filter}\")", event.name)
+        } else {
+            format!("{}()", event.name)
+        };
+        let example = vec![
+            crate::docs::example_label(),
+            format!("  {header}"),
+            "      print(\"ok\")".to_owned(),
+            "  end".to_owned(),
+        ];
+        let own = *written == event.name && !self.events.iter().any(|e| e.name == event.name);
+        if own {
+            let message = t!(
+                LangParseEventOwnName,
+                name = written.as_str(),
+                header = header.as_str(),
+                line = line.as_str()
+            );
+            let mut hints = vec![crate::docs::note_line(&t!(
+                LangParseEventOwnNameNote,
+                name = written.as_str(),
+                header = header.as_str()
+            ))];
+            hints.extend(example);
+            return Some((Some(message), hints));
+        }
+        let note = if *written != event.name {
+            t!(
+                LangParseEventHeaderCase,
+                line = line.as_str(),
+                header = header.as_str()
+            )
+        } else if args.is_none() || style != CallStyle::Parens {
+            t!(
+                LangParseEventHeaderParens,
+                line = line.as_str(),
+                header = header.as_str()
+            )
+        } else if takes_names && matches!(first, Some(ExprKind::Name(_))) {
+            t!(
+                LangParseEventHeaderQuotes,
+                line = line.as_str(),
+                header = header.as_str()
+            )
+        } else {
+            return None;
+        };
+        let mut hints = vec![crate::docs::note_line(&note)];
+        hints.extend(example);
+        Some((None, hints))
     }
 
     /// Parses statements until a block-ending keyword or the end of the file.
@@ -402,14 +724,22 @@ impl Parser {
                 let depth = p.newline_modes.len();
                 match p.parse_statement() {
                     Ok(stmt) => {
-                        stmts.push(stmt);
                         let next = p.peek().clone();
                         if !matches!(next, TokenKind::Newline | TokenKind::Semicolon)
                             && !is_block_end(&next)
                         {
-                            p.error_here(t!(LangParseExpectedNewline, found = next.to_string()));
+                            // `x = wait 2`: a call without parentheses inside an expression.
+                            let reported = trailing_expr(&stmt.kind)
+                                .is_some_and(|e| p.report_missing_parens(e));
+                            if !reported {
+                                p.error_here(t!(
+                                    LangParseExpectedNewline,
+                                    found = next.to_string()
+                                ));
+                            }
                             p.synchronize();
                         }
+                        stmts.push(stmt);
                     }
                     Err(ParseError) => {
                         p.newline_modes.truncate(depth);
@@ -573,6 +903,20 @@ impl Parser {
                 self.advance();
                 StmtKind::Throw(self.parse_expr()?)
             }
+            TokenKind::Ident(word) if word == "every" && self.at_every() => {
+                self.parse_every(start)?
+            }
+            TokenKind::Ident(word) if word == "every" && self.at_every_without_do() => {
+                let span = self.peek_span();
+                return Err(self.error_hints(
+                    span,
+                    t!(LangParseEveryDo),
+                    crate::docs::every_hints(),
+                ));
+            }
+            TokenKind::Ident(word) if self.event_header(&word, false).is_some() => {
+                self.parse_event_statement(start, &word)?
+            }
             TokenKind::Ident(word) if self.at_declaration_habit(&word) => {
                 self.parse_declaration_habit(start, &word)?
             }
@@ -582,6 +926,101 @@ impl Parser {
             kind,
             span: start.to(self.prev_span),
         })
+    }
+
+    /// At the word `every`: does a `do` follow later on this line, outside brackets? Then
+    /// the statement is an `every` block; otherwise `every` is an ordinary name
+    /// (`var every = 1.2`, `wait(every)`; `docs/m16.md` §5.2).
+    fn at_every(&mut self) -> bool {
+        let mut depth = 0usize;
+        for token in self.tokens.iter().skip(self.pos + 1) {
+            match token.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1)
+                }
+                TokenKind::Do if depth == 0 => return true,
+                TokenKind::Newline | TokenKind::Semicolon if depth == 0 => return false,
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// `every 1 s` without `do` in a file that has no `every` of its own: a timer with its
+    /// `do` forgotten, not a call.
+    fn at_every_without_do(&mut self) -> bool {
+        let Some(next) = self.tokens.get(self.pos + 1) else {
+            return false;
+        };
+        let here = self.tokens[self.pos].span;
+        next.span.line == here.end_line
+            && matches!(
+                next.kind,
+                TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Ident(_)
+            )
+            && !self.declares("every")
+    }
+
+    /// `every N [unit] do ... end` (`docs/m16.md` §5.3). The unit is a word right after the
+    /// time; the expression parser stops before it (`every delay * 2 m do`).
+    #[inline(never)]
+    fn parse_every(&mut self, start: Span) -> PResult<StmtKind> {
+        self.advance();
+        if self.check(&TokenKind::Do) {
+            let span = self.peek_span();
+            self.error_hints(span, t!(LangParseEveryDo), crate::docs::every_hints());
+            self.advance();
+            let _ = self.parse_body("every", &[TokenKind::End]);
+            let _ = self.expect_end("every", start);
+            return Err(ParseError);
+        }
+        let interval = self.parse_expr();
+        let mut ok = interval.is_ok();
+        let mut unit = TimeUnit::S;
+        if ok {
+            match self.peek().clone() {
+                TokenKind::Do => {}
+                TokenKind::Ident(word) => {
+                    let span = self.advance().span;
+                    match TimeUnit::from_word(&word) {
+                        Some(u) => unit = u,
+                        None => {
+                            self.error_hints(
+                                span,
+                                t!(LangParseEveryUnit, unit = word.as_str()),
+                                crate::docs::every_hints(),
+                            );
+                            ok = false;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if ok && !self.check(&TokenKind::Do) {
+                let span = self.peek_span();
+                self.error_hints(span, t!(LangParseEveryDo), crate::docs::every_hints());
+                ok = false;
+            }
+        }
+        self.recover_to(&[TokenKind::Do]);
+        self.eat(&TokenKind::Do);
+        let body = self.parse_body("every", &[TokenKind::End]);
+        let end = self.expect_end("every", start)?;
+        let interval = interval?;
+        if !ok {
+            return Err(ParseError);
+        }
+        Ok(StmtKind::Every(EveryDecl {
+            interval,
+            unit,
+            body: Function {
+                params: Vec::new(),
+                body,
+                span: start.to(end),
+            },
+        }))
     }
 
     /// `def f()`, `fn f()`, `let x = 1`, `int x = 1`: a declaration written the way
@@ -722,7 +1161,7 @@ impl Parser {
             // Checked first but reported after the body is parsed, so the handler's `end`
             // is not mistaken for the end of the enclosing block.
             let misplaced = self.nesting > 0;
-            let handler = self.parse_handler_rest(start, name)?;
+            let handler = self.parse_handler_rest(start, name, true)?;
             if misplaced {
                 return Err(self.error(start, t!(LangParseHandlerMisplaced)));
             }
@@ -730,6 +1169,176 @@ impl Parser {
         }
         let func = self.parse_function_rest(start)?;
         Ok(StmtKind::Func { name, func })
+    }
+
+    /// At an event name at the start of a statement (`in_class`: of a class-body line): is
+    /// this a header without `func` (`docs/m16.md` §4.2), and of which shape?
+    fn event_header(&mut self, word: &str, in_class: bool) -> Option<HeaderShape> {
+        let event = self.events.iter().find(|e| e.name == word)?;
+        let takes_names = event.max_filters > 0;
+        // Inside a method, `hold("x")` calls the class's own `hold` if it has one.
+        if self.in_class && !in_class && self.functions.contains(word) {
+            return None;
+        }
+        self.skip_ignored_newlines();
+        let tokens = &self.tokens;
+        let mut i = self.pos + 1;
+        let dotted = tokens.get(i).is_some_and(|t| t.kind == TokenKind::Dot);
+        if dotted {
+            let member = &tokens.get(i + 1)?.kind;
+            if !matches!(member, TokenKind::Ident(_)) && keyword_text(member).is_none() {
+                return None;
+            }
+            i += 2;
+        }
+        if tokens.get(i)?.kind != TokenKind::LParen {
+            return None;
+        }
+        let open = i;
+        let mut first = open + 1;
+        while tokens.get(first)?.kind == TokenKind::Newline {
+            first += 1;
+        }
+        let shape = match &tokens[first].kind {
+            TokenKind::RParen => HeaderShape::Empty,
+            TokenKind::Str(_) => HeaderShape::Names,
+            TokenKind::Ident(_) if in_class && !dotted => HeaderShape::Params,
+            _ => return None,
+        };
+        // The matching `)`, then the end of the line or a statement on the same line (the
+        // one-line form); anything else (`.`, `[`, `=`, an operator) makes an expression.
+        let mut depth = 0usize;
+        let mut close = open;
+        loop {
+            match &tokens.get(close)?.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                TokenKind::Eof => return None,
+                _ => {}
+            }
+            close += 1;
+        }
+        if shape == HeaderShape::Params
+            && !tokens[open + 1..close].iter().all(|t| {
+                matches!(
+                    t.kind,
+                    TokenKind::Ident(_) | TokenKind::Comma | TokenKind::Newline
+                )
+            })
+        {
+            return None;
+        }
+        let after = &tokens.get(close + 1)?.kind;
+        let ends_header = matches!(
+            after,
+            TokenKind::Newline
+                | TokenKind::Semicolon
+                | TokenKind::Eof
+                | TokenKind::Ident(_)
+                | TokenKind::SelfKw
+                | TokenKind::Super
+                | TokenKind::Global
+                | TokenKind::Var
+                | TokenKind::Const
+                | TokenKind::If
+                | TokenKind::While
+                | TokenKind::For
+                | TokenKind::Try
+                | TokenKind::Return
+                | TokenKind::Break
+                | TokenKind::Continue
+                | TokenKind::Throw
+        );
+        if !ends_header {
+            return None;
+        }
+        // `back()` (an event without names) anywhere at the top level; `pressed()` only in
+        // a class body, or at the top level, where it is reported as a missing name. In a
+        // function, `back()` and `pressed()` are calls.
+        let empty_ok = in_class || (self.nesting == 0 && !dotted) || (dotted && takes_names);
+        match shape {
+            HeaderShape::Empty if !empty_ok => None,
+            _ => Some(shape),
+        }
+    }
+
+    /// A statement that starts with an event header without `func`: `pressed("A") ... end`
+    /// is a handler, `back() ... end` the back callback (`docs/m16.md` §4).
+    #[inline(never)]
+    fn parse_event_statement(&mut self, start: Span, word: &str) -> PResult<StmtKind> {
+        // Checked first but reported after the body is parsed, so the handler's `end` is
+        // not mistaken for the end of the enclosing block.
+        let misplaced = self.nesting > 0;
+        let takes_names = self
+            .events
+            .iter()
+            .any(|e| e.name == word && e.max_filters > 0);
+        let shape = self.event_header(word, false);
+        let name = self.expect_ident(String::new)?;
+        match shape {
+            Some(HeaderShape::Empty) if self.peek_second() == &TokenKind::RParen => {
+                let func = self.parse_function_rest_as(start, word);
+                if takes_names {
+                    // `pressed()` at the top level: the name in quotes is missing.
+                    return Err(self.error_hints(
+                        name.span,
+                        t!(LangNameUndefined, name = word),
+                        vec![crate::docs::note_line(&t!(LangNameEventNote, name = word))],
+                    ));
+                }
+                Ok(StmtKind::Func { name, func: func? })
+            }
+            _ => {
+                let handler = self.parse_handler_rest(start, name, false)?;
+                if misplaced {
+                    return Err(self.error(start, t!(LangParseHandlerMisplaced)));
+                }
+                Ok(StmtKind::Handler(handler))
+            }
+        }
+    }
+
+    /// A class-body line that starts with an event header without `func`: `pressed() ... end`
+    /// is the method `pressed`, `hold("Jump") ... end` a handler of the class.
+    #[inline(never)]
+    fn parse_class_event(&mut self, start: Span, word: &str) -> PResult<ClassMember> {
+        let shape = self.event_header(word, true);
+        let name = self.expect_ident(String::new)?;
+        match shape {
+            Some(HeaderShape::Empty) if self.peek_second() == &TokenKind::RParen => {
+                let func = self.parse_function_rest_as(start, word)?;
+                Ok(ClassMember::Method { name, func })
+            }
+            Some(HeaderShape::Params) => {
+                // `collision(other) ... end`: a parameter needs the `func` form.
+                let span = self.peek_span();
+                let func = self.parse_function_rest_as(start, word);
+                let params: Vec<&str> = func
+                    .as_ref()
+                    .map(|f| f.params.iter().map(|p| p.name.name.as_str()).collect())
+                    .unwrap_or_default();
+                let param = params.join(", ");
+                let header = format!("func {word}({param})");
+                Err(self.error_hints(
+                    name.span.to(span),
+                    t!(
+                        LangParseClassEventParam,
+                        name = word,
+                        param = param.as_str()
+                    ),
+                    vec![format!("{} {header} ... end", crate::docs::example_label())],
+                ))
+            }
+            _ => {
+                let handler = self.parse_handler_rest(start, name, false)?;
+                Ok(ClassMember::Handler(handler))
+            }
+        }
     }
 
     /// After `func name`: is this an event handler (`func name.class(...)` or a text in
@@ -744,9 +1353,26 @@ impl Parser {
         }
     }
 
-    /// `[.class] ("A", ...) body end` after `func event` (engine-api.md §7.3).
+    /// `[.class] ("A", ...) body end` after `func event`, or after `event` alone
+    /// (`with_func` false, `docs/m16.md` §4) (engine-api.md §7.3).
     #[inline(never)]
-    fn parse_handler_rest(&mut self, start: Span, event: Ident) -> PResult<HandlerDecl> {
+    fn parse_handler_rest(
+        &mut self,
+        start: Span,
+        event: Ident,
+        with_func: bool,
+    ) -> PResult<HandlerDecl> {
+        // A missing `end` names the word the user started the block with.
+        let opener = if with_func {
+            "func".to_owned()
+        } else {
+            event.name.clone()
+        };
+        let head = if with_func {
+            format!("func {}", event.name)
+        } else {
+            event.name.clone()
+        };
         // Header errors are reported, then the body is still parsed so its `end` does not
         // confuse the enclosing block.
         let mut failed = false;
@@ -756,7 +1382,11 @@ impl Parser {
                 Ok(member) => {
                     self.error(
                         member.span,
-                        t!(LangParseHandlerClass, event = event.name.as_str()),
+                        t!(
+                            LangParseHandlerClass,
+                            event = event.name.as_str(),
+                            head = head.as_str()
+                        ),
                     );
                     failed = true;
                 }
@@ -769,19 +1399,30 @@ impl Parser {
         let filters = if failed {
             Err(ParseError)
         } else {
-            self.parse_handler_filters(&event)
+            self.parse_handler_filters(&event, &head)
         };
         let filters = match filters {
             Ok(filters) => filters,
             Err(ParseError) => {
                 self.recover_to(&[]);
-                let _ = self.parse_body("func", &[TokenKind::End]);
-                self.expect_end("func", start)?;
+                let _ = self.parse_body(&opener, &[TokenKind::End]);
+                self.expect_end(&opener, start)?;
                 return Err(ParseError);
             }
         };
-        let body = self.parse_body("func", &[TokenKind::End]);
-        let end = self.expect_end("func", start)?;
+        let body = self.parse_body(&opener, &[TokenKind::End]);
+        let end = match self.expect_end(&opener, start) {
+            Ok(end) => end,
+            Err(e) => {
+                // Without its `end`, this "handler" may have been a call of the file's own
+                // `pressed`: what it swallowed counts for the declarations (see
+                // [`parse_with_options`]).
+                if !with_func {
+                    self.orphans.extend(body);
+                }
+                return Err(e);
+            }
+        };
         Ok(HandlerDecl {
             event,
             by_class,
@@ -791,11 +1432,13 @@ impl Parser {
                 body,
                 span: start.to(end),
             },
+            with_func,
         })
     }
 
-    /// `("A", "B")` of an event handler.
-    fn parse_handler_filters(&mut self, event: &Ident) -> PResult<Vec<(String, Span)>> {
+    /// `("A", "B")` of an event handler; `head` is how the user started it (`func pressed`
+    /// or `pressed`).
+    fn parse_handler_filters(&mut self, event: &Ident, head: &str) -> PResult<Vec<(String, Span)>> {
         self.expect(&TokenKind::LParen, || t!(LangCtxEventName))?;
         self.with_newline_mode(true, |p| {
             let mut filters = Vec::new();
@@ -809,6 +1452,7 @@ impl Parser {
                     return Err(p.error_here(t!(
                         LangParseHandlerNames,
                         event = event.name.as_str(),
+                        head = head,
                         found = found.to_string()
                     )));
                 }
@@ -855,6 +1499,14 @@ impl Parser {
         if !self.eat(keyword) {
             let found = self.peek().clone();
             let span = self.peek_span();
+            if let Ok(c) = &cond {
+                // `if jump 5 then`, `while wait 1 do`.
+                if self.report_missing_parens(c) {
+                    self.recover_to(std::slice::from_ref(keyword));
+                    self.eat(keyword);
+                    return Err(ParseError);
+                }
+            }
             if found == TokenKind::Colon {
                 // `if x == 1:` (Python): reported, then read as `then` so the body parses.
                 self.advance();
@@ -1139,6 +1791,7 @@ impl Parser {
             None
         };
         self.nesting += 1;
+        let was_in_class = std::mem::replace(&mut self.in_class, true);
         let members = self.with_newline_mode(false, |p| {
             let mut members = Vec::new();
             loop {
@@ -1155,6 +1808,7 @@ impl Parser {
             }
             members
         });
+        self.in_class = was_in_class;
         self.nesting -= 1;
         self.expect_end("class", start)?;
         if misplaced {
@@ -1205,7 +1859,7 @@ impl Parser {
                 self.advance();
                 let name = self.expect_ident(|| t!(LangCtxAfter, word = "func"))?;
                 if self.at_handler() {
-                    let handler = self.parse_handler_rest(start, name)?;
+                    let handler = self.parse_handler_rest(start, name, true)?;
                     return Ok(ClassMember::Handler(handler));
                 }
                 let func = self.parse_function_rest(start)?;
@@ -1222,6 +1876,9 @@ impl Parser {
                     span: start.to(self.prev_span),
                     form: FieldForm::Assign,
                 })
+            }
+            TokenKind::Ident(word) if self.event_header(&word, true).is_some() => {
+                self.parse_class_event(start, &word)
             }
             // Anything else is parsed as a statement, so the whole line (or block) is
             // skipped and the message can name it: only `self.p = value` is a class-body
@@ -1243,6 +1900,7 @@ impl Parser {
                     StmtKind::Func { name, func } => {
                         return Ok(ClassMember::Method { name, func });
                     }
+                    StmtKind::Every(every) => return Ok(ClassMember::Every(every)),
                     kind => Stmt {
                         kind,
                         span: stmt.span,
@@ -1287,8 +1945,14 @@ impl Parser {
     }
 
     /// Parses `(params) body end` after `func` (and the name, if any).
-    #[inline(never)]
     fn parse_function_rest(&mut self, start: Span) -> PResult<Function> {
+        self.parse_function_rest_as(start, "func")
+    }
+
+    /// [`Self::parse_function_rest`] for a block the user opened with `opener` (`func`, or
+    /// an event name: `pressed() ... end` in a class).
+    #[inline(never)]
+    fn parse_function_rest_as(&mut self, start: Span, opener: &str) -> PResult<Function> {
         self.expect(&TokenKind::LParen, || t!(LangCtxParamsStart))?;
         let params = self.with_newline_mode(true, |p| {
             let mut params = Vec::new();
@@ -1336,8 +2000,8 @@ impl Parser {
                 self.error(span, t!(LangParseParamsColon));
             }
         }
-        let body = self.parse_body("func", &[TokenKind::End]);
-        let end = self.expect_end("func", start)?;
+        let body = self.parse_body(opener, &[TokenKind::End]);
+        let end = self.expect_end(opener, start)?;
         Ok(Function {
             params,
             body,
@@ -1385,7 +2049,17 @@ impl Parser {
 
     #[inline(never)]
     fn parse_expr_or_assignment(&mut self) -> PResult<StmtKind> {
-        let first = self.parse_expr()?;
+        // Only a callee form (a name, `a.b`, `super.x`, `global.x`) can be the head of a call
+        // without parentheses.
+        let head = matches!(
+            self.peek(),
+            TokenKind::Ident(_) | TokenKind::SelfKw | TokenKind::Super | TokenKind::Global
+        )
+        .then(|| self.peek_span());
+        let saved = std::mem::replace(&mut self.command_head, head);
+        let first = self.parse_expr();
+        self.command_head = saved;
+        let first = first?;
         let mut targets = vec![first];
         while self.eat(&TokenKind::Comma) {
             targets.push(self.parse_expr()?);
@@ -1509,21 +2183,21 @@ impl Parser {
     }
 
     /// A statement that is one expression: a call; a member access or a name alone is a
-    /// call without arguments (engine-api.md §20 L12).
+    /// call without arguments (engine-api.md §20 L12); followed by values on the same line,
+    /// a call without parentheses (`jump 500`, `docs/m16.md` §1).
     fn expression_statement(&mut self, expr: Expr) -> PResult<StmtKind> {
         match &expr.kind {
             ExprKind::Call { .. } => Ok(StmtKind::Expr(expr)),
-            ExprKind::Field { .. }
-            | ExprKind::Super(_)
-            | ExprKind::Name(_)
-            | ExprKind::Global(_) => {
-                self.check_missing_parentheses(&expr)?;
+            _ if is_callee_form(&expr) => {
+                if self.at_command_arg(&expr) {
+                    return self.parse_command_call(expr);
+                }
                 let span = expr.span;
                 Ok(StmtKind::Expr(Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(expr),
                         args: Vec::new(),
-                        implicit: true,
+                        style: CallStyle::Implicit,
                     },
                     span,
                 }))
@@ -1535,21 +2209,178 @@ impl Parser {
         }
     }
 
-    /// `wait 2 then`: a value right after an action on the same line.
-    fn check_missing_parentheses(&mut self, expr: &Expr) -> PResult<()> {
+    /// After the callee of a statement: does an argument start here (the table of
+    /// `docs/m16.md` §1.2)? `-` and `~` start one only when written like a sign (`jump -5`:
+    /// a space before, none after); `jump - 5` and `jump-5` are subtractions.
+    fn at_command_arg(&mut self, callee: &Expr) -> bool {
+        match self.peek() {
+            TokenKind::Int(_)
+            | TokenKind::Float(_)
+            | TokenKind::Str(_)
+            | TokenKind::FString(_)
+            | TokenKind::Ident(_)
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::Nil
+            | TokenKind::SelfKw
+            | TokenKind::Super
+            | TokenKind::Global
+            | TokenKind::Not
+            | TokenKind::Func
+            | TokenKind::LBrace => true,
+            TokenKind::Minus | TokenKind::Tilde => self.at_sign(callee),
+            _ => false,
+        }
+    }
+
+    /// The current token (`-` or `~`) is written like a sign after `before`: a space
+    /// before it and the next token right after it, on the same line.
+    fn at_sign(&mut self, before: &Expr) -> bool {
+        let sign = self.peek_span();
+        let Some(next) = self.tokens.get(self.pos + 1) else {
+            return false;
+        };
+        before.span.end_line == sign.line
+            && before.span.end_col < sign.col
+            && next.kind != TokenKind::Newline
+            && next.span.line == sign.line
+            && next.span.col == sign.end_col
+    }
+
+    /// `callee args` up to the end of the statement (`docs/m16.md` §1.2): `move 5, 0`,
+    /// `wait 500 ms`. A `then` or `do` after it is reported (`wait 2 then`).
+    #[inline(never)]
+    fn parse_command_call(&mut self, callee: Expr) -> PResult<StmtKind> {
+        let mut first = self.parse_expr()?;
+        let is_wait = matches!(&callee.kind, ExprKind::Name(n) if n == "wait");
+        if is_wait {
+            if let Some(unit) = self.time_unit_here() {
+                let unit_span = self.advance().span;
+                first = with_time_unit(first, unit, unit_span);
+            } else if let TokenKind::Ident(word) = self.peek().clone() {
+                if self.unit_ends_value() {
+                    // `wait 1 sec`, `wait 1 H`: a word after the time that is not a unit.
+                    let span = self.peek_span();
+                    let example = crate::docs::example_label();
+                    let (usage, notes): (Vec<String>, Vec<String>) = self
+                        .callee_hints("wait")
+                        .into_iter()
+                        .filter(|h| !h.starts_with(&example))
+                        .partition(|h| h.starts_with(&crate::docs::usage_label()));
+                    let mut hints = usage;
+                    hints.push(format!("{example} wait 500 ms"));
+                    hints.push(format!("{example} wait 2 s"));
+                    hints.extend(notes);
+                    return Err(self.error_hints(
+                        span,
+                        t!(LangParseEveryUnit, unit = word.as_str()),
+                        hints,
+                    ));
+                }
+            }
+        }
+        let mut args = vec![first];
+        while self.eat(&TokenKind::Comma) {
+            args.push(self.parse_expr()?);
+        }
+        if self.time_unit_here().is_some() && self.unit_ends_value() {
+            // `jump 5 s`, `wait 1, 2 s`: only `wait` with one value takes a unit.
+            let span = self.peek_span();
+            return Err(self.error_hints(
+                span,
+                t!(LangParseUnitOnlyWait),
+                vec![format!("{} wait 500 ms", crate::docs::example_label())],
+            ));
+        }
+        let callee_text = short_text(&callee);
+        if matches!(self.peek(), TokenKind::Then | TokenKind::Do) {
+            // `wait 2 then ... end`: reported, and the block is still read so its `end`
+            // closes it.
+            let word = self.peek().to_string();
+            let word = word.trim_matches('\'');
+            let args_text: Vec<String> = args.iter().map(value_text).collect();
+            let at = self.advance().span;
+            self.error_hints(
+                callee.span.to(at),
+                t!(
+                    LangParseCommandNotBlock,
+                    callee = callee_text.as_str(),
+                    arg = args_text.join(", "),
+                    word = word
+                ),
+                vec![
+                    crate::docs::example_label(),
+                    "  wait 2".to_owned(),
+                    "  print(\"2 seconds passed\")".to_owned(),
+                ],
+            );
+            let _ = self.parse_body(&callee_text, &[TokenKind::End]);
+            let _ = self.expect_end(&callee_text, callee.span);
+            return Err(ParseError);
+        }
+        let span = callee.span.to(self.prev_span);
+        Ok(StmtKind::Expr(Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(callee),
+                args,
+                style: CallStyle::Command,
+            },
+            span,
+        }))
+    }
+
+    /// A time unit word (`ms`, `s`, `m`, `h`) at the current token.
+    fn time_unit_here(&mut self) -> Option<TimeUnit> {
+        match self.peek() {
+            TokenKind::Ident(word) => TimeUnit::from_word(word),
+            _ => None,
+        }
+    }
+
+    /// The token after the current one ends a value (the unit word is the last word of a
+    /// value: `jump 5 s`, not `print a s + 1`).
+    fn unit_ends_value(&mut self) -> bool {
+        let next = self.peek_second().clone();
+        matches!(
+            next,
+            TokenKind::Newline
+                | TokenKind::Semicolon
+                | TokenKind::Comma
+                | TokenKind::RParen
+                | TokenKind::Then
+                | TokenKind::Do
+        ) || is_block_end(&next)
+    }
+
+    /// A value right after a callee inside an expression (`x = wait 2`, `if jump 5 then`):
+    /// the call needs parentheses there. Reports it and returns true.
+    fn report_missing_parens(&mut self, expr: &Expr) -> bool {
+        if !is_callee_form(expr) || !self.at_command_arg(expr) {
+            return false;
+        }
         let arg = match self.peek() {
             TokenKind::Int(n) => n.to_string(),
             TokenKind::Float(f) => crate::value::format_float(*f),
             TokenKind::Str(text) => format!("{text:?}"),
             TokenKind::Ident(name) => name.clone(),
-            _ => return Ok(()),
+            _ => "...".to_owned(),
         };
         let callee = short_text(expr);
-        Err(self.error_here(t!(
-            LangParseMissingParens,
-            callee = callee.as_str(),
-            arg = arg.as_str()
-        )))
+        let span = self.peek_span();
+        let mut hints = self.callee_hints(&callee);
+        if hints.is_empty() {
+            hints.push(format!("{} {callee}({arg})", crate::docs::example_label()));
+        }
+        self.error_hints(
+            span,
+            t!(
+                LangParseMissingParens,
+                callee = callee.as_str(),
+                arg = arg.as_str()
+            ),
+            hints,
+        );
+        true
     }
 
     fn check_target(&mut self, target: &Expr) -> PResult<()> {
@@ -1711,11 +2542,27 @@ impl Parser {
             if level < min_level {
                 break;
             }
+            if op == BinaryOp::Sub && self.at_command_sign(&lhs) {
+                // `jump -5` at the start of a statement: a call (`docs/m16.md` §1.2).
+                break;
+            }
             self.advance();
             let rhs = self.parse_binary(level + 1)?;
             lhs = binary(op, lhs, rhs);
         }
         Ok(lhs)
+    }
+
+    /// `lhs` is the callee at the head of a statement and the current `-` is written like a
+    /// sign (`jump -5`).
+    fn at_command_sign(&mut self, lhs: &Expr) -> bool {
+        let Some(head) = self.command_head else {
+            return false;
+        };
+        lhs.span.line == head.line
+            && lhs.span.col == head.col
+            && is_callee_form(lhs)
+            && self.at_sign(lhs)
     }
 
     fn parse_unary(&mut self) -> PResult<Expr> {
@@ -1773,7 +2620,7 @@ impl Parser {
                         kind: ExprKind::Call {
                             callee: Box::new(expr),
                             args,
-                            implicit: false,
+                            style: CallStyle::Parens,
                         },
                         span,
                     };
@@ -1822,6 +2669,15 @@ impl Parser {
             let mut items = Vec::new();
             while !p.check(close) {
                 items.push(p.parse_expr()?);
+                if p.time_unit_here().is_some() && p.unit_ends_value() {
+                    // `wait(500 ms)`: units work only without parentheses.
+                    let span = p.peek_span();
+                    return Err(p.error_hints(
+                        span,
+                        t!(LangParseUnitOnlyWait),
+                        vec![format!("{} wait 500 ms", crate::docs::example_label())],
+                    ));
+                }
                 if !p.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -1978,6 +2834,7 @@ impl Parser {
                 FStringPiece::Text(t) => parts.push(FStringPart::Text(t)),
                 FStringPiece::Expr { tokens, .. } => {
                     let mut sub = Parser::new(self.source, tokens);
+                    sub.docs = self.docs;
                     sub.depth = self.depth;
                     sub.newline_modes.push(true);
                     let result = sub.parse_expr();
@@ -2077,6 +2934,77 @@ fn class_line_target(target: &Expr) -> Option<(Ident, FieldForm)> {
     }
 }
 
+/// The forms that may be called without parentheses (murkapl.md §6.2): a name, `a.b`,
+/// `super.x`, `global.x`.
+fn is_callee_form(expr: &Expr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Super(_) | ExprKind::Global(_)
+    )
+}
+
+/// The last expression of a statement, where a value written after it on the same line
+/// means a call that needs parentheses (`x = wait 2`).
+fn trailing_expr(kind: &StmtKind) -> Option<&Expr> {
+    match kind {
+        StmtKind::Assign { values, .. } => values.last(),
+        StmtKind::CompoundAssign { value, .. } => Some(value),
+        StmtKind::Var {
+            value: Some(value), ..
+        }
+        | StmtKind::Const { value, .. }
+        | StmtKind::Global {
+            value: Some(value), ..
+        }
+        | StmtKind::Return(Some(value))
+        | StmtKind::Throw(value) => Some(match &value.kind {
+            ExprKind::List(items) => items.last()?,
+            _ => value,
+        }),
+        _ => None,
+    }
+}
+
+/// `value unit` in seconds: a number literal is converted here (`500 ms` → `0.5`), any
+/// other value becomes a call of the hidden native [`crate::compiler::WAIT_UNIT_NATIVE`]
+/// (`<wait unit>(value, "ms")`), which checks that it is a number, so `wait nil ms` is a
+/// `wait` error and not "cannot apply '/' to nil".
+fn with_time_unit(value: Expr, unit: TimeUnit, unit_span: Span) -> Expr {
+    let span = value.span.to(unit_span);
+    let number = match value.kind {
+        ExprKind::Int(n) => Some(n as f64),
+        ExprKind::Float(f) => Some(f),
+        _ => None,
+    };
+    if unit == TimeUnit::S {
+        let mut value = value;
+        value.span = span;
+        return value;
+    }
+    if let Some(n) = number {
+        return Expr {
+            kind: ExprKind::Float(unit.to_seconds(n)),
+            span,
+        };
+    }
+    let callee = Expr {
+        kind: ExprKind::Name(crate::compiler::WAIT_UNIT_NATIVE.to_owned()),
+        span: unit_span,
+    };
+    let unit = Expr {
+        kind: ExprKind::Str(unit.word().to_owned()),
+        span: unit_span,
+    };
+    Expr {
+        kind: ExprKind::Call {
+            callee: Box::new(callee),
+            args: vec![value, unit],
+            style: CallStyle::Parens,
+        },
+        span,
+    }
+}
+
 /// `a, b, c` as one list expression.
 fn pack(items: Vec<Expr>) -> Expr {
     let span = match (items.first(), items.last()) {
@@ -2121,6 +3049,7 @@ fn end_example(opener: &str) -> Vec<String> {
         "for" => &["for i in range(3) do", "    print(i)", "end"],
         "func" => &["func jump()", "    y += 100", "end"],
         "class" => &["class Player", "    var speed = 200", "end"],
+        "every" => &["every 1 s do", "    timer += 1", "end"],
         "try" => &[
             "try",
             "    risky()",
@@ -2625,11 +3554,14 @@ class P
 
     #[test]
     fn engine_api_form_errors() {
+        // `wait 2 then ... end`: one error, and the block's `end` closes it.
         assert_eq!(
-            errors("wait 2 then"),
+            errors("wait 2 then\n  print(1)\nend\nx = 1"),
             vec![(
                 1,
-                "missing parentheses: write wait(2) to call 'wait' with a value".to_owned()
+                "wait 2 then: a call does not start a block; write the lines that come after \
+                 it below it"
+                    .to_owned()
             )]
         );
         assert_eq!(

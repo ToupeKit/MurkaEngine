@@ -30,6 +30,15 @@ impl VfsLoader {
 /// Every file under `dir` whose extension is one of `extensions`, sorted. Hidden entries
 /// (`.murka/`, editor data) are skipped.
 pub(crate) fn list_files(vfs: &dyn Vfs, extensions: &[&str]) -> Vec<ResPath> {
+    walk_files(vfs, Some(extensions))
+}
+
+/// Every visible file of the project, sorted (the same limits as [`list_files`]).
+pub(crate) fn list_all_files(vfs: &dyn Vfs) -> Vec<ResPath> {
+    walk_files(vfs, None)
+}
+
+fn walk_files(vfs: &dyn Vfs, extensions: Option<&[&str]>) -> Vec<ResPath> {
     let mut walk = Walk {
         vfs,
         extensions,
@@ -45,7 +54,8 @@ pub(crate) fn list_files(vfs: &dyn Vfs, extensions: &[&str]) -> Vec<ResPath> {
 
 struct Walk<'a> {
     vfs: &'a dyn Vfs,
-    extensions: &'a [&'a str],
+    /// `None`: every file.
+    extensions: Option<&'a [&'a str]>,
     out: Vec<ResPath>,
     /// Entries that may still be looked at.
     budget: usize,
@@ -79,10 +89,9 @@ impl Walk<'_> {
                 if depth < MAX_LIST_DEPTH {
                     self.dir(&entry.path, depth + 1);
                 }
-            } else if entry
-                .path
-                .extension()
-                .is_some_and(|e| self.extensions.contains(&e))
+            } else if self
+                .extensions
+                .is_none_or(|wanted| entry.path.extension().is_some_and(|e| wanted.contains(&e)))
             {
                 self.out.push(entry.path);
             }

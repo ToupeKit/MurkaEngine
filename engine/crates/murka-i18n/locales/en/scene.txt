@@ -110,7 +110,7 @@ scene.edit.objects_kind = '{name}' cannot be inside a Scroll: a Scroll holds nei
 # name: the object name; others: how many other objects have the name.
 scene.edit.group_banner = Several objects are named {name}. A line like `{name}.alpha = 50` changes the first {name} only, so rotation, alpha, color, visibility and physics of this one can't be set here
 scene.edit.group_hint_values = position, size and the values in its create line work for each {name} ({others} more)
-scene.edit.group_hint_tip = tip: for a group, make a class (its body sets these values for every object) or use a Picture
+scene.edit.group_hint_tip = tip: for objects with one name, make a class (its body sets these values for every object) or use a Picture
 # key: the value (alpha, color, ...).
 scene.edit.locked_name = '{name}' is not a plain name, so {key} can't be set here
 scene.edit.locked_name_hint = rename it to a name without spaces to set this here
@@ -174,7 +174,7 @@ scene.rename.why_text = the name as text
 scene.rename.why_fstring = an f-string with the name
 # count: how many other objects have the old name.
 scene.rename.note_group_kept = The other {count} objects named {old} keep the name, and the code that uses {old} is not changed
-scene.rename.note_group_made = There is already an object named {new}; both will be a group named {new}
+scene.rename.note_group_made = There is already an object named {new}; both will be called {new}
 # meaning: what the name means there (a variable, a function, ...).
 scene.rename.name_is = In {file} line {line} '{name}' is {meaning}; choose another name
 scene.rename.would_mean_object = In {file} line {line} '{name}' would mean the object; choose another name

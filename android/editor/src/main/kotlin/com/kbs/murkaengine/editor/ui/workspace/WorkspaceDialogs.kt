@@ -50,7 +50,10 @@ fun NameDialog(
     val dot = initial.lastIndexOf('.').takeIf { it > 0 } ?: initial.length
     var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, dot))) }
     val focus = remember { FocusRequester() }
-    val valid = ProjectPaths.isValidName(value.text.trim())
+    val typed = ProjectPaths.nfc(value.text.trim())
+    val problem = ProjectPaths.newNameProblem(typed)
+    val valid = problem == null && ProjectPaths.isValidName(typed)
+    val shownProblem = problem?.takeIf { typed.isNotEmpty() }?.let { nameProblemText(it, typed) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -60,7 +63,8 @@ fun NameDialog(
                 onValueChange = { value = it },
                 label = { Text(stringResource(R.string.dialog_name)) },
                 singleLine = true,
-                supportingText = supporting?.let { { Text(it) } },
+                isError = shownProblem != null,
+                supportingText = (shownProblem ?: supporting)?.let { { Text(it) } },
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
                     autoCorrectEnabled = false,
@@ -78,6 +82,17 @@ fun NameDialog(
         delay(100)
         focus.requestFocus()
     }
+}
+
+/** Why [name] cannot be a new file or folder name, as the line under the name field. */
+@Composable
+fun nameProblemText(problem: ProjectPaths.NameProblem, name: String): String = when (problem) {
+    ProjectPaths.NameProblem.Empty -> stringResource(R.string.msg_invalid_name, name)
+    is ProjectPaths.NameProblem.BadChar -> stringResource(R.string.name_problem_char, problem.char)
+    ProjectPaths.NameProblem.Edge -> stringResource(R.string.name_problem_edge)
+    ProjectPaths.NameProblem.Reserved -> stringResource(R.string.name_problem_reserved)
+    ProjectPaths.NameProblem.TooLong -> stringResource(R.string.name_problem_long)
+    is ProjectPaths.NameProblem.AccentMark -> stringResource(R.string.name_problem_accent, problem.code)
 }
 
 @Composable
@@ -146,11 +161,16 @@ fun ImportDialog(
     LaunchedEffect(name, folder) {
         delay(150)
         conflict = runCatching {
-            session.importConflict(ProjectPaths.normalize(folder.trim().trim('/')), name.trim())
+            session.importConflict(ProjectPaths.normalize(ProjectPaths.nfc(folder.trim().trim('/'))), ProjectPaths.nfc(name.trim()))
         }.getOrDefault(false)
     }
-    val folderOk = runCatching { ProjectPaths.normalize(folder.trim().trim('/')) }.isSuccess
-    val valid = ProjectPaths.isValidName(name.trim()) && folderOk
+    // The folder may already exist; a new one gets the rules of new names (docs/m16.md §3S.4).
+    val folderOk = runCatching { ProjectPaths.normalize(ProjectPaths.nfc(folder.trim().trim('/'))) }
+        .getOrNull()?.split('/')?.filter { it.isNotEmpty() }?.all { ProjectPaths.newNameProblem(it) == null } == true
+    val typed = ProjectPaths.nfc(name.trim())
+    val problem = ProjectPaths.newNameProblem(typed)
+    val valid = problem == null && ProjectPaths.isValidName(typed) && folderOk
+    val shownProblem = problem?.takeIf { typed.isNotEmpty() }?.let { nameProblemText(it, typed) }
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(icon(R.drawable.ic_download), null) },
@@ -162,6 +182,8 @@ fun ImportDialog(
                     onValueChange = { name = it },
                     label = { Text(stringResource(R.string.import_name)) },
                     singleLine = true,
+                    isError = shownProblem != null,
+                    supportingText = shownProblem?.let { { Text(it) } },
                 )
                 OutlinedTextField(
                     value = folder,

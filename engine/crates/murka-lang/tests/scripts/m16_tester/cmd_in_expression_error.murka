@@ -1,0 +1,5 @@
+func f(a)
+    return a
+end
+var x = f 2
+# expect-error: 4: missing parentheses: inside an expression write f(2)

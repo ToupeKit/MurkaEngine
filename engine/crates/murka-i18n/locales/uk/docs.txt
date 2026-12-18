@@ -1895,9 +1895,96 @@ docs.touch.y.summary = y першого пальця (світові коорд�
 # type (function)
 docs.type.summary = назва типу: "int", "string", "list", ...
 
+# shapeWord.auto (constant)
+docs.shapeWord.auto.summary = контур зображення (прямокутник без зображення, коло для кіл)
+docs.shapeWord.auto.note1 = те саме, що "auto" у лапках; без лапок лише після body.shape =
+
+# shapeWord.box (constant)
+docs.shapeWord.box.summary = прямокутник розміром з об'єкт
+docs.shapeWord.box.note1 = те саме, що "box" у лапках; без лапок лише після body.shape =
+
+# shapeWord.circle (constant)
+docs.shapeWord.circle.summary = коло, вписане в об'єкт
+docs.shapeWord.circle.note1 = те саме, що "circle" у лапках; без лапок лише після body.shape =
+
+# shapeWord.texture (constant)
+docs.shapeWord.texture.summary = завжди контур зображення
+docs.shapeWord.texture.note1 = і в тілі класу: body.shape = texture — це контур, а не властивість texture
+
+# shapeWord.collision (constant)
+docs.shapeWord.collision.summary = форми з obj.collision = load.collision(path)
+docs.shapeWord.collision.note1 = те саме, що "collision" у лапках; без лапок лише після body.shape =
+
 # vertical (constant)
 docs.vertical.summary = область прокручування, яка рухається вгору й униз (типово)
 docs.vertical.note1 = те саме, що "vertical" у лапках
 
 # wait (function)
 docs.wait.summary = призупиняє цей код; гра тим часом триває
+docs.wait.note1 = в окремому рядку можна й без дужок: wait 2, wait 500 ms (ms, s, m, h)
+
+# every (block, docs/m16.md §5)
+docs.every.summary = виконує рядки всередині знову і знову, раз на заданий час гри
+docs.every.note1 = одиниці: ms, s, m, h; без одиниці — секунди; break усередині зупиняє його
+docs.every.note2 = пишіть його на верхньому рівні файлу, у тілі класу або в ready()
+
+# ---- Groups (docs/m16.md §6).
+
+# create.Group (function)
+docs.create.cap_group.summary = група об'єктів: змінюйте їх усі одним рядком
+docs.create.cap_group.note1 = об'єкти за назвою (в лапках або без) або самі об'єкти; назва забирає й об'єкти, створені пізніше
+docs.create.cap_group.note2 = Menu.visible = false, Menu.alpha.smooth = 0, 0.5 і Menu.x += 300 змінюють кожен об'єкт групи
+docs.create.cap_group.note3 = pressed("Menu") спрацьовує, коли натиснуто будь-який об'єкт групи
+docs.create.cap_group.note4 = якщо в об'єкта така сама назва, пишіть group.Menu для групи
+
+# create.group (function)
+docs.create.group.summary = група об'єктів (create.group теж працює)
+
+# find.group (function)
+docs.find.group.summary = група з цією назвою або nil
+
+# destroy.group (function)
+docs.destroy.group.summary = усі об'єкти групи і саму групу
+docs.destroy.group.note1 = щоб залишити об'єкти й прибрати лише групу: Menu.objects = nil
+
+# group (module)
+docs.group.summary = групи за назвою; пишіть group.Menu, якщо об'єкт теж називається Menu
+
+# Group.visible (property)
+docs.cap_group.visible.summary = показує або ховає всі об'єкти групи
+docs.cap_group.visible.note1 = під час читання — значення першого об'єкта
+
+# Group.alpha (property)
+docs.cap_group.alpha.summary = прозорість усіх об'єктів групи (від 0 до 100)
+
+# Group.color (property)
+docs.cap_group.color.summary = колір усіх об'єктів групи
+
+# Group.x (property)
+docs.cap_group.x.summary = рухає всю групу: перший об'єкт отримує x, решта зберігають відстань
+
+# Group.y (property)
+docs.cap_group.y.summary = рухає всю групу вгору або вниз: перший об'єкт отримує y
+
+# Group.xy (property)
+docs.cap_group.xy.summary = рухає всю групу: перший об'єкт отримує x, y
+
+# Group.objects (property)
+docs.cap_group.objects.summary = об'єкти групи (список для читання); присвоєння замінює їх
+docs.cap_group.objects.note1 = Menu.objects = nil очищає групу; об'єкти залишаються
+docs.cap_group.objects.note2 = для того, що група не задає (rotation, texture, jump), використовуйте цикл по objects
+
+# Group.count (property)
+docs.cap_group.count.summary = скільки об'єктів зараз у групі (лише для читання)
+
+# Group.name (property)
+docs.cap_group.name.summary = назва групи (лише для читання)
+
+# Group.exists (property)
+docs.cap_group.exists.summary = true, поки група існує (її прибирають destroy.group і нова сцена)
+
+# Group.add (method)
+docs.cap_group.add.summary = додає об'єкти або назви до групи
+
+# Group.remove (method)
+docs.cap_group.remove.summary = прибирає об'єкти або назви з групи (об'єкти залишаються в сцені)

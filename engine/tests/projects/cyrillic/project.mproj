@@ -1,0 +1,11 @@
+mproj 1
+
+# Fixture for headless tests (M16 part 3S): Cyrillic and Ukrainian scene and file names.
+name = "Кириллица"
+package = "com.example.cyrillic"
+mainScene = "Уровень1"
+scenes = {
+    "Уровень1": {script: res("уровень1.murka")},
+    Рівень2: {file: res("сцени/рівень2.mscn"), script: res("сцени/рівень2.mpl")},
+}
+display = {width: 720, height: 1280, orientation: "portrait"}

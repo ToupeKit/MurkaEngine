@@ -16,7 +16,7 @@ use crate::bytecode::ModuleProto;
 use crate::compiler::compile;
 use crate::diagnostic::{Diagnostic, MurkaError, ScriptError};
 use crate::heap::{Closure, ModuleObj, ModuleState, Object};
-use crate::parser::parse_with_aliases;
+use crate::parser::{ParseOptions, parse_with_options};
 use crate::project::{CORE_PATH, FileIndex, ProjectIndex};
 use crate::resolver::{CompileEnv, GlobalInfo, check_path_syntax};
 use crate::source::{SourceId, Span};
@@ -209,6 +209,7 @@ impl<H> Vm<H> {
         paths.sort_unstable();
         paths.dedup();
         let host = self.host_info.clone();
+        let options = ParseOptions::of_host(&host);
         for path in paths {
             let Ok(text) = self.read_source(&path) else {
                 continue;
@@ -218,7 +219,7 @@ impl<H> Vm<H> {
                 .as_ref()
                 .map_or_else(|| path.clone(), |l| l.display_name(&path));
             let source = self.sources.add(display, text.as_str());
-            let Ok(ast) = parse_with_aliases(source, &text, &host.module_aliases) else {
+            let Ok(ast) = parse_with_options(source, &text, &options) else {
                 continue;
             };
             let file = match self.loader.as_mut() {
@@ -266,7 +267,8 @@ impl<H> Vm<H> {
     /// errors are reported too.
     fn parse_module(&mut self, path: &str, display: String, text: &str) -> ParsedModule {
         let source = self.source_for(path, display, text);
-        let ast = match parse_with_aliases(source, text, &self.host_info.module_aliases) {
+        let options = ParseOptions::of_host(&self.host_info);
+        let ast = match parse_with_options(source, text, &options) {
             Ok(ast) => ast,
             Err(diagnostics) => {
                 return ParsedModule {

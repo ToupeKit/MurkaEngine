@@ -10,7 +10,8 @@ use std::rc::Rc;
 
 use murka_i18n::t;
 
-use super::{CallOutcome, NativeFn, Raise, Target, Vm};
+use super::fibers::NoWait;
+use super::{CallOutcome, NativeFn, Raise, RuntimeError, Target, Vm};
 use crate::bytecode::{HandlerProto, ModuleProto};
 use crate::diagnostic::ScriptError;
 use crate::heap::{ClassHandler, Closure, Object};
@@ -175,6 +176,15 @@ impl<H> Vm<H> {
         Ok(())
     }
 
+    /// Sets the function that starts `every` timers (`docs/m16.md` §5.4): `every N unit do
+    /// ... end` calls it with `[owner, seconds, body]`, where `owner` is the object of a
+    /// class-body `every` or `nil` (the owner of the running code), `seconds` a finite float
+    /// greater than 0 and `body` a function without parameters that returns `true` when the
+    /// timer must stop (`break`). Without one, `every` is an error.
+    pub fn set_timer_hook(&mut self, hook: Option<NativeFn<H>>) {
+        self.timer_hook = hook;
+    }
+
     /// `CallAction(k)`: calls the value on top with no arguments if it can be called;
     /// otherwise the statement does nothing, which is an error (engine-api.md §20 L12).
     #[inline(never)]
@@ -212,4 +222,56 @@ impl<H> Vm<H> {
             _ => false,
         }
     }
+}
+
+/// The hidden native [`crate::compiler::EVERY_NATIVE`]: `[owner, time, unit seconds, body]`.
+/// Checks the time and hands the timer to the host's timer hook.
+pub(super) fn every_native<H>(
+    vm: &mut Vm<H>,
+    host: &mut H,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let &[owner, time, factor, body] = args else {
+        return Err(RuntimeError::new("internal error: every takes four values"));
+    };
+    let hints = crate::docs::every_hints;
+    let n = match time {
+        Value::Int(i) => i as f64,
+        Value::Float(f) => f,
+        other => {
+            return Err(
+                RuntimeError::new(t!(LangEveryNotNumber, ty = vm.type_name(other)))
+                    .with_hints(hints()),
+            );
+        }
+    };
+    let factor = match factor {
+        Value::Float(f) => f,
+        _ => 1.0,
+    };
+    if n.is_infinite() {
+        return Err(RuntimeError::new(t!(LangEveryNotFinite)).with_hints(hints()));
+    }
+    let seconds = n * factor;
+    // NaN fails this test too; a tiny time that becomes 0 in seconds as well.
+    if seconds.is_nan() || seconds <= 0.0 {
+        return Err(
+            RuntimeError::new(t!(LangEveryNotPositive, value = vm.display(time)))
+                .with_hints(hints()),
+        );
+    }
+    if !seconds.is_finite() {
+        return Err(RuntimeError::new(t!(LangEveryNotFinite)).with_hints(hints()));
+    }
+    let Some(hook) = vm.timer_hook else {
+        return Err(RuntimeError::new(t!(LangEveryNoEngine)).with_hints(hints()));
+    };
+    // `ready()` called by hand from `update(dt)`: a new timer every frame (answer 118b
+    // allows `every` only where the code runs once). A class-body timer belongs to its new
+    // object, so creating objects there is fine.
+    if owner.is_nil() && matches!(vm.wait_block, Some(NoWait::Host(_))) {
+        return Err(RuntimeError::new(t!(LangCompileEveryPlace)).with_hints(hints()));
+    }
+    hook(vm, host, &[owner, Value::Float(seconds), body])?;
+    Ok(Value::Nil)
 }

@@ -395,7 +395,8 @@ impl Cursor {
     }
 }
 
-/// Is `name` written without quotes (a plain identifier, not a keyword or reserved word)?
+/// Can `name` be read without quotes (a plain identifier in any script, not a keyword or
+/// reserved word)? Writers use [`is_ascii_plain_name`].
 pub fn is_plain_name(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
@@ -405,6 +406,14 @@ pub fn is_plain_name(name: &str) -> bool {
         && chars.all(is_ident_continue)
         && keyword(name).is_none()
         && !RESERVED_WORDS.contains(&name)
+}
+
+/// Is `name` written without quotes by the writers of data files (`.mscn`, `.mcol`, save
+/// data, the manifest)? Only ASCII names: the readers accept bare names in any script, but
+/// files written now must stay readable by 1.0 players and by the editor's Kotlin data reader
+/// (`docs/m16.md` §3.5), so `Кот` is written `"Кот"`.
+pub fn is_ascii_plain_name(name: &str) -> bool {
+    name.is_ascii() && is_plain_name(name)
 }
 
 /// A string literal that the MurkaPL lexer reads back as `text`.
@@ -431,7 +440,7 @@ pub fn quote(text: &str) -> String {
 
 /// A map key or node name: bare when possible, quoted otherwise.
 pub fn name_or_quoted(name: &str) -> String {
-    if is_plain_name(name) {
+    if is_ascii_plain_name(name) {
         name.to_owned()
     } else {
         quote(name)
@@ -441,7 +450,7 @@ pub fn name_or_quoted(name: &str) -> String {
 /// A property or field name: bare when every dot-separated part is a plain identifier,
 /// otherwise the whole name in quotes.
 pub fn property_name(name: &str) -> String {
-    if name.split('.').all(is_plain_name) {
+    if name.split('.').all(is_ascii_plain_name) {
         name.to_owned()
     } else {
         quote(name)
@@ -734,5 +743,26 @@ mod tests {
         assert!(!is_plain_name("end"));
         assert!(!is_plain_name("yield"));
         assert!(!is_plain_name("Score Label"));
+    }
+
+    #[test]
+    fn non_latin_names_are_read_bare_but_written_quoted() {
+        assert!(is_plain_name("Кот"));
+        assert!(!is_ascii_plain_name("Кот"));
+        assert!(is_ascii_plain_name("Cat"));
+        assert!(!is_ascii_plain_name("end"));
+        assert_eq!(name_or_quoted("Кот"), "\"Кот\"");
+        assert_eq!(name_or_quoted("Cat"), "Cat");
+        assert_eq!(property_name("їжак.x"), "\"їжак.x\"");
+        // Readers accept both spellings of a key.
+        for text in ["{Кот: 1, їжак: 2}", "{\"Кот\": 1, \"їжак\": 2}"] {
+            let mut c = Cursor::new(SourceId(0), text).unwrap();
+            let value = c.value(None).unwrap().0;
+            let DataValue::Map(entries) = value else {
+                panic!("not a map: {value:?}");
+            };
+            let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+            assert_eq!(keys, vec!["Кот", "їжак"]);
+        }
     }
 }

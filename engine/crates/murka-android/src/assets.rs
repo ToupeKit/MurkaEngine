@@ -305,4 +305,87 @@ mod tests {
             1
         );
     }
+
+    /// M16 part 3S (docs/m16.md §3S): the editor's export of a project with Cyrillic and
+    /// Ukrainian scene and file names, then the exported game run headless through the
+    /// player's `ApkAssetVfs` over the APK's entries (as `AAssetManager` opens them, by their
+    /// UTF-8 names): imports, pictures, sounds, collision files and `scene.switch` find them.
+    #[test]
+    fn an_exported_cyrillic_game_runs_from_its_apk() {
+        use crate::export::{keystore_create_json, run_export_json};
+        use murka_export::{Progress, Zeroizing};
+        use std::path::Path;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir =
+            std::env::temp_dir().join(format!("murka_android_cyrillic_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("libs/arm64-v8a")).unwrap();
+        std::fs::write(dir.join("libs/arm64-v8a/libmurka.so"), b"\x7fELF0123456789").unwrap();
+        let key = dir.join("keys/k.p12");
+        assert!(keystore_create_json(&key, "secret1", "game", "Test", 30).contains("\"ok\":true"));
+        let quote = |p: &Path| murka_core::format::syntax::quote(&p.to_string_lossy());
+        let request = format!(
+            "mexport 1\n\nproject = {}\ntemplate = {}\nlibs = [{}]\nabis = [\"arm64-v8a\"]\n\
+             key = {}\noutputDir = {}\ndefaultKey = true\n",
+            quote(&root.join("../../tests/projects/cyrillic")),
+            quote(&root.join("../murka-export/tests/fixtures/template.zip")),
+            quote(&dir.join("libs")),
+            quote(&key),
+            quote(&dir.join("out")),
+        );
+        let answer = run_export_json(
+            &Progress::new(),
+            &request,
+            Zeroizing::new("secret1".into()),
+            None,
+        );
+        assert!(answer.starts_with("{\"ok\":true,\"output\":"), "{answer}");
+        // The APK file is named after the game, letters kept.
+        let apk = std::fs::read_dir(dir.join("out"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "apk"))
+            .unwrap();
+        assert!(
+            apk.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("Кириллица-"),
+            "{apk:?}"
+        );
+
+        let mut zip =
+            murka_export::zip::ZipArchive::new(std::fs::File::open(&apk).unwrap()).unwrap();
+        let entries: Vec<_> = zip.entries().to_vec();
+        let mut assets = HashMap::new();
+        for e in entries {
+            if let Some(name) = e.name.strip_prefix("assets/") {
+                assets.insert(name.to_owned(), zip.read(&e, 1 << 24).unwrap());
+            }
+        }
+        let vfs = ApkAssetVfs::open(FakeAssets(assets)).unwrap();
+        assert!(vfs.exists(&murka_core::ResPath::new("картинки/миска.png").unwrap()));
+        let mut game =
+            murka_core::Game::open(Box::new(vfs), murka_core::GameConfig::default()).unwrap();
+        let out = murka_lang::BufferSink::new();
+        game.set_output(Box::new(out.clone()));
+        game.start().unwrap();
+        for _ in 0..60 {
+            if game.exit_requested() {
+                break;
+            }
+            if let Err(e) = game.frame(1.0 / 60.0) {
+                panic!("{}", e.render());
+            }
+        }
+        assert_eq!(
+            out.take(),
+            "привет, мир\nспільне\nуровень 1 готов\nрівень 2, їжак x = 100.0\n"
+        );
+        assert_eq!(game.world().current_scene().unwrap().name, "Рівень2");
+        assert!(game.exit_requested());
+        assert_eq!(game.error_count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

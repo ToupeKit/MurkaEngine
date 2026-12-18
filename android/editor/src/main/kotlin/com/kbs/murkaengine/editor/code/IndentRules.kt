@@ -22,11 +22,21 @@ object IndentRules {
             // The '(' is its own token, so look at the line text right after the keyword.
             if (t.start > 0 && anonymousFuncAt(line, t.start)) anonymousFunc = true
         }
-        val first = words.firstOrNull() ?: return 0
-        // `if x then return end`, `func f() end`: closed on the same line.
-        if (words.last() == "end") return 0
-        val opens = first in openers || anonymousFunc || words.last() == "then" || words.last() == "do"
+        // An event header without `func` (`pressed("Jump")`): the tokenizer colors only such a
+        // name as a definition when no keyword comes before it on the line.
+        val header = tokens.firstOrNull { t -> !lineText(line, tokens, t).isBlank() }?.kind == TokenKind.Definition
+        val first = words.firstOrNull()
+        if (first == null && !header) return 0
+        // `if x then return end`, `func f() end`, `pressed("A") x() end`: closed on the same line.
+        if (words.lastOrNull() == "end") return 0
+        val opens = header || first in openers || anonymousFunc || words.last() == "then" || words.last() == "do"
         return if (opens) INDENT else 0
+    }
+
+    private fun lineText(line: CharSequence, tokens: List<Token>, t: Token): CharSequence {
+        val n = tokens.indexOf(t)
+        val end = if (n + 1 < tokens.size) tokens[n + 1].start else line.length
+        return line.subSequence(t.start, end)
     }
 
     /** True if `func`/`function` starts at [start] and is followed (after spaces) by '('. */

@@ -1,0 +1,9 @@
+mscn 1
+
+node Рівень2: Node
+    node Їжак: GameObject
+        x = 100.0
+        size = [30.0, 30.0]
+        color = "#ffd700"
+    end
+end

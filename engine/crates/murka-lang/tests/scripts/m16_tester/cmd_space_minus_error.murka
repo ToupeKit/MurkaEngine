@@ -1,0 +1,5 @@
+func f(a)
+    print(a)
+end
+f - 5
+# expect-error: 4: this expression does nothing: only a call can be used as a statement

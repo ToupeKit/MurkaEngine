@@ -205,7 +205,7 @@ pub(crate) fn cancel_tweens(vm: &mut Vm<World>, w: &mut World, id: NodeId, name:
 
 // ---- GameObject / Text / Camera properties -------------------------------------------------
 
-fn get_node_prop(
+pub(crate) fn get_node_prop(
     vm: &mut Vm<World>,
     w: &mut World,
     r: NativeRef,
@@ -280,7 +280,7 @@ fn get_node_prop(
     prop_value(vm, value)
 }
 
-fn set_node_prop(
+pub(crate) fn set_node_prop(
     vm: &mut Vm<World>,
     w: &mut World,
     r: NativeRef,
@@ -1221,7 +1221,8 @@ fn touching_matches(
     w.prepare_body(id);
     let others = w.physics.touching(&w.tree, &w.collisions, id);
     let found = others.into_iter().any(|other| match &query {
-        TouchQuery::Name(name) => w.tree.get(other).is_some_and(|n| n.name() == name),
+        // A group's name matches its members (`docs/m16.md` §6.6).
+        TouchQuery::Name(name) => w.groups.name_matches(&w.tree, other, name),
         TouchQuery::Object(o) => other == *o,
         TouchQuery::Class(class) => modules::is_of_class(vm, w, other, class),
     });
@@ -1327,20 +1328,12 @@ fn factory_call(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let example = match args.first().and_then(|&v| vm.as_str(v)) {
-        Some(name) if is_identifier(name) => {
+        Some(name) if murka_lang::lexer::is_identifier(name) => {
             t!(CoreClassExample, name = name)
         }
         _ => t!(CoreClassExampleDefault),
     };
     Err(err(t!(CoreClassNotAFunction)).with_hints(vec![t!(CoreClassUsage), example]))
-}
-
-fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 // ---- registration ------------------------------------------------------------------------
@@ -1651,6 +1644,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
                 ..NativeHooks::default()
             });
     let collision = vm.register_native_class(collision)?;
+    let group = vm.register_native_class(super::group::group_class())?;
     Ok(NativeIds {
         game_object,
         text,
@@ -1675,6 +1669,7 @@ pub(crate) fn register_classes(vm: &mut Vm<World>) -> Result<NativeIds, String> 
         sound,
         animation,
         collision,
+        group,
     })
 }
 

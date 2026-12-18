@@ -122,6 +122,73 @@ pub enum StmtKind {
     Break,
     Continue,
     Throw(Expr),
+    /// `every 1 s do ... end`: a timer (`docs/m16.md` §5).
+    Every(EveryDecl),
+}
+
+/// `every N unit do ... end` (`docs/m16.md` §5): runs `body` every `interval` `unit`s of
+/// game time, first after one interval. In the body `break` stops the timer and `continue`
+/// ends this run. A statement and a class-body member.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EveryDecl {
+    /// The time, read once when the `every` line runs.
+    pub interval: Expr,
+    pub unit: TimeUnit,
+    /// A function without parameters; its span runs from `every` to `end`.
+    pub body: Function,
+}
+
+/// A time unit after a value: `every 30 ms`, `wait 500 ms` (`docs/m16.md` §1.5, §5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeUnit {
+    Ms,
+    S,
+    M,
+    H,
+}
+
+impl TimeUnit {
+    /// The unit a word names: `ms`, `s`, `m` or `h`.
+    pub fn from_word(word: &str) -> Option<TimeUnit> {
+        Some(match word {
+            "ms" => TimeUnit::Ms,
+            "s" => TimeUnit::S,
+            "m" => TimeUnit::M,
+            "h" => TimeUnit::H,
+            _ => return None,
+        })
+    }
+
+    /// The word of the unit.
+    pub fn word(self) -> &'static str {
+        match self {
+            TimeUnit::Ms => "ms",
+            TimeUnit::S => "s",
+            TimeUnit::M => "m",
+            TimeUnit::H => "h",
+        }
+    }
+
+    /// `n` of this unit in seconds (`500 ms` → `0.5`: milliseconds are divided, so whole
+    /// numbers of them give the exact decimal).
+    pub fn to_seconds(self, n: f64) -> f64 {
+        match self {
+            TimeUnit::Ms => n / 1000.0,
+            TimeUnit::S => n,
+            TimeUnit::M => n * 60.0,
+            TimeUnit::H => n * 3600.0,
+        }
+    }
+
+    /// Seconds in one unit.
+    pub fn seconds(self) -> f64 {
+        match self {
+            TimeUnit::Ms => 0.001,
+            TimeUnit::S => 1.0,
+            TimeUnit::M => 60.0,
+            TimeUnit::H => 3600.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,6 +229,9 @@ pub enum ClassMember {
     },
     /// An event handler of the class (`func pressed("A")` inside the class body).
     Handler(HandlerDecl),
+    /// `every 1 s do ... end` in the class body: a timer of each object, started with the
+    /// class-body lines (`docs/m16.md` §5.2).
+    Every(EveryDecl),
 }
 
 /// How a class-body line that may declare a field was written.
@@ -188,6 +258,9 @@ pub struct HandlerDecl {
     /// The texts in quotes.
     pub filters: Vec<(String, Span)>,
     pub func: Function,
+    /// Written with `func` (`func pressed("A")`) rather than as a bare header
+    /// (`pressed("A")`, `docs/m16.md` §4). Only messages look at it.
+    pub with_func: bool,
 }
 
 /// A function body shared by declarations, methods and function literals.
@@ -339,10 +412,8 @@ pub enum ExprKind {
     Call {
         callee: Box<Expr>,
         args: Vec<Expr>,
-        /// A statement that is only a member access or a name (`Music.pause`, `restart`):
-        /// a call without arguments that the parser added (engine-api.md §20 L12). Errors
-        /// then say "this line does nothing" instead of "cannot call".
-        implicit: bool,
+        /// How the call was written; only messages and the formatter look at it.
+        style: CallStyle,
     },
     Field {
         object: Box<Expr>,
@@ -352,6 +423,20 @@ pub enum ExprKind {
         object: Box<Expr>,
         index: Box<Expr>,
     },
+}
+
+/// How a call was written (`docs/m16.md` §1.3). The compiled code is the same for every
+/// style; the style only picks the wording of errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallStyle {
+    /// `jump(500)`.
+    Parens,
+    /// A statement that is only a member access or a name (`Music.pause`, `restart`): a
+    /// call without arguments that the parser added (engine-api.md §20 L12). Errors then
+    /// say "this line does nothing" instead of "cannot call".
+    Implicit,
+    /// A call statement without parentheses: `jump 500`, `move 5, 0` (`docs/m16.md` §1).
+    Command,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -508,6 +593,28 @@ pub fn short_text(expr: &Expr) -> String {
     }
     parts.reverse();
     parts.concat()
+}
+
+/// A value as the user may have written it, for messages about calls without parentheses
+/// (`wait 2`, `jump -5`, `print "hi"`). Longer expressions become `...`.
+pub fn value_text(expr: &Expr) -> String {
+    match &expr.kind {
+        ExprKind::Int(n) => n.to_string(),
+        ExprKind::Float(f) => crate::value::format_float(*f),
+        ExprKind::Str(s) => format!("{s:?}"),
+        ExprKind::Bool(b) => b.to_string(),
+        ExprKind::Nil => "nil".to_owned(),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => format!("-{}", value_text(operand)),
+        ExprKind::Name(_)
+        | ExprKind::Field { .. }
+        | ExprKind::SelfRef
+        | ExprKind::Super(_)
+        | ExprKind::Global(_) => short_text(expr),
+        _ => "...".to_owned(),
+    }
 }
 
 /// Prints one expression as an S-expression.
@@ -712,6 +819,7 @@ fn dump_stmt(out: &mut String, stmt: &Stmt, depth: usize) {
                         dump_function(out, &format!("method {}", name.name), func, depth + 1)
                     }
                     ClassMember::Handler(handler) => dump_handler(out, handler, depth + 1),
+                    ClassMember::Every(every) => dump_every(out, every, depth + 1),
                 }
             }
         }
@@ -802,7 +910,16 @@ fn dump_stmt(out: &mut String, stmt: &Stmt, depth: usize) {
             write_expr(out, v);
             out.push_str(")\n");
         }
+        StmtKind::Every(every) => dump_every(out, every, depth),
     }
+}
+
+fn dump_every(out: &mut String, every: &EveryDecl, depth: usize) {
+    let mut label = String::from("every ");
+    write_expr(&mut label, &every.interval);
+    label.push(' ');
+    label.push_str(every.unit.word());
+    dump_block(out, &label, &every.body.body, depth);
 }
 
 fn write_list(out: &mut String, exprs: &[Expr]) {
@@ -918,9 +1035,13 @@ fn write_expr(out: &mut String, expr: &Expr) {
         ExprKind::Call {
             callee,
             args,
-            implicit,
+            style,
         } => {
-            out.push_str(if *implicit { "(call! " } else { "(call " });
+            out.push_str(match style {
+                CallStyle::Parens => "(call ",
+                CallStyle::Implicit => "(call! ",
+                CallStyle::Command => "(cmd ",
+            });
             write_expr(out, callee);
             for a in args {
                 out.push(' ');

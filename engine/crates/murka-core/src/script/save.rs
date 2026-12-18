@@ -217,6 +217,47 @@ mod tests {
     }
 
     #[test]
+    fn cyrillic_keys_are_written_quoted_and_read_back() {
+        // docs/m16.md §3.5: writers keep ASCII bare names so 1.0 players and the editor's
+        // data reader can read the file; the reader also takes bare Cyrillic keys.
+        let dir = std::env::temp_dir().join(format!("murka-save-cyr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = SaveStore::new(Some(dir.clone()));
+        s.set("рекорд", DataValue::Int(7));
+        s.set(
+            "їжак",
+            DataValue::Map(vec![("ґанок".into(), DataValue::Int(1))]),
+        );
+        s.set("score", DataValue::Int(3));
+        s.flush().unwrap();
+        let text = fs::read_to_string(dir.join(SAVE_FILE)).unwrap();
+        assert!(text.contains("\n\"рекорд\" = 7\n"), "{text}");
+        assert!(text.contains("\"їжак\" = {\"ґанок\": 1}"), "{text}");
+        assert!(text.contains("\nscore = 3\n"), "{text}");
+        let mut again = SaveStore::new(Some(dir.clone()));
+        assert_eq!(again.get("рекорд"), Some(DataValue::Int(7)));
+        assert_eq!(
+            again.get("їжак"),
+            Some(DataValue::Map(vec![("ґанок".into(), DataValue::Int(1))]))
+        );
+        // A hand-written file with bare keys reads the same.
+        fs::write(
+            dir.join(SAVE_FILE),
+            text.replace("\"рекорд\"", "рекорд")
+                .replace("\"ґанок\"", "ґанок"),
+        )
+        .unwrap();
+        let mut bare = SaveStore::new(Some(dir.clone()));
+        assert_eq!(bare.get("рекорд"), Some(DataValue::Int(7)));
+        assert_eq!(
+            bare.get("їжак"),
+            Some(DataValue::Map(vec![("ґанок".into(), DataValue::Int(1))]))
+        );
+        assert!(bare.load_error.is_none(), "{:?}", bare.load_error);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn odd_keys_and_extreme_values_read_back() {
         // A value the game could save must never make the next start see a damaged file
         // (that would move every save aside).

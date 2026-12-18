@@ -1,0 +1,37 @@
+# Names may use the letters of any script (docs/m16.md §3): every kind of name.
+var скорость = 200
+global рахунок = 0
+const МАКС = 3
+var їжак = "Їжак"
+var ґанок = 1
+var єнот = 2
+var ёлка = 3
+var й = 4
+var уровень2 = ґанок + єнот + ёлка + й
+print(скорость)                 # expect: 200
+print(уровень2)                 # expect: 10
+
+func прыжок(сила)
+    рахунок += сила
+    return рахунок
+end
+print(прыжок(5))                # expect: 5
+
+class Їжак
+    var швидкість = 3
+    func біжи(крок)
+        return швидкість * крок
+    end
+end
+var ж = Їжак()
+print(ж.біжи(2))                # expect: 6
+print(ж.швидкість)              # expect: 3
+print(type(ж))                  # expect: Їжак
+
+var словарь = {"кот": 1}
+for ключ, значение in словарь do
+    print(f"{ключ} {значение} {МАКС}")
+end
+# expect: кот 1 3
+var позицияX = 7
+print(позицияX)                 # expect: 7

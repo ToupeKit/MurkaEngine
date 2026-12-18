@@ -65,10 +65,11 @@ object CollisionFiles {
      * when missing); null when it is not a valid file name.
      */
     fun pathForName(typed: String): String? {
-        var name = typed.trim()
+        var name = ProjectPaths.nfc(typed.trim())
         if (name.isEmpty() || name.all { it == '.' }) return null
         if (!name.lowercase().endsWith(EXTENSION)) name += EXTENSION
         if (!ProjectPaths.isValidName(name) || name.length <= EXTENSION.length) return null
+        if (ProjectPaths.newNameProblem(name) != null) return null
         return "$FOLDER/$name"
     }
 

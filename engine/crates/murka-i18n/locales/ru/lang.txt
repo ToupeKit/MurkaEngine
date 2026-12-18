@@ -13,6 +13,7 @@ lang.name.undefined = имя '{name}' не определено
 lang.name.undefined_summary = имя '{name}' не определено ({summary})
 lang.name.undefined_did_you_mean = имя '{name}' не определено (возможно, вы имели в виду '{suggestion}'?)
 lang.name.undefined_did_you_mean_member = имя '{name}' не определено (возможно, вы имели в виду {suggestion}?)
+lang.name.lookalike = имя '{name}' не определено: оно похоже на '{suggestion}', но буква '{ch}' в одном из них — {script}
 
 # Calls
 lang.call.wrong_count = {name}() принимает {expected}, а {given|передан|передано|передано} {given}
@@ -50,7 +51,10 @@ lang.lex.dot_dot = в MurkaPL нет оператора '..': соединяйт
 lang.lex.dot_dot_note = числа от a до b: range(a, b + 1)
 lang.lex.unexpected_char = неожиданный символ '{char}'
 lang.lex.no_increment = в MurkaPL нет '{op}': пишите {fix}
-lang.lex.non_ascii = в именах пока можно использовать только латинские буквы, цифры и '_'
+lang.lex.bad_name_char = '{ch}' не может быть частью имени: в именах бывают буквы, цифры и _
+lang.lex.combining_mark = в имени есть отдельный значок над буквой ({code}); наберите букву заново одним символом (й, ё)
+lang.lex.apostrophe_in_name = апостроф ' начинает текст, поэтому его не может быть внутри имени; пишите имя без него или с _
+lang.lex.keyword_lookalike = '{word}' похоже на ключевое слово '{keyword}', но буква '{ch}' в нём — {script}; наберите слово латинскими буквами
 lang.lex.reserved_word = слово '{word}' зарезервировано на будущее, его нельзя использовать как имя
 lang.lex.bad_number = неверная запись числа
 lang.lex.number_underscore = '_' в числе должен стоять между двумя цифрами
@@ -238,8 +242,8 @@ lang.parse.habit_var = в MurkaPL переменные объявляются ч
 lang.parse.global_const_value = глобальной константе нужно значение: global const {name} = ...
 lang.parse.const_value = константе нужно значение: const {name} = ...
 lang.parse.handler_misplaced = обработчики событий можно писать только на верхнем уровне файла или в классе
-lang.parse.handler_class = после '{event}.' ожидается 'class' (пишите func {event}.class("Name"))
-lang.parse.handler_names = обработчик события принимает имена в кавычках: func {event}("Name"), а найдено: {found}
+lang.parse.handler_class = после '{event}.' ожидается 'class' (пишите {head}.class("Name"))
+lang.parse.handler_names = обработчик события принимает имена в кавычках: {head}("Name"), а найдено: {found}
 lang.parse.param_index = {name}[...] не может быть параметром: параметр — это простое имя, а обработчик события принимает имя в кавычках: func pressed("{name}")
 lang.parse.param_index_note = чтобы реагировать только на один объект, проверьте его внутри: if event.object == {name}[1] then ... end
 lang.parse.header_colon = после {what} пишите {keyword}, а не ':'; блок заканчивается словом 'end'
@@ -262,7 +266,7 @@ lang.parse.smooth_needs_values = плавному изменению нужны 
 lang.parse.expected_assign = после целей присваивания ожидается '=', а найдено: {found}
 lang.parse.eq_nothing = это сравнение ничего не делает (возможно, вы имели в виду '=' вместо '=='?)
 lang.parse.expr_nothing = это выражение ничего не делает: отдельной командой может быть только вызов
-lang.parse.missing_parens = не хватает скобок: пишите {callee}({arg}), чтобы вызвать '{callee}' со значением
+lang.parse.missing_parens = не хватает скобок: внутри выражения пишите {callee}({arg})
 lang.parse.cannot_assign = сюда нельзя присвоить значение (только имени, полю или элементу по индексу)
 lang.parse.chained_comparison = сравнения нельзя писать цепочкой (пишите 'a < b and b < c' вместо 'a < b < c')
 lang.parse.int_too_large = целое число слишком большое
@@ -278,6 +282,7 @@ lang.name_meaning.global = глобальная переменная
 lang.name_meaning.builtin = встроенное имя
 lang.name_meaning.object = объект
 lang.name_meaning.sound = звук
+lang.name_meaning.group = группа
 lang.name_meaning.undefined = не определено
 lang.decl.global_already_in_file = глобальная переменная '{name}' уже объявлена в этом файле
 lang.decl.global_builtin = '{name}' — встроенное имя, его нельзя сделать глобальной переменной
@@ -341,6 +346,9 @@ lang.self.outside_method = 'self' можно использовать тольк
 lang.super.outside_method = 'super' можно использовать только внутри метода
 lang.super.no_parent = 'super' используется в классе {name}, который не наследует другой класс
 lang.warn.object_and_sound = '{name}' — это и объект, и звук; здесь имеется в виду объект — пишите {module}.{name} для звука
+lang.warn.object_and_group = '{name}' — это и объект, и группа; здесь имеется в виду объект — пишите group.{name} для группы
+lang.warn.group_and_sound = '{name}' — это и группа, и звук; здесь имеется в виду группа — пишите audio.{name} для звука
+lang.group.unknown = нет группы с именем '{name}': в проекте её нигде не создают через create.Group
 lang.limit.globals = слишком много глобальных переменных в одном модуле
 lang.global.undeclared = глобальной переменной '{name}' нет: ни один файл не объявляет её через 'global {name}'
 lang.global.undeclared_did_you_mean = глобальной переменной '{name}' нет: ни один файл не объявляет её через 'global {name}' (возможно, вы имели в виду '{suggestion}'?)
@@ -420,3 +428,41 @@ lang.iter.map_changed = словарь изменился во время пер
 
 # Diagnostics
 lang.diag.more_frames = ... ещё {hidden} {hidden|вызов|вызова|вызовов} ...
+
+# Похожие буквы других алфавитов (docs/m16.md §3.4)
+lang.lookalike.note = '{name}' и '{suggestion}' выглядят одинаково, но буква '{ch}' в '{name}' — {script}
+lang.script.cyrillic = кириллическая
+lang.script.latin = латинская
+lang.script.greek = греческая
+
+# M16: calls without parentheses, shape words, events without func (docs/m16.md)
+lang.parse.command_not_block = {callee} {arg} {word}: вызов не начинает блок; строки, которые должны выполниться после него, пишите ниже
+lang.parse.unit_only_wait = единицы времени работают в every и после wait без скобок: wait 500 ms
+lang.call.command_on_value = '{callee}' — это значение, а не действие: чтобы изменить его, пишите {callee} = {arg}
+lang.call.command_minus_note = чтобы вычесть, пишите {callee} -= {value}
+lang.warn.shape_word_variable = здесь '{word}' — ваша переменная '{word}', а не форма; для формы пишите "{word}" в кавычках
+lang.name.shape_word_note = auto, box, circle, texture и collision без кавычек работают только после body.shape =; в других местах пишите "{word}"
+lang.warn.event_name_declared = в этом файле есть своё '{name}', поэтому {name}("{filter}") здесь вызывает его, а не начинает обработчик события; переименуйте своё '{name}'
+lang.name.event_note = обработчику события нужно имя в кавычках: {name}("Jump") ... end
+lang.parse.class_event_param = обработчик без func принимает имена в кавычках; для параметра пишите func {name}({param}) ... end
+
+# M16 part 5: every N unit do ... end (docs/m16.md §5)
+lang.parse.every_do = после every нужны время и do: every 1 s do ... end
+lang.parse.every_unit = неизвестная единица времени '{unit}': используйте ms, s, m или h (без единицы — секунды)
+lang.lex.number_unit_glued = поставьте пробел между числом и единицей: {number} {unit}
+lang.compile.every_in_callback = every нельзя использовать в {callback}: он запускал бы новый таймер каждый кадр; напишите его на верхнем уровне файла или в ready()
+lang.compile.every_return = return нельзя использовать внутри every: пишите break, чтобы остановить таймер, или continue, чтобы перейти к следующему запуску
+lang.compile.every_time_positive = время в every должно быть больше 0, а здесь {value}
+lang.compile.every_place = every можно писать только на верхнем уровне файла, в теле класса или в ready()
+lang.every.not_number = every нужно число для времени, а здесь {ty}
+lang.every.not_positive = every нужно время больше 0, а здесь {value}
+lang.every.not_finite = every нужно конечное время
+lang.every.no_engine = every здесь не работает: таймерам нужен игровой движок (запустите игру через murka run)
+
+# M16 fixes: a stray end after a line that looks like an event header (docs/m16.md §4)
+# header: the right event header (pressed("A")); line: the line of the broken header
+lang.parse.event_own_name = в этом файле есть своё '{name}', поэтому {header} в строке {line} вызывает его, а не начинает обработчик события, и этому 'end' нечего закрывать
+lang.parse.event_own_name_note = переименуйте своё '{name}' (или удалите его), тогда {header} ... end станет обработчиком события
+lang.parse.event_header_quotes = строка {line} — не обработчик события: имя объекта пишется в кавычках: {header}
+lang.parse.event_header_parens = строка {line} — не обработчик события: после имени события нужны скобки: {header}
+lang.parse.event_header_case = строка {line} — не обработчик события: имена событий пишутся маленькими буквами: {header}

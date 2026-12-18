@@ -317,6 +317,8 @@ core.check.habit_pressed = write func pressed() in a class (this object was tapp
 core.check.duplicate_class = class '{class}' is declared in several files ({files}); class names must be unique in the project
 core.check.scene_file_missing = {manifest}: the file '{path}' of scene '{scene}' does not exist
 core.check.scene_script_missing = {manifest}: the script '{path}' of scene '{scene}' does not exist
+core.check.file_name_accent = the name '{path}' has a separate accent mark ({code}): a path typed in a script will not find it
+core.check.file_name_accent_hint = note: rename it in the editor and type the letter again as one letter (й, ё, ї)
 
 # Scripts attached to objects in scenes. place: 'Path' (file) of the object.
 core.script.internal_error = internal error: {error}
@@ -402,6 +404,7 @@ core.create.what_picture = pictures
 core.create.what_scroll = scrolls
 core.create.what_joystick = joysticks
 core.create.what_animation = animations
+core.create.what_group = groups
 
 # find, load, save, scene.
 core.find.nil_hint = find.object found no object named '{name}', so it gave nil (names are case-sensitive; check it with: if obj != nil then)
@@ -491,3 +494,19 @@ core.arg.text = a text
 core.arg.picture_file = the picture's file in quotes
 core.arg.number_above_zero = a number above 0
 core.arg.color = a color
+
+# Groups (docs/m16.md §6).
+core.group.no_group = there is no group named '{name}' in this scene
+core.group.needs_name = a group needs a name in quotes first: create.Group("Menu", PlayButton, Title)
+core.group.bad_member = a group takes objects or object names, got {ty}
+core.group.no_nesting = a group cannot contain another group ('{name}')
+core.group.cannot_set = a group cannot set '{property}' for its objects
+core.group.cannot_call = a group has no action '{name}'
+core.group.note_loop = note: for each object use a loop: for o in {group}.objects do o.{name} ... end
+core.group.note_props = note: a group sets visible, alpha, color, x, y and xy
+core.group.empty_read = group '{name}' has no objects, so it has no {property} to read
+core.group.read_only = {property} of a group cannot be set
+
+# every timers (docs/murkapl.md §7.7); max: the limit of timers running at once
+core.every.too_many = too many every timers are running at once (the limit is {max}): an every in a class body starts a timer for every object of the class, so creating objects of the same class inside it makes more and more timers
+core.every.too_many_note = put this every at the top level of the scene script (one timer for the scene), or create objects of another class inside it

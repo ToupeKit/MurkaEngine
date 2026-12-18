@@ -38,7 +38,7 @@ object ProjectZip {
 
     /** The folder name of a game in a zip (`Cat Runner` → `Cat Runner`; unsafe characters → `_`). */
     fun folderName(gameName: String): String {
-        val clean = gameName.map { c -> if (c < ' ' || c in "/\\:*?\"<>|") '_' else c }.joinToString("").trim().trim('.')
+        val clean = ProjectPaths.nfc(gameName).map { c -> if (c < ' ' || c in "/\\:*?\"<>|") '_' else c }.joinToString("").trim().trim('.')
         // At most 80 UTF-16 units, cut on a code point boundary (never half a surrogate pair).
         var end = minOf(clean.length, 80)
         if (end < clean.length && Character.isLowSurrogate(clean[end]) && Character.isHighSurrogate(clean[end - 1])) end--
@@ -75,11 +75,27 @@ object ProjectZip {
     /** Why a zip cannot be imported. */
     sealed class ImportProblem(message: String) : IOException(message) {
         class NotZip : ImportProblem("not a zip file")
+        /** The names are not UTF-8 (old DOS/Windows zips); no encoding is guessed (docs/m16.md §9, 121a). */
+        class BadNames : ImportProblem("the file names in the zip are not UTF-8")
         class NoProject : ImportProblem("no project.mproj at the top of the zip or in its only folder")
         class Unsafe(val name: String) : ImportProblem("unsafe file name in the zip: $name")
         class TooManyFiles(val count: Int) : ImportProblem("the zip has $count files; at most $MAX_ENTRIES")
         class NoRoom(val needed: Long, val free: Long) : ImportProblem("not enough space: needs $needed bytes, $free free")
         class Inflates(val name: String) : ImportProblem("$name holds more data than the zip says")
+    }
+
+    /**
+     * Opens [file] as a zip. A zip that opens as ISO-8859-1 (which accepts any byte) but not as
+     * UTF-8 is a good zip with old-encoding names: [ImportProblem.BadNames] instead of [ImportProblem.NotZip].
+     * Names the platform refuses as unsafe (message mentions "path") are passed on as they are.
+     */
+    fun open(file: java.io.File): ZipFile = try {
+        ZipFile(file)
+    } catch (e: Exception) {
+        if (e !is java.util.zip.ZipException && e !is IllegalArgumentException) throw e
+        if ("path" in e.message.orEmpty()) throw e
+        val readable = runCatching { ZipFile(file, Charsets.ISO_8859_1).use { true } }.getOrDefault(false)
+        throw if (readable) ImportProblem.BadNames() else ImportProblem.NotZip()
     }
 
     /** One file to extract: its zip entry name and its project path. */
@@ -88,14 +104,18 @@ object ProjectZip {
     /** What an import would do. */
     data class Plan(val files: List<PlannedFile>, val totalSize: Long, val gameName: String?, val skippedKeys: List<String>)
 
-    /** A zip entry name as a safe project path, or [ImportProblem.Unsafe]. */
+    /**
+     * A zip entry name as a safe project path, or [ImportProblem.Unsafe]. Letters with accents
+     * become one code point (NFC): zips made on macOS store `й` as `и` + U+0306, and the
+     * engine compares paths exactly (docs/m16.md §3S.3).
+     */
     fun safePath(name: String): String {
         val n = name.replace('\\', '/')
         val unsafe = n.startsWith("/") || Regex("^[A-Za-z]:").containsMatchIn(n) ||
             n.split('/').any { it == ".." } || n.any { it.code < 0x20 || it.code == 0x7f }
         if (unsafe) throw ImportProblem.Unsafe(name)
         return try {
-            ProjectPaths.normalize(n)
+            ProjectPaths.normalize(ProjectPaths.nfc(n))
         } catch (_: IOException) {
             throw ImportProblem.Unsafe(name)
         }
@@ -113,12 +133,16 @@ object ProjectZip {
     fun plan(zip: ZipFile, freeBytes: Long): Plan {
         val entries = zip.entries().asSequence().toList()
         if (entries.size > MAX_ENTRIES) throw ImportProblem.TooManyFiles(entries.size)
-        val files = ArrayList<Pair<ZipEntry, String>>()
+        // Entries that name one file (`a.txt` and `./a.txt`, `й` and `и` + U+0306): the last
+        // one wins, as when they were extracted one over the other.
+        val byPath = LinkedHashMap<String, ZipEntry>()
         for (e in entries) {
             val path = safePath(e.name)
             if (e.isDirectory || path.isEmpty() || isJunk(path)) continue
-            files += e to path
+            byPath.remove(path)
+            byPath[path] = e
         }
+        val files = byPath.map { (path, e) -> e to path }
         val prefix = when {
             files.any { it.second == MprojDocument.FILE_NAME } -> ""
             else -> {

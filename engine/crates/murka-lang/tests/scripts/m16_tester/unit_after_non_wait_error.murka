@@ -1,0 +1,5 @@
+func f(a)
+    print(a)
+end
+f 500 ms
+# expect-error: 4: time units work in every and after wait without parentheses: wait 500 ms

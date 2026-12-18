@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use murka_i18n::t;
-use murka_lang::ast::{ClassMember, Expr, ExprKind, FieldForm, Module, Stmt, StmtKind};
-use murka_lang::{Diagnostic, SourceId, Span, parse_with_aliases};
+use murka_lang::ast::{CallStyle, ClassMember, Expr, ExprKind, FieldForm, Module, Stmt, StmtKind};
+use murka_lang::{Diagnostic, ParseOptions, SourceId, Span, parse_with_options};
 
 use super::lit::{self, ColorForm, Lit};
 use super::text::Text;
@@ -45,9 +45,14 @@ pub struct SyntaxError {
 /// Parses a script; `Err` holds its first syntax error.
 pub(crate) fn parse_script(path: &str, full: &str) -> Result<Script, SyntaxError> {
     let text = Text::new(full);
-    // `Camera.x = 0` is the same camera line as `camera.x = 0` (`docs/m15.1.md` §5.1).
-    let aliases = [("Camera".to_owned(), "camera".to_owned())];
-    match parse_with_aliases(SourceId(0), &text.body, &aliases) {
+    // `Camera.x = 0` is the same camera line as `camera.x = 0` (`docs/m15.1.md` §5.1);
+    // `pressed("Jump") ... end` is a handler (`docs/m16.md` §4).
+    let options = ParseOptions {
+        aliases: vec![("Camera".to_owned(), "camera".to_owned())],
+        events: crate::script::check::handler_events(),
+        ..ParseOptions::default()
+    };
+    match parse_with_options(SourceId(0), &text.body, &options) {
         Ok(module) => Ok(Script { text, module }),
         Err(diagnostics) => Err(first_error(path, &diagnostics)),
     }
@@ -477,6 +482,9 @@ const CREATE_MEMBERS: &[&str] = &[
     "scene",
     "class",
     "shape",
+    // `create.Group(...)` makes a group, not an object (`docs/m16.md` §6.7).
+    "Group",
+    "group",
 ];
 
 /// The kind a built-in `create` member makes, written Capitalized or all lowercase
@@ -1034,7 +1042,13 @@ fn analyze(code: &mut SceneCode, script: Script) {
         let xy_ok = call.args.len() >= 3
             && lit::number(&call.args[1]).is_some()
             && lit::number(&call.args[2]).is_some();
-        let implicit = matches!(&e.kind, ExprKind::Call { implicit: true, .. });
+        let implicit = matches!(
+            &e.kind,
+            ExprKind::Call {
+                style: CallStyle::Implicit,
+                ..
+            }
+        );
         let (Some(name), true, None, false, false) =
             (name, xy_ok, &call.problem, shares(i), implicit)
         else {
@@ -1240,7 +1254,13 @@ fn hidden_reason(call: &CreateCall<'_>, inside: Option<&str>, root: bool, e: &Ex
     {
         return t!(SceneHiddenXyCode);
     }
-    if matches!(&e.kind, ExprKind::Call { implicit: true, .. }) {
+    if matches!(
+        &e.kind,
+        ExprKind::Call {
+            style: CallStyle::Implicit,
+            ..
+        }
+    ) {
         return t!(SceneHiddenNotACall);
     }
     t!(SceneHiddenSharesLine)

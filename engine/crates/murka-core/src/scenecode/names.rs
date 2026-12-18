@@ -41,11 +41,8 @@ pub(crate) fn builtins() -> Vec<String> {
 /// Why `name` cannot be an object name the editor writes (`None`: it can).
 /// `module_names`: the top-level names of the scene script.
 pub(crate) fn name_problem(name: &str, module_names: &[String]) -> Option<String> {
-    let mut chars = name.chars();
-    let ident = chars
-        .next()
-        .is_some_and(|c| c.is_ascii() && is_ident_start(c))
-        && chars.all(|c| c.is_ascii() && is_ident_continue(c));
+    // Letters of any script: `Кот` is a bare name in the scene script (docs/m16.md §3.5).
+    let ident = has_name_shape(name);
     if name.is_empty() {
         return Some(t!(SceneNameEmpty));
     }
@@ -62,6 +59,23 @@ pub(crate) fn name_problem(name: &str, module_names: &[String]) -> Option<String
         return Some(t!(SceneNameHides, name = name));
     }
     None
+}
+
+/// Is `name` made like a script name (a letter or `_` of any script, then letters, digits
+/// and `_`)? Keywords pass; [`name_problem`] tells them apart.
+pub(crate) fn has_name_shape(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(is_ident_start) && chars.all(is_ident_continue)
+}
+
+/// The start of a fallback name built from what the user typed (`Кот 2` → `Кот2`): the
+/// characters that may be in a name, when they start with a letter. `None` otherwise.
+pub(crate) fn name_base(typed: &str) -> Option<String> {
+    let base: String = typed.chars().filter(|&c| is_ident_continue(c)).collect();
+    base.chars()
+        .next()
+        .is_some_and(|c| c != '_' && is_ident_start(c))
+        .then_some(base)
 }
 
 /// The lowest `base1`, `base2`, ... (or `base` itself when `plain_first`) that is free.
@@ -93,9 +107,10 @@ pub(crate) fn picture_name(path: &str) -> Option<String> {
     let mut out = String::new();
     let mut upper = true;
     for c in stem.chars() {
-        if c.is_ascii_alphanumeric() {
+        // Letters of any script (`кот.png` → `Кот`); `_` separates words like `-` does.
+        if c != '_' && is_ident_continue(c) {
             if upper {
-                out.push(c.to_ascii_uppercase());
+                out.extend(c.to_uppercase());
             } else {
                 out.push(c);
             }
@@ -120,7 +135,11 @@ mod tests {
         let module = vec!["speed".to_owned()];
         assert!(name_problem("Cat", &module).is_none());
         assert!(name_problem("Score Label", &module).is_some());
-        assert!(name_problem("Кот", &module).is_some());
+        assert!(name_problem("Кот", &module).is_none());
+        assert!(name_problem("Їжак_2", &module).is_none());
+        assert!(name_problem("Кот Пёс", &module).is_some());
+        assert!(name_problem("2Кот", &module).is_some());
+        assert!(name_problem("кот😺", &module).is_some());
         assert!(name_problem("end", &module).is_some());
         assert!(name_problem("camera", &module).is_some());
         assert!(name_problem("print", &module).is_some());
@@ -140,5 +159,8 @@ mod tests {
         );
         assert_eq!(picture_name("2.png"), None);
         assert_eq!(picture_name("my-hero.v2.png").as_deref(), Some("MyHero"));
+        assert_eq!(picture_name("pictures/кот.png").as_deref(), Some("Кот"));
+        assert_eq!(picture_name("їжак_малий.png").as_deref(), Some("ЇжакМалий"));
+        assert_eq!(picture_name("ёж-2.png").as_deref(), Some("Ёж2"));
     }
 }

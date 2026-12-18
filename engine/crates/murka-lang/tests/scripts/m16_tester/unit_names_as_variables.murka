@@ -1,0 +1,11 @@
+var s = 2
+var ms = 3
+var m = 4
+var h = 5
+print(s + ms + m + h)
+func f(a, b)
+    return a * b
+end
+print(f(m, h))
+# expect: 14
+# expect: 20

@@ -1,0 +1,13 @@
+func f(a)
+    print(a)
+end
+if true then f 1 end
+for i in range(2) do f i end
+while false do f 0 end
+var n = 0
+while n < 2 do n += 1; f n end
+# expect: 1
+# expect: 0
+# expect: 1
+# expect: 1
+# expect: 2

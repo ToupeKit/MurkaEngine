@@ -35,6 +35,7 @@ pub struct ProjectIndex {
     by_source: HashMap<SourceId, String>,
     objects: HashSet<String>,
     sounds: HashSet<String>,
+    groups: HashSet<String>,
 }
 
 /// The summary of one file.
@@ -49,6 +50,7 @@ pub struct FileIndex {
     pub(crate) from_imports: HashMap<String, (String, String)>,
     pub(crate) objects: Vec<String>,
     pub(crate) sounds: Vec<String>,
+    pub(crate) groups: Vec<String>,
 }
 
 /// A class as the index sees it.
@@ -120,6 +122,11 @@ impl ProjectIndex {
             .values()
             .flat_map(|f| f.sounds.iter().cloned())
             .collect();
+        self.groups = self
+            .files
+            .values()
+            .flat_map(|f| f.groups.iter().cloned())
+            .collect();
     }
 
     /// The indexed project-relative paths (the core library is `<core>`), sorted.
@@ -158,6 +165,12 @@ impl ProjectIndex {
     /// Sound names given in quotes to name-defining calls anywhere in the project.
     pub fn sound_names(&self) -> &HashSet<String> {
         &self.sounds
+    }
+
+    /// Group names given in quotes to name-defining calls anywhere in the project
+    /// (`create.Group("Menu", ...)`, `docs/m16.md` §6.5).
+    pub fn group_names(&self) -> &HashSet<String> {
+        &self.groups
     }
 
     /// The `global` declarations of every indexed file except those `skip` names.
@@ -230,7 +243,7 @@ impl ClassEntry {
                 }
                 ClassMember::Method { name, .. } => Some((name.name.clone(), MemberForm::Method)),
                 ClassMember::Const { name, .. } => Some((name.name.clone(), MemberForm::Constant)),
-                ClassMember::Handler(_) => None,
+                ClassMember::Handler(_) | ClassMember::Every(_) => None,
             })
             .collect();
         ClassEntry {
@@ -535,6 +548,7 @@ fn record_defined_name(callee: &Expr, args: &[Expr], host: &HostInfo, file: &mut
             let list = match call.kind {
                 NameKind::Object => &mut file.objects,
                 NameKind::Sound => &mut file.sounds,
+                NameKind::Group => &mut file.groups,
             };
             if !list.contains(name) {
                 list.push(name.clone());
@@ -597,6 +611,10 @@ fn push_stmt_children<'a>(stmt: &'a Stmt, stack: &mut Vec<Item<'a>>) {
                     ClassMember::Const { value, .. } => stack.push(Item::Expr(value)),
                     ClassMember::Method { func, .. } => stack.push(Item::Func(func)),
                     ClassMember::Handler(h) => stack.push(Item::Func(&h.func)),
+                    ClassMember::Every(e) => {
+                        stack.push(Item::Expr(&e.interval));
+                        stack.push(Item::Func(&e.body));
+                    }
                 }
             }
         }
@@ -632,6 +650,10 @@ fn push_stmt_children<'a>(stmt: &'a Stmt, stack: &mut Vec<Item<'a>>) {
             if let Some(f) = finally {
                 block(stack, f);
             }
+        }
+        StmtKind::Every(e) => {
+            stack.push(Item::Expr(&e.interval));
+            stack.push(Item::Func(&e.body));
         }
         StmtKind::Import { .. }
         | StmtKind::FromImport { .. }
@@ -704,6 +726,7 @@ mod tests {
             (vec!["create", "Square"], NameKind::Object),
             (vec!["create", "class", "*"], NameKind::Object),
             (vec!["load", "audio"], NameKind::Sound),
+            (vec!["create", "Group"], NameKind::Group),
         ] {
             host.name_defining_calls.push(NameDefiningCall {
                 path: path.into_iter().map(String::from).collect(),
@@ -725,11 +748,13 @@ mod tests {
         let file = index(
             "create.Square(\"A\", 1, 2)\nfunc f()\n  if x then create.class.Player(\"P\") end\nend\n\
              class C\n  func m() load.audio(\"Jump\", \"j.wav\") end\nend\n\
-             create.Square(f\"B{1}\")\ncreate.Circle(\"NotDefining\")\nx = [create.Square(\"A\")]",
+             create.Square(f\"B{1}\")\ncreate.Circle(\"NotDefining\")\nx = [create.Square(\"A\")]\n\
+             create.Group(\"Menu\", A)",
             &host,
         );
         assert_eq!(file.objects, vec!["A", "P"]);
         assert_eq!(file.sounds, vec!["Jump"]);
+        assert_eq!(file.groups, vec!["Menu"]);
         // Without name-defining calls nothing is collected.
         let file = index("create.Square(\"A\")", &HostInfo::default());
         assert!(file.objects.is_empty());

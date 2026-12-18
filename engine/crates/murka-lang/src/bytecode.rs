@@ -411,6 +411,22 @@ impl LineTable {
     }
 }
 
+/// A call written without parentheses (`Кот.x 5`, `docs/m16.md` §1.4), kept as debug
+/// information like the line table: when the call fails because its callee is a value, the
+/// VM says how to change the value instead of "cannot call float". The texts are rendered
+/// by the compiler from the source, so the VM needs no source text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandSite {
+    /// The index of the call instruction (`Call`, `Invoke` or `SuperInvoke`).
+    pub instr: u32,
+    /// The callee as written: `Кот.x`.
+    pub callee: String,
+    /// The values after it, joined with ", ": `5`.
+    pub args: String,
+    /// For one negative value (`x -1`): the value without its sign, for the "-=" note.
+    pub minus: Option<String>,
+}
+
 /// Where a closure gets one captured variable when it is created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UpvalueDesc {
@@ -438,6 +454,8 @@ pub struct FunctionProto {
     pub local_names: Vec<String>,
     /// Variables captured from enclosing functions, in `GetUpvalue` order.
     pub upvalues: Vec<UpvalueDesc>,
+    /// The calls without parentheses, sorted by instruction (debug information).
+    pub command_sites: Vec<CommandSite>,
 }
 
 impl FunctionProto {
@@ -453,6 +471,7 @@ impl FunctionProto {
             lines: LineTable::default(),
             local_names: vec![String::new()],
             upvalues: Vec::new(),
+            command_sites: Vec::new(),
         }
     }
 }

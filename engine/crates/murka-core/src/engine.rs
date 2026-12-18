@@ -254,6 +254,8 @@ pub struct World {
     pub scroll: ScrollSystem,
     /// Joysticks that hold a finger (`crate::joystick`).
     pub joysticks: JoystickSystem,
+    /// Groups of objects of the running scene (`crate::group`, `docs/m16.md` §6).
+    pub groups: crate::group::Groups,
     /// Collision files and traced pictures of the run (M14.1), shared by every object.
     pub collisions: CollisionStore,
     /// Objects already warned about their body (rounding of an outline, no picture to
@@ -1141,6 +1143,7 @@ impl Engine {
                 physics: ScenePhysics::new(manifest.physics.pixels_per_meter),
                 scroll: ScrollSystem::default(),
                 joysticks: JoystickSystem::default(),
+                groups: crate::group::Groups::default(),
                 collisions: CollisionStore::new(),
                 body_warnings: std::collections::HashSet::new(),
                 audio: AudioState::new(),
@@ -1293,6 +1296,8 @@ impl Engine {
         }
         // Joysticks of the last scene are gone (their fingers press nothing here).
         w.joysticks.clear();
+        // Groups belong to the scene they were made in (`docs/m16.md` §6.5).
+        w.groups.clear();
         // Scrolls placed in the scene take their objects before any script runs.
         for problem in w.start_scene_scrolls(&entered) {
             w.warnings.push(format!("warning: {problem}\n"));
@@ -1379,6 +1384,7 @@ impl Engine {
         // 5. FLUSH: destroyed objects, scene change, saves.
         let freed = self.world.tree.flush();
         if !freed.is_empty() {
+            self.world.groups.prune(&self.world.tree);
             self.world.physics.forget(&freed);
             hooks.nodes_freed(&mut self.world, &freed);
         }

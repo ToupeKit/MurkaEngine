@@ -32,7 +32,9 @@ You described MurkaPL game code with two patterns. The whole API is built on the
 | **Property** | `object.property = value`, `object.property.part = value` | `Player.x = 50`, `NameObj.alpha = 60`, `NameObj.texture.scale = 2`, `Text.color.r += 100`, `camera.limit.left = 0` |
 
 Plus two small additions on top of properties: **smooth changes** (`InLeft.scale.smooth = 0.2, 1`,
-§8) and **events** (`func pressed("PlayButton") ... end`, §7).
+§8) and **events** (`func pressed("PlayButton") ... end`, since M16 also without `func`:
+`pressed("PlayButton") ... end`, §7). Since M16 an action that is a whole line may skip the
+parentheses (`Player.jump 500`, `wait 2`, `murkapl.md` §6.2).
 
 ### 1.2 Objects, names, classes, scenes
 
@@ -45,9 +47,11 @@ Plus two small additions on top of properties: **smooth changes** (`InLeft.scale
 - A **scene** is one screen of the game (menu, level 1, ...). It has a **scene script**: a normal
   `.murka`/`.mpl` file whose top-level code runs when the scene starts, and whose top-level event
   handlers (`func hold("InLeft")`) work while the scene is shown. §15.
+- A **group** (M16) is a named set of objects: `create.Group("Menu", PlayButton, Title)`, then
+  `Menu.visible = false` changes all of them. §5.5.
 - **Engine modules** (`create`, `destroy`, `find`, `load`, `save`, `scene`, `camera`, `draw`,
-  `audio`, `touch`, `screen`, `device`, `hardware`, `game`) are always available, without
-  `import` (answer 4). §6.
+  `audio`, `touch`, `screen`, `device`, `hardware`, `game`, `group`) are always available,
+  without `import` (answer 4). §6.
 
 ### 1.3 How this maps onto the runtime (for the team)
 
@@ -120,14 +124,17 @@ compiled:
 - names of objects placed in any scene of the project (`.mscn` node names), and
 - names given as a **text in quotes** to a creating call anywhere in the project:
   `create.Square("InLeft", ...)`, `create.Circle(...)`, `create.Text(...)`,
-  `create.class.Player("Player", ...)`, `create.shape.Square(...)`, `load.audio("Jump", ...)`.
+  `create.class.Player("Player", ...)`, `create.shape.Square(...)`, `load.audio("Jump", ...)`;
+  `create.Group("Menu", ...)` makes a known **group** name (M16, §5.5).
 
 If the name is made at run time (`create.Square(f"Enemy{i}", ...)`), the compiler cannot know it;
 use `find.object(f"Enemy{i}")` to reach such objects. A typo such as `Plyaer.x` stays a compile
 error with a "did you mean 'Player'?" hint.
 
-Names that are not valid identifiers (`"Счёт"`, `"Score Label"`) work only through
-`find.object(...)` (Unicode identifiers are planned, `murkapl.md` §2.2).
+Names may use letters of any language (M16, answer 112a): after `create.Square("Кот", ...)` the bare
+name `Кот.x = 100` works (`murkapl.md` §2.2). Names that are not identifiers (`"Score Label"` with
+a space, `"Coin-1"`) work only through `find.object(...)`. A name typed with a look-alike letter
+of another script (`Кот.х` with a Cyrillic `х`) gets a hint that says which letter differs.
 
 ### 2.2 What a name means at run time
 
@@ -139,6 +146,11 @@ Several objects may share a name (decided, E2): the name means the **oldest** of
 handlers with that name react to **each** of them (the name works like a tag). Objects placed in
 the editor keep unique names among siblings (`docs/mscn.md` §3.1); repeated names can only come from
 `create.*` at run time.
+
+Objects with one name are not a **group** (M16, §5.5): the bare name of shared-name objects means
+only the oldest (`Coin.visible = false` hides one coin), while a group's name changes **every**
+member (`create.Group("Coins", "Coin")`, then `Coins.visible = false` hides all coins, also ones
+made later).
 
 ### 2.3 Name order (precise rule)
 
@@ -152,7 +164,9 @@ A bare name `n` is resolved in this order (the first match wins):
    ...; `Camera` is an alias of `camera`, §22.14), engine constants (`dynamic`, `static`,
    `kinematic`; the choice words `vertical`, `horizontal`, `both`, `fixed`, `following` of
    M15.1), `RGB`, `RGBA`, `wait`;
-6. a known object name; if no object has that name, a known sound name (§2.4);
+6. a known object name; if no object has that name, a known group name (§5.5); if neither, a
+   known sound name (§2.4). When a name has several of these meanings the first one wins and the
+   compiler warns, naming the prefix for the other: `group.Shop` (§5.5), `audio.Shop` (§2.4);
 7. otherwise: when assigned (`n = 1`), a new local (local by default, as today); when read, the
    compile error "undefined name".
 
@@ -384,7 +398,7 @@ one set from HEX (inside, every color is RGBA). [M6]
 | `collision.flipX` | `Cat.collision.flipX = true` | mirrors only the collision file's shapes; combines with `flipX` by exclusive or | M14.1 |
 | `type` | `self.type = dynamic` | physics: `dynamic`, `static`, `kinematic` or `nil` (no physics, the default) | M10 (done) |
 | `gravity` | `NameObj.gravity += 50` | percent of the game's gravity; 100 = normal | M10 (done) |
-| `body.rounding`, `body.shape`, `body.canRotate` | `Name.Obj.body.rounding = 20` | §10 | M10 (done) |
+| `body.rounding`, `body.shape`, `body.canRotate` | `Name.Obj.body.rounding = 20` | §10; the shape words may be written without quotes: `Cat.body.shape = box` (M16, §10.2) | M10 (done), M16 |
 | `body.friction`, `body.bounce` | — (new) | material in percent: `Ice.body.friction = 0`, `Ball.body.bounce = 80` (§10.2) | M10 (done) |
 | `body.sensor` | — (new, 74a) | `Fish.body.sensor = true`: the body touches (collision handlers, `isTouching`) but never pushes or is pushed; default `false` (§10.2, §22.12) | done |
 | `jump(force)` | `self.jump(500)` | §10 | M10 (done) |
@@ -393,7 +407,7 @@ one set from HEX (inside, every color is RGBA). [M6]
 | `isGrounded` | `Player.isGrounded` | §10 | M10 (done) |
 | `groundCheck.distance`, `.angle` | `Player.groundCheck.angle = 45` | §10 | M10 (done) |
 | `animation` | `Player.animation.play(...)` | §12 | M12 (done) |
-| `exists` | `if e.exists then` | read only; `false` after the object was destroyed (every other use of a destroyed object is an error); for loops over `find.objects(...)` (§22.13) | M15.1 |
+| `exists` | `if e.exists then` | read only; `false` after the object was destroyed (every other use of a destroyed object is an error); for loops over `find.objects(...)` (§22.13). On a bare known name (`Coin.exists`) it is `false` when no object of that name is in the scene, instead of the "no object named" error of other members (compiled as `find.object("Coin") != nil`, M16) | M15.1 |
 
 Objects are drawn in creation order (newer on top), objects with `fixed = true` above all others.
 
@@ -446,6 +460,58 @@ the knob moves.
 `pressed`, `hold` and `released` run for a joystick like for any object (`func pressed("Move")`,
 or `func pressed()` in a class that `extends Joystick`).
 
+### 5.5 `Group` [M16 part 6]
+
+A named set of objects that are changed together (`docs/m16.md` §6, answer 115a; details in
+§22.18). A group is **not an object**: it is not drawn, has no place of its own and is not in the
+scene tree; it belongs to the scene and ends with it.
+
+```
+create.Group("Menu", PlayButton, Title)   # create.group(...) works too
+Menu.visible = false                      # every object of the group
+Menu.alpha.smooth = 0, 0.5                # smooth changes too
+Menu.x += 300                             # the whole group moves 300 px right
+create.Group("Coins", "Coin")             # every Coin, also ones made later
+group.Shop.visible = true                 # when an object "Shop" also exists
+pressed("Menu")                           # any object of the group was tapped
+    print(event.object.name)
+end
+```
+
+| Property / method | Example | Notes |
+|-------------------|---------|-------|
+| `visible`, `alpha`, `color` | `Menu.visible = false` | write: set on every member; read: the first member's value |
+| `x`, `y`, `xy` | `Menu.x += 300` | write: every member moves by the same amount, so the first member gets the value (`Menu.x = 0` puts the first member at 0, the others keep their distance); read: the first member's value |
+| `.smooth` of `alpha`, `color`, `x`, `y`, `xy` | `Menu.x.smooth = 0, 1` | a smooth change of every member (one tween per member; for `x`/`y`/`xy` each moves by the same amount) |
+| `objects` | `Menu.objects = "A", "B"` | read: a list of the current member objects (a snapshot); write: replace all members; `nil` empties the group (the objects stay) |
+| `add(members...)`, `remove(members...)` | `Menu.add("Coin")` | change the members; `remove("Coin")` removes the name rule, `remove(obj)` that object; the objects stay in the scene |
+| `count` | `print(Menu.count)` | read only: how many objects it has now |
+| `name` | `Menu.name` | read only |
+| `exists` | `if g.exists then` | read only: `false` after `destroy.group` or when its scene ended (for a stored value: `var g = find.group("Menu")`; on a bare name, `Menu.exists` is `false` instead of the "no group named" error, compiled as `find.group("Menu") != nil`) |
+
+- **Members** are object names (in quotes or bare), objects (`self`, a variable,
+  `find.object(...)`, `Enemy[2]`) or lists of those. A **name** member is live: every object with
+  that name, also ones made or renamed later (like `Scroll.objects`). A bare known object name in
+  `create.Group(...)`, `add(...)` and `remove(...)` is passed as its **name** (`PlayButton` →
+  `"PlayButton"`), so a group can be made before its objects and `create.Group("Coins", Coin)`
+  takes all coins. Members can be given later (`create.Group("Menu")`).
+- Members are ordered: by the order they were given, a name member's objects oldest first; no
+  object twice. The **first member** is the first of that order. An object may be in several
+  groups; a destroyed object leaves its groups at once. A group cannot contain a group
+  (`a group cannot contain another group ('Menu')`).
+- A group changes its objects **when you set the property**; objects that join later keep their
+  own values. Writing `=` to an **empty** group does nothing; reading (also `Menu.x += 5`, which
+  reads first) is an error: `group 'Menu' has no objects, so it has no x to read`.
+- Anything else (`rotation`, `scale`, `texture`, `jump(...)`, ...) is an error with a loop as the
+  hint: `a group cannot set 'rotation' for its objects` / `note: for each object use a loop: for o
+  in Menu.objects do o.rotation = ... end` / `note: a group sets visible, alpha, color, x, y and
+  xy`. Rotation and scale are not forwarded (turning around a common center is a later feature).
+- `create.Group` with the name of an existing group replaces that group (its objects are not
+  touched). `Group` is an engine class in the prelude: `x is Group`, `type(Menu) == "Group"`.
+- Names: a bare `Menu` that is only a group means `group.Menu`; when an object `Menu` also exists
+  the bare name means the object and the compiler warns: `'Shop' is both an object and a group;
+  this means the object — write group.Shop for the group` (§2.3, §6.12).
+
 ---
 
 ## 6. Engine modules (always available)
@@ -460,6 +526,7 @@ or `func pressed()` in a class that `extends Joystick`).
 | — (new, M14, user decision 52a) | `create.Picture(name, x, y, path)`, `create.Picture(name, x, y, path, width, height)` | an object showing a picture: `create.Picture("Cat", 0, 0, "pictures/cat.png")`; size = the picture's size unless width, height are given; §22.10 |
 | — (new, M15.1 part D) | `create.Scroll(name, x, y, width, height)` | a scrolling area (§5.3, §22.16); `create.scroll` too |
 | — (new, M15.1 part E) | `create.Joystick(name, x, y, width, height, radius)` | an on-screen joystick: the rectangle is its touch area, `radius` the knob travel (§5.4, §22.17); `create.joystick` too |
+| — (new, M16 part 6) | `create.Group(name, members...)` | a group of objects (§5.5): `create.Group("Menu", PlayButton, Title)`, `create.Group("Coins", "Coin")`; returns the group; `create.group` too |
 | `create.class.Player("Player", 300, 300)` | same | §3.4 |
 | `create.shape.Square(...)` | same | |
 | `create.Animation("CatAnimation", cat1.png, ...)` | `create.Animation("CatAnimation", "cat1.png", "cat2.jpeg", ...)` | file names in quotes; §12 |
@@ -469,7 +536,8 @@ Your rule for `shape` and `class` is kept: `create.Square` makes a shape, `creat
 object of class `Player`; if a class has the name of a built-in kind (`class Square`), plain
 `create.Square` is a compile error asking for `create.shape.Square` or `create.class.Square`.
 The same holds for the lowercase spelling (§22.13): a class `square` **or** `Square` makes
-`create.square` unclear.
+`create.square` unclear. `create.Group` / `create.group` follow the same rule (a class named
+`Group` or `group`).
 
 Objects made by `create` are added to the current scene at once; `ready()` runs at once.
 
@@ -480,6 +548,7 @@ Objects made by `create` are added to the current scene at once; `ready()` runs 
 | `destroy.object("NameObj")` | destroy the object with this name (the same object `NameObj` means); also accepts an object: `destroy.object(self)` |
 | `destroy.shape("Square")` | destroy all objects whose `shape` is `"Square"` |
 | `destroy.class("Enemy")` | destroy all objects of class `Enemy` (and its subclasses) |
+| `destroy.group("Menu")` (M16) | destroy **every object of the group, and the group** (like `destroy.class`); also accepts a group value. To end a group but keep its objects: `Menu.objects = nil` |
 | `destroy.all()` | destroy all objects of the current scene |
 
 Destroyed objects disappear at the end of the frame (so no event sees a half-destroyed object), but
@@ -493,6 +562,7 @@ their names stop working at once. Using a destroyed object is an error: `object 
 | `Enemies = find.class("Enemy")` | a list of all objects of that class (maybe empty) |
 | `find.objects("Enemy")` (M15.1) | a list of **every object with that name**, oldest first (index 0 is what the bare `Enemy` means); empty if none; a snapshot (§22.13) |
 | `Enemy[2]` (M15.1) | the short form of `find.objects("Enemy")[2]` (`find.objectAt("Enemy", 2)`); `Enemy[-1]` is the newest; out of range says how many objects exist |
+| `find.group("Menu")` (M16) | the group, or `nil` if there is none (for group names made at run time) |
 
 ### 6.4 `load` [M6, M9, M11, M12]
 
@@ -642,6 +712,14 @@ is normal for games (crash reports, quality settings); they never contain person
 and `game.multitouch`; MurkaPL is case-sensitive, so one spelling had to be chosen. The project settings in the editor have the same values (gravity, time scale, fps limit,
 multitouch) as defaults. [settings UI M13]
 
+### 6.12 `group` [M16 part 6]
+
+`group.Menu` is the group named `Menu` (a dynamic member, like `audio.Jump` for sounds). Needed
+only when an object has the same name (`group.Shop.visible = true`); otherwise the bare `Menu`
+works. With no such group in the scene now it is a run-time error with usage (`there is no group
+named 'Menu' in this scene`); when the project index is complete and nothing creates the group,
+it is a compile error, like an unknown object name. §5.5.
+
 ---
 
 ## 7. Events
@@ -665,6 +743,30 @@ func collision("Player", "Enemy")         # an object named Player touched one n
 func collision.class("Player", "Enemy")   # an object of class Player touched one of class Enemy
 ```
 
+**Without `func`** (M16, answer 113a; `murkapl.md` §8.1). Every handler may also be written
+without the word `func`; the meaning is the same, and the `func` form keeps working:
+
+```
+pressed("Jump")
+    Player.jump(500)
+end
+hold("InRight") Player.move(5, 0) end     # one-line form
+collision.class("Player", "Coin")
+    destroy.object(event.other)
+end
+back()
+    game.exit
+end
+class Button
+    pressed()                             # this object was tapped (= func pressed())
+        alpha = 50
+    end
+end
+```
+
+A file that has its own function, variable or class named like an event (`func pressed(a)`)
+keeps calling it (`pressed("A")` is then a call, with a warning).
+
 | Event | When |
 |-------|------|
 | `pressed` | a finger goes down on the object |
@@ -685,6 +787,7 @@ Where handlers can be written and what they mean:
 | in a class: `func collision("Enemy")`, `func collision.class("Enemy")` | **this** object touched `Enemy` / an object of class `Enemy` |
 | in a class: `func collision(other)` (a parameter name, no quotes) | this object touched anything; `other` is that object |
 | in a class: `func pressed("A")` | object `A` was tapped (runs for every object of this class) |
+| any of the above without `func` (M16): `pressed("A") ... end`, `pressed() ... end` in a class | the same; a parameter (`collision(other)`) still needs `func` |
 
 Details:
 
@@ -704,6 +807,12 @@ Details:
   `hold("Left")` and `pressed("Right")` work at the same time (your question 7 example).
 - [M8] How "on the object" is decided (shapes, rotation, `alpha`, sliding off, several fingers on
   one object) is in §22.3.
+- [M16] **Groups in filters:** a name in `pressed`, `hold`, `released` and `collision` (not
+  `collision.class`) matches an object whose name it is **or** that is a member of the group with
+  that name: `pressed("Menu")` runs when any member is pressed, `event.object` is that member;
+  `collision("Cat", "Walls")` runs when `Cat` touches any member of `Walls`. When an object and a
+  group share the name, both match. A handler for a name that is only a group gets no "no object
+  named ... is known" warning.
 
 ### 7.2 Callbacks (from the project brief)
 
@@ -724,13 +833,14 @@ never closes on Back by itself; it runs `func back()` if the game defines one (s
 
 ```
 func_decl    = "func" NAME "(" [ params ] ")" block "end"                       (* as today *)
-handler_decl = "func" NAME [ "." "class" ] "(" STRING { "," STRING } ")" block "end" ;
+handler_decl = [ "func" ] NAME [ "." "class" ] "(" STRING { "," STRING } ")" block "end" ;
+                                   (* without func: M16, rules in murkapl.md §8.1 *)
 ```
 
 - A handler is recognized by the string literal right after `(`, or by `.class`. Normal functions
   are unchanged.
-- Handler event names come from the host (`pressed`, `hold`, `released`, `collision`); an unknown
-  name is a compile error. The number of strings is checked per event (1 for `pressed`, 1–2 for
+- Handler event names come from the host (`pressed`, `hold`, `released`, `collision`, `back`); an
+  unknown name is a compile error. The number of strings is checked per event (1 for `pressed`, 1–2 for
   `collision`).
 - A handler compiles to an anonymous function `func(event)` registered in the module's (or class's)
   handler table: `(event name, filter kind: name | class, filter strings, function)`. The VM only
@@ -780,7 +890,7 @@ property and `animation.speed` added in M12, §22.8]
 
 ---
 
-## 9. Waiting: `wait(seconds)`
+## 9. Waiting: `wait(seconds)`, and `every`
 
 Your example:
 
@@ -804,8 +914,23 @@ end
 `wait(seconds)` pauses **this piece of code** and lets the game go on; after the time it continues
 on the next line. This is how Scratch and Pocket Code work, and it is the simplest way for "every 2
 seconds" or "after 3 seconds". (`wait 2 then ... end` would need a new kind of block; `wait(2)` is a
-normal call. Parentheses are needed because it has an argument (E4); `wait` alone on a line waits
-until the next frame.)
+normal call. `wait` alone on a line waits until the next frame.)
+
+**Since M16** (answers 110b, 117a) a call on a line of its own may skip the parentheses, and
+`wait` written that way takes a time unit:
+
+```
+while true do
+    wait 2                       # = wait(2): seconds
+    print("2 seconds passed!")
+end
+wait 500 ms                      # half a second (units: ms, s, m, h)
+wait 1 m                         # one minute
+```
+
+Units work only in this form (`wait(500 ms)` is an error that shows `wait 500 ms`). Your original
+`wait 2 then` is an error that explains the fix: `wait 2 then: a call does not start a block; write
+the lines that come after it below it`.
 
 Rules:
 
@@ -822,6 +947,34 @@ Rules:
 - Code after an endless `while true do wait(2) ... end` at the top level never runs; put such loops
   at the end, or in `ready()` of an object.
 - `murka script` supports `wait` too (it really sleeps), so it can be tried on the desktop.
+
+**`every`** (M16, answers 114a, 118b, 119a; `murkapl.md` §7.7): a block that repeats itself.
+
+```
+every 1 s do
+    timer += 1
+    Timer.text = timer
+end
+every 30 ms do create.square("Enemy", 0, 0, 100, 100) end
+every 1 s do
+    if gameOver then break end   # break stops this timer
+    spawn()
+end
+```
+
+- Units `ms`, `s`, `m`, `h`; no unit means seconds. The time is read once, when the `every` line
+  runs; it must be more than 0. The first run comes **after** one interval.
+- Game time: follows `game.timeScale`, stops while `game.paused`. At most 10 runs per frame
+  (tiny intervals cannot freeze the game). A run may `wait`; while it waits, the next due run is
+  skipped (runs never overlap).
+- `break` stops the timer, `continue` ends this run; `return` is an error.
+- Where: the top level of a scene script or of an imported file (also inside `if` / `try` there),
+  `ready()`, and a class body (one timer per object, started when the object is created). Not in
+  loops, functions, event handlers, `update(dt)`, `physicsUpdate(dt)`, `draw()` or `input(event)`
+  (compile errors that say where to put it).
+- A timer stops when its scene ends; a timer of an object (class body, the object's `ready()`)
+  also stops when the object is destroyed.
+- `every` is not a reserved word: `var every = 1.2` still works.
 
 For the team (`murkapl.md` §21.4): every engine entry (scene-script top level, `ready`, each handler
 call) runs on its own VM **fiber**. `wait` is a native that asks the VM to suspend the current fiber
@@ -868,6 +1021,18 @@ slip). **Language change:** `static` is a reserved word in MurkaPL today; it bec
 
 - `body.shape`: `"auto"` (default for dynamic and static), `"box"`, `"circle"`, `"texture"`,
   `"collision"` (M14.1), or `nil` (no collision; default for kinematic). (E11.)
+- **[M16] Without quotes** (answer 111a): `Cat.body.shape = box`, `body.shape = texture` in a
+  class, `if Cat.body.shape == circle then`. The five words are bare only as the whole value
+  after `body.shape =` (also class-body lines) and on either side of `==` / `!=` with
+  `body.shape`; there they mean the shape even when the object has a property of that name
+  (`texture`, `collision`) or an object is named `box`. A variable of yours named like the word
+  wins, with a warning (`here 'box' is your variable 'box', not the shape; for the shape write
+  "box" in quotes`). Elsewhere `x = box` is an undefined name with the note `auto, box, circle,
+  texture and collision without quotes work only after body.shape =; elsewhere write "box"`. A
+  wrong word (`Box`, `rect`) gets "did you mean 'box'". The scene editor writes new `body.shape`
+  lines with the bare word (with quotes when the script has its own name equal to the word).
+  Why not prelude constants like `dynamic`: a constant `box`/`circle` would hide objects named
+  `box`, and `texture`/`collision` are properties (`docs/m16.md` §2.2).
 - `"auto"` in v1 (E10): a **rectangle** with the object's width and height. A textured object's
   size is the texture's width and height unless you change `size`, so the rectangle matches the
   picture. If there is no texture, the size of the object is used, as you wrote. Objects made with
@@ -917,7 +1082,7 @@ volume are percentages.
 | `self.jump(500)` | same | sets the upward speed to 500 game pixels per second (the same jump for heavy and light objects); error if the object is not `dynamic` |
 | `Player.x = 50` | same | puts the object there at once (teleport; may go through walls) |
 | `move.Player.x -= 5` | `Player.move(-5, 0)`; inside a class `move(-5, 0)` (E6) | moves by `dx`, `dy` and **stops at walls**. Dynamic and kinematic bodies: the engine casts the body's shape along the move and shortens it at the first solid surface in the way (it never presses into it, §22.6); for one physics step the speed along that axis is set so the body travels that far, and after the step the previous speed (falling, jumping) is restored, so the object does not keep sliding. A dynamic body slides along walls and pushes loose dynamic objects; a kinematic one stops at the first obstacle. Objects without a body: the same as `x += dx; y += dy` |
-| `Player.isTouching("platform")` | same | `true` if it touches an object with this name now |
+| `Player.isTouching("platform")` | same | `true` if it touches an object with this name now, or a member of the group with this name (M16, §5.5) |
 | `Player.isTouching.class("Platform")` | same | `true` if it touches an object of this class now |
 | `Player.isGrounded` | same | `true` if it stands on something |
 | `Player.groundCheck.distance = 5` | same | how far below the object to look for ground (pixels; default 2) |
@@ -1304,6 +1469,20 @@ follow them.
 | E9 | `save.all()` | Saves every `global` variable under its own name. | §14 |
 | E10 | Physics | v1 automatic collision shape: a **rectangle** with the object's (= by default the texture's) width and height; circles for `create.Circle` objects; explicit `body.shape` options as proposed. Exact texture outline right after v1. Gravity, alpha and volume are **percentages** (gravity 100 = normal, 300 = 3×, 0 = none). | §10 |
 | E11 | New names | All accepted: `.text` (instead of `.edit`), `device.osVersion`, `obj.fixed`, `draw.fixed`, `touch.count`, `body.shape`, `body.canRotate`, `event` / `event.other`, `load.data(name, default)`, `RGB()` / `RGBA()`, `animation.name`, multitouch **on** by default. | throughout |
+
+**Decisions of M16** (user answers 2026-12-17/18, `docs/m16.md` §9; the numbers are the question
+numbers):
+
+| Id | Topic | Decision | Where |
+|----|-------|----------|-------|
+| 110b, 116a | Calls without parentheses | Any call that is a whole line may skip the parentheses, also with several values: `wait 2`, `jump 500`, `Player.jump 500`, `move 5, 0`, `create.Square "Кот", 0, 0, 100, 100`. Inside an expression parentheses stay required. Extends E4. | §9, `murkapl.md` §6.2 |
+| 117a | Units in `wait` | `wait 500 ms`, `wait 2 s`, `wait 1 m` (only without parentheses); `wait 2` = seconds. | §9 |
+| 111a | Shape words | `body.shape = box` without quotes; quotes keep working. | §10.2 |
+| 112a | Unicode names | Letters of any language in every name: objects, variables, functions, classes (`Кот.x = 100`). | §2.1, `murkapl.md` §2.2 |
+| 113a | Events without `func` | `pressed("Jump") ... end` etc.; the `func` form keeps working. | §7.1 |
+| 114a, 118b, 119a | `every` | `every N unit do ... end` with `ms`, `s`, `m`, `h` (no unit = seconds); only at the top level, in a class body and in `ready()`; `break` stops it; it stops with the scene or its object. | §9 |
+| 115a | Groups | `create.Group("Menu", ...)`, `Menu.visible = false`; on a name clash the bare name means the object and `group.Shop` the group (warning). | §5.5, §6 |
+| 120a, 121a | Cyrillic scene and file names | Allowed (`scene.switch("Уровень1")`, `"картинки/миска.png"`); old CP866 zips without the UTF-8 flag get a clear message, no guessing. | §22.18 |
 
 ---
 
@@ -2151,6 +2330,54 @@ User answers 83b–88a (`docs/m15.1.md` §8, §15).
   The `add` op writes `create.Joystick("Joystick1", x, y, 400, 400, 100)`; part S adds
   `fixed = true` (answer 98a) and the editor UI.
 
+## 22.18 Implementation notes (M16: language, groups, Cyrillic names)
+
+Design: `docs/m16.md` (answers 109–121). Language parts are in `murkapl.md` §2.2, §2.3, §6.2,
+§7.7, §8.1, §9.5, §21.4, §24.12.
+
+- **Calls without parentheses** (§9): command-call detection in the parser; `CallStyle::Command`.
+  `Кот.x 5` compiles (the compiler cannot always know a value is not callable) and fails at run
+  time with `'Кот.x' is a value, not an action: to change it write Кот.x = 5` (the command's
+  site is kept as metadata; no new instruction).
+- **Shape words** (§10.2): `HostInfo::property_words` from `classdb::BODY_SHAPES`; docs entries
+  `docs.shape_word.*` with aliases (`Box`, `rect`, `rectangle`, `square` → `box`; `Circle`,
+  `round`, `ball` → `circle`). `scenecode` reads a bare word too and keeps the spelling.
+- **Events without `func`** (§7.1): all host events, including `back()`; `ParseOptions::events`.
+- **`every`** (§9): the hidden native `<every>` and the VM's timer hook; `murka-core`
+  `script/hooks.rs` keeps the scene's timers (owner, interval, due, body, running fiber) and runs
+  them in the ANIMATE step after waking `wait` fibers, at most 10 runs per timer per frame
+  (`MAX_TIMER_RUNS`). Placement is checked by the compiler: top level (also inside `if` / `try`
+  there, not in loops), `ready()`, class body.
+- **Groups** (§5.5, §6.12): `murka-core` `group.rs` (a per-scene table of groups by name; rules
+  `Name(String) | Object(NodeId)`, members resolved through the scene's name index) and
+  `script/group.rs` (the native class `Group`, the `group` module, `create.Group`/`create.group`,
+  `find.group`, `destroy.group`). `NameKind::Group` makes a known group name from a literal
+  `create.Group("Menu", ...)`. Property forwarding reuses the objects' setters and the tween
+  system (one tween per member). The handler dispatcher and `isTouching` match a filter name
+  against object names and group names with one helper. `.mscn` has no group syntax in M16; the
+  scene code reader skips `create.Group` lines (they are not objects) and renaming an object in
+  the scene editor updates its name in `create.Group(...)`, `add` and `remove` texts.
+- **Unicode names** (§2.1): `create.Square("Кот", ...)` gives a known name `Кот`; core name checks
+  (`murka-core` class hints, `scenecode` edit/rename, picture names `кот.png` → `Кот`) use the
+  shared `murka_lang::lexer::is_identifier`. Writers of `.mscn`, `.mcol`, save data and the
+  manifest quote non-ASCII keys (`is_ascii_plain_name`), so 1.0 players can read files written by
+  M16.
+- **Cyrillic scene and file names** (120a, `docs/m16.md` §3S). The engine already took any letters
+  (`ResPath` is a UTF-8 string compared byte for byte; `scene.switch`, `mainScene`, `import`,
+  `load.*`, `res(...)`, `.mscn`); export sets the ZIP UTF-8 flag on non-ASCII names and the APK
+  reads assets by UTF-8 name. Paths are compared **exactly** (no Unicode normalization). The editor
+  writes every name it makes in NFC (typed names, picked files, imported zips). Scene names:
+  letters of any language, ASCII digits and `_`, starting with a letter or `_`. New file and folder
+  names: none of `/ \ : * ? " < > |` or control characters, no space or dot at the start or end,
+  not a Windows device name (`CON`, `NUL`, `COM1`, ...), at most 255 bytes in UTF-8; names of
+  picked files get `_` for forbidden characters; old files with such names are still listed and
+  read. `murka check` warns about a project file whose name has a separate accent mark (`the name
+  'ёжик.png' has a separate accent mark (U+0308): a path typed in a script will not find it`).
+  Package names and key aliases stay Latin.
+- **Old zips** (121a): a project zip whose names use an old DOS encoding (CP866) without the UTF-8
+  flag is refused with "The file names in this zip use an old encoding. Pack the project again
+  with 7-Zip or with "Export project (.zip)" in the editor." (no guessing).
+
 ## 23. Rejected alternatives
 
 - **Pure dynamic lookup of every unknown name** (no compile-time check): any typo becomes a run-time
@@ -2172,7 +2399,7 @@ User answers 83b–88a (`docs/m15.1.md` §8, §15).
   (E2); a warning and `audio.Name` replace it.
 - **`every 2 do ... end` / `after 2 do ... end` blocks instead of `wait`**: easier to implement
   (timers, no fibers), but `wait` is more general and matches Scratch/Pocket Code, which the user's
-  style follows.
+  style follows. (M16 added `every` **next to** `wait`, answer 114a, §9; each run is a fiber.)
 - **Vector value types (`Vec2`) in the user API**: lists cover your examples
   (`size = 100, 500`, `Player.xy`); fewer concepts.
 - **Tweens as a function only** (`tween(obj, "x", 300, 1)`): kept as the internal form, but

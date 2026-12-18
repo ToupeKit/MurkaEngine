@@ -1,8 +1,8 @@
 //! Lexer: UTF-8 source text to tokens (`docs/murkapl.md` §2).
 //!
 //! Works on `char`s, never raw bytes, and counts columns in characters. Every identifier
-//! decision goes through [`is_ident_start`] and [`is_ident_continue`], so Unicode identifiers can
-//! be enabled later by changing only those two functions (§2.2).
+//! decision goes through [`is_ident_start`] and [`is_ident_continue`]: names may use the letters
+//! of any script (`docs/m16.md` §3).
 //!
 //! Newlines: the lexer emits `Newline` tokens, drops repeated ones and drops a newline that
 //! follows a token which cannot end an expression (§2.6). Ignoring newlines inside brackets is
@@ -15,19 +15,54 @@ use crate::diagnostic::Diagnostic;
 use crate::source::{SourceId, Span};
 use crate::token::{FStringPiece, RESERVED_WORDS, Token, TokenKind, keyword};
 
-/// Can `c` start an identifier? ASCII only in v0.1.
+/// Can `c` start an identifier? `_` or a letter of any script (Unicode `Alphabetic`). Combining
+/// marks are never part of a name, even the few that are `Alphabetic`: without normalization
+/// `й` and `и` + U+0306 would be two different names that look the same (`docs/m16.md` §3.3).
 pub fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_'
+    c == '_' || (c.is_alphabetic() && !is_combining_mark(c))
 }
 
-/// Can `c` continue an identifier? ASCII only in v0.1.
+/// Can `c` continue an identifier? Digits only as ASCII `0-9`, so `x²` and the digits of other
+/// scripts are not names (`docs/m16.md` §3.2).
 pub fn is_ident_continue(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+    c.is_ascii_digit() || is_ident_start(c)
 }
 
-/// Characters that look like part of a word but are not allowed in identifiers yet.
-fn is_foreign_word_char(c: char) -> bool {
-    !c.is_ascii() && c.is_alphanumeric()
+/// Is `name` a whole identifier that is not a keyword (it can be written without quotes)?
+pub fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(is_ident_start)
+        && chars.all(is_ident_continue)
+        && keyword(name).is_none()
+}
+
+/// A combining mark: an accent typed as a separate character after its letter. The blocks of
+/// combining marks of the scripts our users write; std has no general category, and a table
+/// of every `Mn` character would be a dependency (`docs/m16.md` §3.2).
+pub fn is_combining_mark(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x0300..=0x036F         // Combining Diacritical Marks (U+0306 breve, U+0308 diaeresis)
+            | 0x0483..=0x0489   // Cyrillic combining marks
+            | 0x1AB0..=0x1AFF   // Combining Diacritical Marks Extended
+            | 0x1DC0..=0x1DFF   // Combining Diacritical Marks Supplement
+            | 0x20D0..=0x20FF   // Combining Diacritical Marks for Symbols
+            | 0xFE20..=0xFE2F // Combining Half Marks
+    )
+}
+
+/// `c` as shown in a message: invisible characters (a zero-width space, a soft hyphen) by
+/// their code, so the message does not show empty quotes.
+fn shown_char(c: char) -> String {
+    let invisible = matches!(
+        u32::from(c),
+        0x00AD | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0xFEFF
+    );
+    if invisible {
+        format!("U+{:04X}", u32::from(c))
+    } else {
+        c.to_string()
+    }
 }
 
 /// Splits `text` into tokens. Always returns a token list ending with `Eof`; lexical errors are
@@ -277,8 +312,15 @@ impl Lexer {
             self.advance();
             return Some(self.scan_string(start, true));
         }
-        if is_ident_start(c) || is_foreign_word_char(c) {
+        if is_ident_start(c) {
             return Some(self.scan_word(start));
+        }
+        if is_combining_mark(c) {
+            // An accent after a space or a symbol: not part of anything.
+            self.advance();
+            let span = self.span_from(start);
+            self.combining_mark_error(span, c);
+            return None;
         }
         if c == '"' || c == '\'' {
             return Some(self.scan_string(start, false));
@@ -464,31 +506,104 @@ impl Lexer {
 
     fn scan_word(&mut self, start: (u32, u32)) -> TokenKind {
         let mut word = String::new();
-        let mut foreign = false;
+        let mut bad = false;
         while let Some(c) = self.peek() {
+            let at = self.here();
             if is_ident_continue(c) {
                 word.push(c);
-            } else if is_foreign_word_char(c) {
-                foreign = true;
+                self.advance();
+            } else if is_combining_mark(c) {
+                self.advance();
+                let span = self.span_from(at);
+                self.combining_mark_error(span, c);
+                bad = true;
+                word.push(c);
+            } else if self.is_glued_bad_char(c) {
+                self.advance();
+                let span = self.span_from(at);
+                self.error_hints(
+                    span,
+                    t!(LangLexBadNameChar, ch = shown_char(c)),
+                    &["example: var cat2 = 1", "example: var big_cat = 1"],
+                );
+                bad = true;
                 word.push(c);
             } else {
                 break;
             }
-            self.advance();
         }
         let span = self.span_from(start);
-        if foreign {
-            self.error(span, t!(LangLexNonAscii));
+        if bad {
             // Still produce a name so the parser does not report follow-up errors.
             return TokenKind::Ident(word);
         }
         if let Some(kind) = keyword(&word) {
             return kind;
         }
+        if let Some(kind) = self.keyword_lookalike(&word, span) {
+            return kind;
+        }
         if RESERVED_WORDS.contains(&word.as_str()) {
             self.error(span, t!(LangLexReservedWord, word = word));
         }
         TokenKind::Ident(word)
+    }
+
+    /// A character right after a letter that cannot be in a name and has no meaning of its
+    /// own there (`кот😺`, `a$b`, `x²`). Operators and brackets end the name as usual.
+    fn is_glued_bad_char(&self, c: char) -> bool {
+        if c.is_ascii() {
+            matches!(c, '@' | '?' | '`') || (c == '$' && !self.data_mode)
+        } else {
+            !c.is_whitespace()
+        }
+    }
+
+    /// `еnd` or `іf` typed with a Cyrillic (or Greek) letter: an error, and the keyword token,
+    /// so the rest of the file parses as the user meant (`docs/m16.md` §3.4).
+    fn keyword_lookalike(&mut self, word: &str, span: Span) -> Option<TokenKind> {
+        if word.is_ascii() {
+            return None;
+        }
+        let latin = crate::lookalike::skeleton(word);
+        let kind = keyword(&latin)?;
+        let (ch, script) = word
+            .chars()
+            .find_map(|c| crate::lookalike::latin_twin(c).map(|(_, s)| (c, s)))?;
+        let example = format!("example: {latin}");
+        self.error_hints(
+            span,
+            t!(
+                LangLexKeywordLookalike,
+                word = word,
+                keyword = latin.as_ref(),
+                ch = ch.to_string(),
+                script = script.text()
+            ),
+            &[example.as_str()],
+        );
+        Some(kind)
+    }
+
+    /// An unterminated text that starts with an apostrophe glued to a letter (`м'ята = 1`,
+    /// `docs/m16.md` §3.6).
+    fn apostrophe_error(&mut self, span: Span) {
+        self.fatal.get_or_insert((span.line, span.col));
+        self.error_hints(
+            span,
+            t!(LangLexApostropheInName),
+            &["example: var мята = 1", "example: var м_ята = 1"],
+        );
+    }
+
+    /// A combining mark inside (or after) a name (`docs/m16.md` §3.3).
+    fn combining_mark_error(&mut self, span: Span, c: char) {
+        let code = format!("U+{:04X}", u32::from(c));
+        self.error_hints(
+            span,
+            t!(LangLexCombiningMark, code = code),
+            &["example: var ёжик = 1", "example: var їжак = 1"],
+        );
     }
 
     /// Collects digits of the given radix and `_` separators. Returns the digits without
@@ -554,17 +669,28 @@ impl Lexer {
             }
         }
         // "12abc" or "0x" with no digits: report the whole word as one bad literal.
-        let mut trailing = false;
-        while self
+        let mut trailing = String::new();
+        while let Some(c) = self
             .peek()
-            .is_some_and(|c| is_ident_continue(c) || is_foreign_word_char(c))
+            .filter(|&c| is_ident_continue(c) || is_combining_mark(c))
         {
-            trailing = true;
+            trailing.push(c);
             self.advance();
         }
         let span = self.span_from(start);
-        if trailing || digits.is_empty() {
-            self.error(span, t!(LangLexBadNumber));
+        if !trailing.is_empty() || digits.is_empty() {
+            match crate::ast::TimeUnit::from_word(&trailing) {
+                // `every 1s do`: a time unit glued to its number (`docs/m16.md` §5.2).
+                Some(_) if radix == 10 && !digits.is_empty() => {
+                    let hint = crate::docs::note_line(&t!(
+                        LangLexNumberUnitGlued,
+                        number = digits.as_str(),
+                        unit = trailing.as_str()
+                    ));
+                    self.error_hints(span, t!(LangLexBadNumber), &[hint.as_str()]);
+                }
+                _ => self.error(span, t!(LangLexBadNumber)),
+            }
             return TokenKind::Int(0);
         }
         if !separators_ok {
@@ -592,9 +718,18 @@ impl Lexer {
     /// Scans a string or f-string; the `f` prefix is already consumed. The opening quote is
     /// the current character.
     fn scan_string(&mut self, start: (u32, u32), is_f: bool) -> TokenKind {
+        // `м'ята` (Ukrainian words): a quote right after a letter is an apostrophe the user
+        // meant as part of the name. It still starts a text; only the message changes.
+        let after_letter = !is_f
+            && self
+                .pos
+                .checked_sub(1)
+                .and_then(|i| self.chars.get(i))
+                .is_some_and(|c| c.is_alphabetic());
         let Some(quote) = self.advance() else {
             return TokenKind::Str(String::new());
         };
+        let apostrophe = after_letter && quote == '\'';
         let triple = quote == '"' && self.peek() == Some('"') && self.peek_at(1) == Some('"');
         if triple {
             self.advance();
@@ -610,12 +745,20 @@ impl Lexer {
         loop {
             let Some(c) = self.peek() else {
                 let span = self.span_from(start);
-                self.fatal_error(span, t!(LangLexUnterminatedString));
+                if apostrophe {
+                    self.apostrophe_error(span);
+                } else {
+                    self.fatal_error(span, t!(LangLexUnterminatedString));
+                }
                 break;
             };
             if c == '\n' && !triple {
                 let span = self.span_from(start);
-                self.fatal_error(span, t!(LangLexUnterminatedStringMultiline));
+                if apostrophe {
+                    self.apostrophe_error(span);
+                } else {
+                    self.fatal_error(span, t!(LangLexUnterminatedStringMultiline));
+                }
                 break;
             }
             if c == quote {
@@ -1079,22 +1222,153 @@ mod tests {
     }
 
     #[test]
-    fn non_ascii_identifier_has_specific_error() {
-        let (tokens, diags) = tokenize(SourceId(0), "var скорость = 5");
-        assert_eq!(diags.len(), 1);
+    fn names_use_letters_of_any_script() {
         assert_eq!(
-            diags[0].message,
-            "non-ASCII identifiers are not supported yet"
+            kinds("var скорость = 5"),
+            vec![Var, ident("скорость"), Assign, Int(5), Eof]
+        );
+        // Ukrainian ї, є, ґ, і; Russian ё, й; a digit and _ inside; mixed scripts.
+        assert_eq!(
+            kinds("Їжак єнот ґанок віз ёжик йогурт уровень2 _кот позицияX"),
+            vec![
+                ident("Їжак"),
+                ident("єнот"),
+                ident("ґанок"),
+                ident("віз"),
+                ident("ёжик"),
+                ident("йогурт"),
+                ident("уровень2"),
+                ident("_кот"),
+                ident("позицияX"),
+                Eof
+            ]
+        );
+        // Greek and CJK letters, and the modifier letter apostrophe ʼ (U+02BC).
+        assert_eq!(
+            kinds("λόγος 猫 мʼята"),
+            vec![ident("λόγος"), ident("猫"), ident("мʼята"), Eof]
+        );
+        // Engine and member names after a dot.
+        assert_eq!(
+            kinds("Кот.x = 100"),
+            vec![ident("Кот"), Dot, ident("x"), Assign, Int(100), Eof]
+        );
+        assert!(is_identifier("Кот"));
+        assert!(is_identifier("їжак_2"));
+        assert!(!is_identifier("2кот"));
+        assert!(!is_identifier("end"));
+        assert!(!is_identifier("кот пёс"));
+        assert!(!is_identifier("и\u{306}"));
+    }
+
+    #[test]
+    fn other_script_digits_and_symbols_are_not_part_of_a_name() {
+        assert_eq!(
+            errors("кот😺 = 1"),
+            vec!["'😺' cannot be part of a name: names use letters, digits and _"]
+        );
+        assert_eq!(
+            errors("a$b = 1"),
+            vec!["'$' cannot be part of a name: names use letters, digits and _"]
+        );
+        assert_eq!(
+            errors("ab\u{200B}c = 1"),
+            vec!["'U+200B' cannot be part of a name: names use letters, digits and _"]
+        );
+        assert_eq!(
+            errors("x² = 1"),
+            vec!["'²' cannot be part of a name: names use letters, digits and _"]
+        );
+        // One name token, so the parser does not report follow-ups.
+        let (tokens, diags) = tokenize(SourceId(0), "кот😺 = 1");
+        assert_eq!(tokens[0].kind, ident("кот😺"));
+        assert_eq!(
+            (diags[0].loc.line, diags[0].loc.col, diags[0].len),
+            (1, 4, 1)
+        );
+        assert!(diags[0].hints.iter().any(|h| h.starts_with("example:")));
+        // A number glued to letters of any script is a bad number, as with Latin letters.
+        assert_eq!(errors("n = 12кот"), vec!["invalid number literal"]);
+        // In data files `$` is a token.
+        let (_, diags) = tokenize_data(SourceId(0), "a = $b");
+        assert!(diags.is_empty());
+    }
+
+    #[test]
+    fn decomposed_letters_are_an_error() {
+        // и + U+0306 (combining breve) instead of й.
+        let (tokens, diags) = tokenize(SourceId(0), "var мои\u{306} = 1");
+        assert_eq!(
+            diags.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(),
+            vec![
+                "this name has a separate accent mark (U+0306); type the letter again as one \
+                 letter (й, ё, ї)"
+            ]
         );
         assert_eq!(
             (diags[0].loc.line, diags[0].loc.col, diags[0].len),
-            (1, 5, 8)
+            (1, 8, 1)
         );
-        assert_eq!(tokens[1].kind, ident("скорость"));
+        assert!(diags[0].hints.iter().any(|h| h.starts_with("example:")));
+        assert_eq!(tokens[1].kind, ident("мои\u{306}"));
+        // A mark after a space is reported too.
         assert_eq!(
-            errors("speedé = 1"),
-            vec!["non-ASCII identifiers are not supported yet"]
+            errors("x = \u{308}"),
+            vec![
+                "this name has a separate accent mark (U+0308); type the letter again as one \
+                 letter (й, ё, ї)"
+            ]
         );
+        // The one-character letters are fine.
+        assert!(errors("var мой = 1\nvar ёж = 2\nvar їжак = 3").is_empty());
+    }
+
+    #[test]
+    fn apostrophe_after_a_letter_is_explained() {
+        let (_, diags) = tokenize(SourceId(0), "м'ята = 1\nx = 2");
+        assert_eq!(
+            diags.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(),
+            vec![
+                "an apostrophe ' starts a text, so it cannot be inside a name; write the name \
+                 without it or with _"
+            ]
+        );
+        assert!(diags[0].hints.iter().any(|h| h.starts_with("example:")));
+        // Not after a space or a bracket: the plain message.
+        assert_eq!(
+            errors("x = 'abc\n"),
+            vec!["unterminated string (use \"\"\" for strings that span lines)"]
+        );
+        // A closed text right after a letter is still a text.
+        let (tokens, _) = tokenize(SourceId(0), "print'hi'");
+        assert_eq!(tokens[1].kind, Str("hi".into()));
+    }
+
+    #[test]
+    fn keywords_with_look_alike_letters_are_an_error() {
+        // `еnd` with a Cyrillic е.
+        let (tokens, diags) = tokenize(SourceId(0), "if x then\n\u{0435}nd");
+        assert_eq!(
+            diags.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(),
+            vec![
+                "'\u{0435}nd' looks like the keyword 'end', but its letter '\u{0435}' is \
+                 Cyrillic; type the word with Latin letters"
+            ]
+        );
+        assert_eq!(diags[0].hints, vec!["example: end".to_owned()]);
+        // The keyword token, so the block still closes.
+        assert!(tokens.iter().any(|t| t.kind == End));
+        // `іf` with a Ukrainian і, `Οr` is no keyword (case), Greek ο in `dο`.
+        assert_eq!(errors("\u{0456}f x then end").len(), 1);
+        assert_eq!(
+            errors("d\u{03BF} = 1"),
+            vec![
+                "'d\u{03BF}' looks like the keyword 'do', but its letter '\u{03BF}' is Greek; \
+                 type the word with Latin letters"
+            ]
+        );
+        // Ordinary Cyrillic words are names.
+        assert!(errors("var все = 1\nvar ор = 2").is_empty());
     }
 
     #[test]

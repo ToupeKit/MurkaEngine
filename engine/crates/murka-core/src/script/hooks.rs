@@ -45,6 +45,26 @@ const PRESS_BITS: u32 = callback::PRESSED | callback::HOLD | callback::RELEASED;
 /// Slack for float error of the virtual clock (60 frames of 1/60 s wake a `wait(1)`).
 const CLOCK_EPSILON: f64 = 1e-9;
 
+/// Most runs of one `every` timer in one frame (`docs/m16.md` §5.2): `every 1 ms` cannot
+/// freeze the game; the runs it is behind beyond this are dropped.
+const MAX_TIMER_RUNS: u32 = 10;
+
+/// A running `every` timer (`docs/m16.md` §5.4).
+struct Timer {
+    /// Tells timers apart while runs add and remove timers.
+    id: u64,
+    /// Fiber owner: an object (`NodeId::to_bits`) or the scene root.
+    owner: u64,
+    interval: f64,
+    /// Game time of the next run; advanced by `interval` each time, so it does not drift.
+    due: f64,
+    body: RootHandle,
+    /// The fiber of the last run: while it waits, due runs are skipped (runs never overlap).
+    fiber: Option<FiberId>,
+    /// Due times handled in this frame, for the cap of [`MAX_TIMER_RUNS`].
+    runs: u32,
+}
+
 /// Presses injected by object name (tests; no hit testing, no finger).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Injected {
@@ -60,6 +80,9 @@ pub struct ScriptHooks {
     clock: f64,
     /// Suspended fibers and when they wake, in the order they started waiting.
     waiting: Vec<(FiberId, f64)>,
+    /// `every` timers in the order they were made.
+    timers: Vec<Timer>,
+    next_timer: u64,
     /// The current scene script's module.
     scene_module: Option<RootHandle>,
     /// The scene script's top-level fiber, when it waited before defining `ready()`: the
@@ -124,6 +147,8 @@ impl ScriptHooks {
             stop_on_error: config.stop_on_error,
             clock: 0.0,
             waiting: Vec::new(),
+            timers: Vec::new(),
+            next_timer: 0,
             scene_module: None,
             ready_after: None,
             failed,
@@ -153,6 +178,11 @@ impl ScriptHooks {
     /// Fibers waiting for their time.
     pub fn waiting_fibers(&self) -> usize {
         self.waiting.len()
+    }
+
+    /// Running `every` timers.
+    pub fn timer_count(&self) -> usize {
+        self.timers.len()
     }
 
     pub(crate) fn inject(&mut self, input: Injected) {
@@ -210,15 +240,34 @@ impl ScriptHooks {
 
     /// Schedules the fibers that natives started and that wait now (`create.class` runs
     /// `ready()` until its first `wait`).
+    /// Also gives the `every` timers that scripts started their first due time: one
+    /// interval from now (`docs/m16.md` §5.2).
     fn schedule_started(&mut self, w: &mut World) {
         for (id, seconds) in std::mem::take(&mut w.script.started_waits) {
             self.waiting.push((id, self.clock + seconds));
         }
+        for timer in std::mem::take(&mut w.script.new_timers) {
+            self.next_timer += 1;
+            self.timers.push(Timer {
+                id: self.next_timer,
+                owner: timer.owner,
+                interval: timer.interval,
+                due: self.clock + timer.interval,
+                body: timer.body,
+                fiber: None,
+                runs: 0,
+            });
+        }
+        w.script.timer_count = self.timers.len();
     }
 
     fn resume(&mut self, w: &mut World, id: FiberId) {
         let result = self.vm.resume(w, id);
         self.schedule_started(w);
+        // A run of an `every` body that returned `true`: its `break` (§5.4).
+        if matches!(result, FiberResult::Finished(Value::Bool(true))) {
+            self.remove_timers(w, |t| t.fiber == Some(id));
+        }
         let ended = !matches!(result, FiberResult::Suspended(_));
         let cancelled = matches!(result, FiberResult::Cancelled);
         match result {
@@ -234,6 +283,57 @@ impl ScriptHooks {
                 self.run_scene_ready(w);
             }
         }
+    }
+
+    /// Runs the `every` timers due at or before game time `upto` in the order they were
+    /// made, each once for every due time passed and at most [`MAX_TIMER_RUNS`] times in a
+    /// frame (`docs/m16.md` §5.2). Each run is a fiber of the timer's owner; while the last
+    /// run still waits, a due run is skipped. Timers that runs start now are not due before
+    /// their first interval.
+    fn run_timers(&mut self, w: &mut World, upto: f64) {
+        let ids: Vec<u64> = self.timers.iter().map(|t| t.id).collect();
+        for id in ids {
+            loop {
+                if !self.running() {
+                    return;
+                }
+                // A run may stop this timer, destroy its owner or end the scene.
+                let Some(timer) = self.timers.iter_mut().find(|t| t.id == id) else {
+                    break;
+                };
+                if timer.due > upto {
+                    break;
+                }
+                if timer.runs == MAX_TIMER_RUNS {
+                    timer.due = self.clock + timer.interval;
+                    break;
+                }
+                timer.runs += 1;
+                timer.due += timer.interval;
+                if timer.fiber.is_some_and(|f| self.vm.fiber_exists(f)) {
+                    continue;
+                }
+                let body = self.vm.rooted(&timer.body);
+                let fiber = self.vm.spawn_call(body, &[], FiberOwner(timer.owner));
+                timer.fiber = Some(fiber);
+                self.resume(w, fiber);
+            }
+        }
+    }
+
+    /// Removes the timers that `stop` picks; their waiting runs are cancelled.
+    fn remove_timers(&mut self, w: &mut World, stop: impl Fn(&Timer) -> bool) {
+        let (gone, kept): (Vec<Timer>, Vec<Timer>) = std::mem::take(&mut self.timers)
+            .into_iter()
+            .partition(|t| stop(t));
+        self.timers = kept;
+        for timer in gone {
+            if let Some(f) = timer.fiber {
+                self.vm.cancel_fiber(f);
+            }
+            self.vm.unroot(timer.body);
+        }
+        w.script.timer_count = self.timers.len();
     }
 
     /// Starts the scene script's `ready()` (if it defines one) on a fiber of the scene.
@@ -440,10 +540,19 @@ impl ScriptHooks {
             .current_scene()
             .and_then(|s| s.script.as_ref())
             .map(|p| p.as_str().to_owned());
+        // The filter is the object's name or a group it belongs to (`docs/m16.md` §6.6).
+        let in_groups: Vec<String> = w
+            .groups
+            .groups_of(&w.tree, target)
+            .map(str::to_owned)
+            .collect();
         let matches = |h: &murka_lang::EventHandler| {
             h.decl.event == event
                 && h.decl.filter == murka_lang::HandlerFilter::Name
-                && h.decl.filters.first().map(String::as_str) == Some(name)
+                && h.decl
+                    .filters
+                    .first()
+                    .is_some_and(|f| f == name || in_groups.contains(f))
         };
         for (path, module) in self.vm.loaded_modules() {
             let other_scene =
@@ -498,7 +607,7 @@ impl ScriptHooks {
         id: NodeId,
     ) -> bool {
         match filter {
-            murka_lang::HandlerFilter::Name => w.tree.get(id).is_some_and(|n| n.name() == text),
+            murka_lang::HandlerFilter::Name => w.groups.name_matches(&w.tree, id, text),
             murka_lang::HandlerFilter::Class => modules::is_of_class(&self.vm, w, id, text),
         }
     }
@@ -734,6 +843,7 @@ impl ScriptHooks {
             .get(&id)
             .is_some_and(|e| e.mask & PRESS_BITS != 0);
         own || w.tree.get(id).is_some_and(|n| names.contains(n.name()))
+            || w.groups.groups_of(&w.tree, id).any(|g| names.contains(g))
     }
 
     /// The objects that define `input(event)`, in tree order (a snapshot for the frame:
@@ -1086,18 +1196,28 @@ impl FrameHooks for ScriptHooks {
         self.clock += dt;
         modules::advance_tweens(&mut self.vm, w, dt);
         let now = self.clock + CLOCK_EPSILON;
-        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+        for timer in &mut self.timers {
+            timer.runs = 0;
+        }
+        let (mut due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
             .into_iter()
             .partition(|&(_, wake)| wake <= now);
         self.waiting = later;
-        for (id, _) in due {
+        // Events of this frame in game-time order (`murkapl.md` §21.4): fibers by wake time
+        // (equal times in the order they started waiting), and before each woken fiber the
+        // timer runs due at or before its wake time, so `every 250 ms` has run 8 times when
+        // a `wait 2 s` started with it ends.
+        due.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (id, wake) in due {
             if !self.running() {
                 break;
             }
-            if self.vm.fiber_exists(id) {
+            self.run_timers(w, (wake + CLOCK_EPSILON).min(now));
+            if self.running() && self.vm.fiber_exists(id) {
                 self.resume(w, id);
             }
         }
+        self.run_timers(w, now);
         let vm = &self.vm;
         self.waiting.retain(|&(id, _)| vm.fiber_exists(id));
     }
@@ -1112,6 +1232,8 @@ impl FrameHooks for ScriptHooks {
                 self.vm.unroot(entry.root);
             }
             self.vm.cancel_fibers_of(FiberOwner(id.to_bits()));
+            let bits = id.to_bits();
+            self.remove_timers(w, |t| t.owner == bits);
         }
         let mut i = 0;
         while i < w.script.tweens.len() {
@@ -1135,6 +1257,11 @@ impl FrameHooks for ScriptHooks {
             .collect();
         w.script.graveyard.extend(names);
         self.vm.cancel_fibers_of(FiberOwner(scene.root.to_bits()));
+        // Every timer belongs to the scene or to one of its objects (§5.2).
+        self.remove_timers(w, |_| true);
+        for timer in std::mem::take(&mut w.script.new_timers) {
+            self.vm.unroot(timer.body);
+        }
         self.ready_after = None;
         if let Some(root) = self.scene_module.take() {
             self.vm.unroot(root);

@@ -9,7 +9,7 @@ use murka_lang::{
     NameKind, Severity, SourceId, SourceMap, ValueRange, Vm, render_diagnostics,
 };
 
-use super::loader::list_files;
+use super::loader::{list_all_files, list_files};
 use super::{GameConfig, ScriptHooks, modules};
 use crate::classdb::{ClassRegistry, Range};
 use crate::engine::{Engine, EngineError, World};
@@ -40,6 +40,8 @@ const CREATE_MEMBERS: &[&str] = &[
     "scene",
     "class",
     "shape",
+    "Group",
+    "group",
 ];
 
 fn range(r: Range) -> ValueRange {
@@ -130,6 +132,26 @@ pub(crate) fn scene_object_names(vfs: &dyn Vfs) -> HashSet<String> {
     names
 }
 
+/// The engine's events for handlers (`func pressed("A")`, `pressed("A") ... end`); the scene
+/// editor's reader parses scripts with the same list.
+pub(crate) fn handler_events() -> Vec<HandlerEvent> {
+    [
+        ("pressed", 1, 1, false),
+        ("hold", 1, 1, false),
+        ("released", 1, 1, false),
+        ("collision", 1, 2, true),
+        ("back", 0, 0, false),
+    ]
+    .into_iter()
+    .map(|(name, min, max, by_class)| HandlerEvent {
+        name: name.to_owned(),
+        min_filters: min,
+        max_filters: max,
+        by_class,
+    })
+    .collect()
+}
+
 /// Gives the compiler what it needs to know about the engine.
 pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
     let host_names = scene_object_names(world.vfs());
@@ -150,9 +172,35 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
         "direction".to_owned(),
         super::docs::doc_hints("Scroll.direction"),
     );
+    // `body.shape = box`: the shape words without quotes (`docs/m16.md` §2).
+    info.property_words.insert(
+        "body.shape".to_owned(),
+        crate::classdb::BODY_SHAPES
+            .iter()
+            .map(|w| (*w).to_owned())
+            .collect(),
+    );
+    info.choice_hints
+        .insert("shape".to_owned(), super::docs::doc_hints("Body.shape"));
     // `Enemy[2]` on an object name means `find.objects("Enemy")[2]` (docs/m15.1.md §3).
     info.object_index_call = Some(("find".to_owned(), "objectAt".to_owned()));
+    // `A.exists` / `Menu.exists` on a bare name: `false` once nothing of that name is in the
+    // scene (`find.object("A") != nil`), not an error (`docs/m16.md` §6).
+    info.object_exists_call = Some(("find".to_owned(), "object".to_owned()));
+    info.group_exists_call = Some(("find".to_owned(), "group".to_owned()));
     info.sound_module = Some("audio".to_owned());
+    // `Menu` alone means `group.Menu`; bare names given to a group are names, so a group
+    // also takes objects made later (`docs/m16.md` §6.3, §6.5).
+    info.group_module = Some("group".to_owned());
+    info.object_name_args = [
+        ("create.Group", 1),
+        ("create.group", 1),
+        ("group.*.add", 0),
+        ("group.*.remove", 0),
+    ]
+    .into_iter()
+    .map(|(path, from)| (path.to_owned(), from))
+    .collect();
     info.module_callbacks = ["ready", "update", "physicsUpdate", "draw", "input", "back"]
         .map(String::from)
         .to_vec();
@@ -183,25 +231,13 @@ pub(crate) fn configure_host(vm: &mut Vm<World>, world: &World) {
         ("create.shape.circle", NameKind::Object),
         ("create.class.*", NameKind::Object),
         ("load.audio", NameKind::Sound),
+        ("create.Group", NameKind::Group),
+        ("create.group", NameKind::Group),
     ]
     .into_iter()
     .map(|(path, kind)| NameDefiningCall::new(path, 0, kind))
     .collect();
-    info.handler_events = [
-        ("pressed", 1, 1, false),
-        ("hold", 1, 1, false),
-        ("released", 1, 1, false),
-        ("collision", 1, 2, true),
-        ("back", 0, 0, false),
-    ]
-    .into_iter()
-    .map(|(name, min, max, by_class)| HandlerEvent {
-        name: name.to_owned(),
-        min_filters: min,
-        max_filters: max,
-        by_class,
-    })
-    .collect();
+    info.handler_events = handler_events();
     info.callback_habits = callback_habits();
     info.host_names = host_names;
     info.object_names_complete = true;
@@ -535,6 +571,25 @@ impl CheckReport {
             .push_str(&render_diagnostics(diagnostics, sources));
     }
 
+    /// A warning without a place in a file, with its hint lines.
+    fn warning(&mut self, message: String, hints: Vec<String>) {
+        self.warnings += 1;
+        self.text.push_str(&format!("warning: {message}\n"));
+        for hint in &hints {
+            self.text.push_str(&format!("  {hint}\n"));
+        }
+        self.diagnostics.push(CheckDiagnostic {
+            file: String::new(),
+            line: 0,
+            col: 0,
+            len: 0,
+            error: false,
+            message,
+            hints,
+            notes: Vec::new(),
+        });
+    }
+
     fn problem(&mut self, message: String) {
         self.errors += 1;
         self.text.push_str(&format!("error: {message}\n"));
@@ -653,6 +708,17 @@ pub fn check_project(vfs: Box<dyn Vfs>) -> CheckReport {
         }
     }
 
+    for (path, mark) in accent_mark_names(world.vfs()) {
+        report.warning(
+            t!(
+                CoreCheckFileNameAccent,
+                path = path,
+                code = format!("U+{:04X}", u32::from(mark))
+            ),
+            vec![t!(CoreCheckFileNameAccentHint)],
+        );
+    }
+
     let mut hooks = ScriptHooks::new(world, &GameConfig::default());
     // Literal paths of `load.texture("...")` / `load.font("...")` must name project files:
     // the run would stop at that line (only here: a game reports it when the line runs).
@@ -670,6 +736,33 @@ pub fn check_project(vfs: Box<dyn Vfs>) -> CheckReport {
         report.problem(p);
     }
     report
+}
+
+/// Project files and folders whose name has a combining mark (`и` + U+0306 instead of `й`,
+/// as zips made on macOS store them), with the first mark: a script typed on a keyboard
+/// names the one-letter form, and paths are compared exactly (docs/m16.md §3S.3). A folder
+/// is named once, not with every file in it.
+fn accent_mark_names(vfs: &dyn Vfs) -> Vec<(String, char)> {
+    let mut found: Vec<(String, char)> = Vec::new();
+    for path in list_all_files(vfs) {
+        let mut prefix = String::new();
+        for part in path.as_str().split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if let Some(mark) = part
+                .chars()
+                .find(|&c| murka_lang::lexer::is_combining_mark(c))
+            {
+                if !found.iter().any(|(p, _)| *p == prefix) {
+                    found.push((prefix.clone(), mark));
+                }
+                break;
+            }
+        }
+    }
+    found
 }
 
 /// Where the scripts of a project use some names, as the compiler resolves them (the scene

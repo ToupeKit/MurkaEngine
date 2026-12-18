@@ -501,6 +501,8 @@ pub struct Vm<H> {
     host_name_hook: Option<HostNameHook<H>>,
     /// Starts smooth changes (engine-api.md §8); set by the host.
     tween_hook: Option<NativeFn<H>>,
+    /// Starts `every` timers (`docs/m16.md` §5.4); set by the host.
+    timer_hook: Option<NativeFn<H>>,
     /// Global variables (engine-api.md §15.4).
     globals: globals::Globals,
     /// Collected engine objects whose class has a finalizer, until the host runs them.
@@ -575,6 +577,7 @@ impl<H> Vm<H> {
             core_file: None,
             host_name_hook: None,
             tween_hook: None,
+            timer_hook: None,
             globals: globals::Globals::default(),
             finalize_queue: Vec::new(),
             roots: Vec::new(),
@@ -596,6 +599,18 @@ impl<H> Vm<H> {
             vm.permanent.push(Value::Obj(s));
         }
         crate::stdlib::register_core(&mut vm);
+        vm.register_native(
+            crate::compiler::EVERY_NATIVE,
+            4,
+            Some(4),
+            events::every_native,
+        );
+        vm.register_native(
+            crate::compiler::WAIT_UNIT_NATIVE,
+            2,
+            Some(2),
+            crate::stdlib::wait_unit,
+        );
         vm.add_docs(crate::stdlib::DOCS);
         vm.add_docs(crate::corelib::DOCS);
         vm.add_docs(crate::methods::DOCS);
@@ -887,6 +902,10 @@ impl<H> Vm<H> {
         let mut missing = Vec::new();
         for (name, &value) in self.prelude_names.iter().zip(&self.prelude_values) {
             match value.as_obj().map(|r| self.heap.get(r)) {
+                // Scripts cannot write it: `every` has its own doc.
+                Some(Object::Native(_))
+                    if name == crate::compiler::EVERY_NATIVE
+                        || name == crate::compiler::WAIT_UNIT_NATIVE => {}
                 Some(Object::Native(_)) => missing.push(name.clone()),
                 Some(Object::BuiltinModule(m)) => {
                     missing.push(name.clone());
@@ -1480,17 +1499,71 @@ impl<H> Vm<H> {
         }
     }
 
-    /// "cannot call int", or "'random' is a module, not a function" with the module's main
-    /// members.
-    #[inline(never)]
-    fn not_callable(&self, callee: Value) -> String {
-        let module = match callee.as_obj().map(|r| self.heap.get(r)) {
+    /// The module name of `callee` when it is an engine or built-in module.
+    fn module_name_of(&self, callee: Value) -> Option<String> {
+        match callee.as_obj().map(|r| self.heap.get(r)) {
             Some(Object::BuiltinModule(m)) => Some(m.name.clone()),
             Some(Object::Host(h)) if self.is_module_class(h.native) => {
                 self.native_class_name(h.native).map(str::to_owned)
             }
             _ => None,
+        }
+    }
+
+    /// A call instruction with `argc` arguments failed. When it was written without
+    /// parentheses (`Кот.x 5`, a [`CommandSite`](crate::bytecode::CommandSite)) and failed
+    /// because its callee is a value, the error says how to change the value instead
+    /// (`docs/m16.md` §1.4). Every other error is returned unchanged.
+    #[cold]
+    #[inline(never)]
+    fn command_call_failed(&self, raise: Raise, argc: usize) -> Raise {
+        let Raise::Message(message) = &raise else {
+            return raise;
         };
+        let Some(frame) = self.fiber.frames.last() else {
+            return raise;
+        };
+        let sites = &frame.proto.command_sites;
+        let at = u32::try_from(frame.ip.saturating_sub(1)).unwrap_or(u32::MAX);
+        let Ok(i) = sites.binary_search_by_key(&at, |s| s.instr) else {
+            return raise;
+        };
+        // A failed call leaves its callee (for `Invoke`, the member value that was called)
+        // and its arguments on the stack. Comparing the message with the one for that
+        // callee tells this call's own "cannot call" from one raised deeper down (a native
+        // that calls a value it was given).
+        let Some(base) = self.fiber.stack.len().checked_sub(argc + 1) else {
+            return raise;
+        };
+        let callee = self.fiber.stack[base];
+        if self.module_name_of(callee).is_some() || *message != self.not_callable(callee) {
+            return raise;
+        }
+        let site = &sites[i];
+        let text = t!(
+            LangCallCommandOnValue,
+            callee = site.callee.as_str(),
+            arg = site.args.as_str()
+        );
+        let hints: Vec<String> = site
+            .minus
+            .iter()
+            .map(|value| {
+                crate::docs::note_line(&t!(
+                    LangCallCommandMinusNote,
+                    callee = site.callee.as_str(),
+                    value = value.as_str()
+                ))
+            })
+            .collect();
+        Raise::Message(join_hints(text, &hints))
+    }
+
+    /// "cannot call int", or "'random' is a module, not a function" with the module's main
+    /// members.
+    #[inline(never)]
+    fn not_callable(&self, callee: Value) -> String {
+        let module = self.module_name_of(callee);
         match module {
             Some(name) => {
                 let hints = self.module_hints(&name);
@@ -2311,7 +2384,9 @@ impl<H> Vm<H> {
             Instr::GetField(k) => self.get_field(host, module, k)?,
             Instr::SetField(k) => self.set_field(host, module, k)?,
             Instr::Invoke(k, n) => {
-                self.invoke(host, module, k, usize::from(n))?;
+                if let Err(raise) = self.invoke(host, module, k, usize::from(n)) {
+                    return Err(self.command_call_failed(raise, usize::from(n)));
+                }
             }
             Instr::GetIndex => self.get_index_instr(host)?,
             Instr::SetIndex => self.set_index_instr(host)?,
@@ -2382,7 +2457,9 @@ impl<H> Vm<H> {
                 }
             }
             Instr::Call(n) => {
-                self.call_value(host, usize::from(n))?;
+                if let Err(raise) = self.call_value(host, usize::from(n)) {
+                    return Err(self.command_call_failed(raise, usize::from(n)));
+                }
             }
             Instr::Return | Instr::ReturnNil => {
                 let result = if instr == Instr::Return {
@@ -2998,7 +3075,9 @@ impl<H> Vm<H> {
                 docs = all;
             }
         }
-        (hint, crate::docs::suggestion_hints(&docs))
+        let mut hints = crate::docs::suggestion_hints(&docs);
+        hints.extend(crate::lookalike::note(name, close.iter().copied()));
+        (hint, hints)
     }
 
     /// The name of a class (`type()` of its instances).
@@ -3256,7 +3335,9 @@ impl<H> Vm<H> {
             .iter()
             .filter_map(|c| docs.get(&format!("{module}.{c}")))
             .collect();
-        (hint, crate::docs::suggestion_hints(&found))
+        let mut hints = crate::docs::suggestion_hints(&found);
+        hints.extend(crate::lookalike::note(name, close.iter().copied()));
+        (hint, hints)
     }
 
     /// "list has no method 'psuh' (did you mean 'push'?)" with the usage of the close

@@ -23,6 +23,7 @@ pub mod collision;
 pub mod draw;
 pub mod engine;
 pub mod format;
+pub mod group;
 pub mod input;
 pub mod joystick;
 pub mod json;

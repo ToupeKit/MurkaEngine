@@ -1,6 +1,6 @@
 //! `.mscn` parsing, canonical writing and diagnostics (`docs/mscn.md`).
 
-use murka_core::format::{NodeDesc, NodeSource, SceneDesc, parse_scene, write_scene};
+use murka_core::format::{NodeDesc, NodeSource, PropertyDesc, SceneDesc, parse_scene, write_scene};
 use murka_core::{ClassRegistry, DataValue, ResPath};
 use murka_lang::{SourceId, SourceMap, render_diagnostics};
 
@@ -367,4 +367,31 @@ fn deep_nesting_is_an_error_not_a_crash() {
         text.push_str("end\n");
     }
     assert!(error(&text).contains("nested too deeply"));
+}
+
+#[test]
+fn cyrillic_node_names_and_keys_are_written_quoted_and_read_back() {
+    // docs/m16.md §3.5: writers keep ASCII bare names (1.0 players and the editor's data
+    // reader read the file); readers take bare names in any script.
+    let mut cat = NodeDesc::new("Кот", "GameObject").with("x", DataValue::Float(100.0));
+    cat.fields.push(PropertyDesc::new(
+        "їжак",
+        DataValue::Map(vec![("ґанок".into(), DataValue::Int(1))]),
+    ));
+    let desc = SceneDesc {
+        version: 1,
+        resources: Vec::new(),
+        root: NodeDesc::new("Main", "Node").child(cat),
+    };
+    let text = write(&desc);
+    assert!(text.contains("node \"Кот\": GameObject\n"), "{text}");
+    assert!(text.contains("\"їжак\" = {\"ґанок\": 1}"), "{text}");
+    assert_eq!(parse(&text), desc);
+    // The same file with bare names reads the same.
+    let bare = text
+        .replace("\"Кот\"", "Кот")
+        .replace("\"їжак\"", "їжак")
+        .replace("\"ґанок\"", "ґанок");
+    assert!(bare.contains("node Кот: GameObject\n"), "{bare}");
+    assert_eq!(parse(&bare), desc);
 }
